@@ -5,6 +5,7 @@ import { accountPolicyFromOrg, hashPassword, createSession, ssoRequiredError } f
 import type { PolicyOrgRow } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
+import { clientRateKey, consumeRateLimit, rateLimitError } from '#server/rate-limit.ts';
 import { AVATAR_COLORS, validEmail } from '#server/users.ts';
 import type { AuthUser, SpaceSettingsRow } from '#server/types.ts';
 
@@ -25,6 +26,9 @@ export const POST = defineHandler(async (c) => {
     return error('メールアドレスと氏名を入力してください', 400);
   }
   if (!validEmail(email)) return error('メールアドレスの形式が正しくありません', 400);
+
+  const rl = await consumeRateLimit(env.DB, { key: `register:ip:${clientRateKey(request)}`, limit: 20, windowSec: 3600 });
+  if (!rl.allowed) return rateLimitError(rl.retryAfterSec);
 
   const [orgRes, countRes, spaceRes, existsRes] = await env.DB.batch([
     env.DB.prepare(

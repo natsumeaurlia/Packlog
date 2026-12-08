@@ -4,7 +4,13 @@ import { accountPolicy, createSession, passwordSignInBlocked, ssoRequiredError, 
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
 import { issueMfaChallenge, MFA_PAUSED_MESSAGE, mfaState } from '#server/mfa.ts';
+import { clearRateLimits, clientRateKey, consumeRateLimit, isRateLimited, rateLimitError } from '#server/rate-limit.ts';
 import type { UserRow } from '#server/types.ts';
+
+const LOGIN_WINDOW_SEC = 900;
+const LOGIN_IP_LIMIT = 30;
+const LOGIN_ACCOUNT_LIMIT = 10;
+const LOGIN_RATE_LIMITED_MSG = 'ログイン試行が多すぎます。しばらく待ってから再試行してください。';
 
 /**
  * The password step. A user with two-step verification on gets `{ mfa_required, mfa_token }` and no
@@ -21,11 +27,22 @@ export const POST = defineHandler(async (c) => {
   const password = String(body.password || '');
   if (!login || !password) return error('メールアドレスとパスワードを入力してください', 400);
 
+  const ip = clientRateKey(request);
+  const ipKey = `login:ip:${ip}`;
+  const acctKey = `login:acct:${ip}:${login}`;
+  const ipCheck = await isRateLimited(env.DB, ipKey, LOGIN_IP_LIMIT);
+  if (!ipCheck.allowed) return rateLimitError(ipCheck.retryAfterSec, LOGIN_RATE_LIMITED_MSG);
+  const acctCheck = await isRateLimited(env.DB, acctKey, LOGIN_ACCOUNT_LIMIT);
+  if (!acctCheck.allowed) return rateLimitError(acctCheck.retryAfterSec, LOGIN_RATE_LIMITED_MSG);
+
   const row = await env.DB.prepare('SELECT * FROM users WHERE LOWER(email) = ? OR LOWER(user_id) = ?').bind(login, login).first<UserRow>();
   if (!row || !(await verifyPassword(password, row.password_hash))) {
+    await consumeRateLimit(env.DB, { key: ipKey, limit: LOGIN_IP_LIMIT, windowSec: LOGIN_WINDOW_SEC });
+    await consumeRateLimit(env.DB, { key: acctKey, limit: LOGIN_ACCOUNT_LIMIT, windowSec: LOGIN_WINDOW_SEC });
     await recordAuditLog(env.DB, { user: row, action: 'ログイン失敗', category: 'auth', target: login, request });
     return error('メールアドレスまたはパスワードが正しくありません', 401);
   }
+  await clearRateLimits(env.DB, [acctKey]);
   if (row.status === 'pending') {
     return error('スペース管理者の承認待ちのため、まだログインできません。', 403, 'PENDING_APPROVAL');
   }

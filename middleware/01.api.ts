@@ -3,6 +3,7 @@ import { captureAuditBody, recordApiAudit } from '#server/audit-registry.ts';
 import { resolveRequestGate } from '#server/auth.ts';
 import { apiNotFound } from '#server/context.ts';
 import { error } from '#server/http.ts';
+import { applyEdgeSecurity } from '#server/security.ts';
 
 /** The Chrome extension calls the API from its service worker, whose origin is `chrome-extension://<id>`. No web page gets CORS headers. */
 function withExtensionCors(request: Request, response: Response): Response {
@@ -33,48 +34,50 @@ function internalError(err: unknown): Response {
 }
 
 export default defineMiddleware(async (c, next) => {
-  const request = c.req.raw;
-  const url = new URL(request.url);
-  if (!url.pathname.startsWith('/api/')) return next();
-  const auditBody = captureAuditBody(c);
+  return applyEdgeSecurity(c, async () => {
+    const request = c.req.raw;
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith('/api/')) return next();
+    const auditBody = captureAuditBody(c);
 
-  if (request.method === 'OPTIONS') {
-    return withExtensionCors(request, new Response(null, { status: 204 }));
-  }
-
-  if (url.pathname !== '/api/health') {
-    try {
-      // Enforce Organization IP Access Restriction (exempting GitHub inbound webhooks), auth, and forced-MFA gate in 1 D1 call.
-      const gate = await resolveRequestGate(request, c.env, { checkIp: url.pathname !== '/api/webhooks/github' });
-      if (!gate.ipCheck.allowed) {
-        return withExtensionCors(
-          request,
-          error(`接続元IPアドレス (${gate.ipCheck.clientIp}) は組織のアクセス制限により許可されていません`, 403, 'IP_NOT_ALLOWED')
-        );
-      }
-      c.set('currentUser', gate.user);
-      c.set('mfaSetupRequired', gate.mfaSetupRequired);
-      // A password session without the two-step verification the organization requires reaches only sign-in and enrolment.
-      if (gate.user && !MFA_SETUP_ALLOWED.test(url.pathname) && gate.mfaSetupRequired) {
-        return withExtensionCors(request, error('組織の設定により、2段階認証の設定が必要です。', 403, 'MFA_SETUP_REQUIRED'));
-      }
-    } catch (err) {
-      return withExtensionCors(request, internalError(err));
+    if (request.method === 'OPTIONS') {
+      return withExtensionCors(request, new Response(null, { status: 204 }));
     }
 
-    // The router answers HEAD from GET handlers and serves the SPA for a bare `/api/`;
-    // the API itself defines neither, so both get the same 404 as any unknown endpoint.
-    if (request.method === 'HEAD' || url.pathname === '/api/') {
-      return withExtensionCors(request, apiNotFound(c));
+    if (url.pathname !== '/api/health') {
+      try {
+        // Enforce Organization IP Access Restriction (exempting GitHub inbound webhooks), auth, and forced-MFA gate in 1 D1 call.
+        const gate = await resolveRequestGate(request, c.env, { checkIp: url.pathname !== '/api/webhooks/github' });
+        if (!gate.ipCheck.allowed) {
+          return withExtensionCors(
+            request,
+            error(`接続元IPアドレス (${gate.ipCheck.clientIp}) は組織のアクセス制限により許可されていません`, 403, 'IP_NOT_ALLOWED')
+          );
+        }
+        c.set('currentUser', gate.user);
+        c.set('mfaSetupRequired', gate.mfaSetupRequired);
+        // A password session without the two-step verification the organization requires reaches only sign-in and enrolment.
+        if (gate.user && !MFA_SETUP_ALLOWED.test(url.pathname) && gate.mfaSetupRequired) {
+          return withExtensionCors(request, error('組織の設定により、2段階認証の設定が必要です。', 403, 'MFA_SETUP_REQUIRED'));
+        }
+      } catch (err) {
+        return withExtensionCors(request, internalError(err));
+      }
+
+      // The router answers HEAD from GET handlers and serves the SPA for a bare `/api/`;
+      // the API itself defines neither, so both get the same 404 as any unknown endpoint.
+      if (request.method === 'HEAD' || url.pathname === '/api/') {
+        return withExtensionCors(request, apiNotFound(c));
+      }
     }
-  }
 
-  await next();
+    await next();
 
-  await recordApiAudit(c, auditBody);
+    await recordApiAudit(c, auditBody);
 
-  // A handler that throws surfaces here as `c.error` with a plain-text 500 already in `c.res`.
-  const response = c.error ? internalError(c.error) : c.res;
-  c.res = undefined;
-  c.res = withSecureCookies(url, withExtensionCors(request, response));
+    // A handler that throws surfaces here as `c.error` with a plain-text 500 already in `c.res`.
+    const response = c.error ? internalError(c.error) : c.res;
+    c.res = undefined;
+    c.res = withSecureCookies(url, withExtensionCors(request, response));
+  });
 });

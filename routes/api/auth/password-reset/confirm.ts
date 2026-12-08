@@ -3,6 +3,7 @@ import { recordAuditLog } from '#server/audit.ts';
 import { accountPolicy, hashPassword, passwordPolicyError, passwordSignInBlocked, sha256Hex, ssoRequiredError } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { error, json, nowSql, parseBody } from '#server/http.ts';
+import { clientRateKey, consumeRateLimit, rateLimitError } from '#server/rate-limit.ts';
 import type { UserRow } from '#server/types.ts';
 
 const invalid = () =>
@@ -15,6 +16,8 @@ const invalid = () =>
  */
 export const POST = defineHandler(async (c) => {
   const { request, env } = apiContext(c);
+  const rl = await consumeRateLimit(env.DB, { key: `pwreset-confirm:ip:${clientRateKey(request)}`, limit: 15, windowSec: 900 });
+  if (!rl.allowed) return rateLimitError(rl.retryAfterSec);
   const body = await parseBody(request);
   const password = String(body.password ?? '');
   const weakPassword = await passwordPolicyError(env.DB, password);

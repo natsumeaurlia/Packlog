@@ -251,6 +251,7 @@ bun run build:cli  # packlog CLI を 1 ファイルにビルド（開発中は b
 - リリース用プルリクエストをマージすると、タグ `vX.Y.Z` と GitHub のリリースができます。リリースには Chrome 拡張機能の zip と CLI の `packlog.mjs` を添付します。
 - 版番号は `package.json`・`cli/package.json`・`chrome-extension/manifest.json` で揃えます。
 - main へのマージは squash だけなので、プルリクエストのタイトルがそのまま main のコミットメッセージになります。タイトルは Conventional Commits の形式で書きます。
+- リリース用プルリクエストは GitHub Actions の標準の権限で作られるため、GitHub は CI を起動しません。変更は `CHANGELOG.md` と版番号だけなので、リポジトリ管理者が必須チェックを回避してマージします。
 
 ### ディレクトリ構成
 

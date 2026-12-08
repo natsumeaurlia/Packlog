@@ -17,6 +17,9 @@ describe('production build', () => {
   it('serves the SPA shell with its bundled stylesheet and script', async () => {
     const page = await fetch(`${baseUrl}/`);
     assert.equal(page.status, 200);
+    assert.equal(page.headers.get('X-Frame-Options'), 'DENY');
+    assert.equal(page.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.match(page.headers.get('Content-Security-Policy') ?? '', /script-src 'self'/);
     const html = await page.text();
     assert.ok(html.includes('Tasklog'));
 

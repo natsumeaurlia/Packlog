@@ -1369,42 +1369,52 @@ const PROJECT_LOADERS: Record<string, (content: HTMLElement, projKey: string, ex
   git: async (c, k) => (await import('./views/git.ts')).renderGit(c, k),
 };
 
+const SHARE_TOKEN_RE = /^[a-zA-Z0-9_-]{16,128}$/;
+
 function parsePublicShareToken(): string | null {
   const hash = location.hash || '';
   const match = hash.match(/^#\/share\/([^/?#]+)/);
   if (!match) return null;
   try {
-    return decodeURIComponent(match[1]).trim() || null;
+    const token = decodeURIComponent(match[1]).trim();
+    return SHARE_TOKEN_RE.test(token) ? token : null;
   } catch {
     return null;
   }
 }
 
-async function route() {
-  const seq = ++navSeq;
-  closeDropdowns();
-  const shareToken = parsePublicShareToken();
-  if (shareToken) {
-    const { renderPublicShare } = await import('./views/public-share.ts');
-    if (seq !== navSeq) return;
-    await renderPublicShare(appEl, shareToken);
-    return;
-  }
+async function renderPublicRoute(seq: number): Promise<boolean> {
   if (location.pathname === '/invite') {
     await renderInviteScreen();
-    return;
+    return true;
   }
   if (location.pathname === '/reset-password') {
     renderResetPasswordScreen();
+    return true;
+  }
+  const shareToken = parsePublicShareToken();
+  if (shareToken) {
+    const { renderPublicShare } = await import('./views/public-share.ts');
+    if (seq !== navSeq) return true;
+    await renderPublicShare(appEl, shareToken);
+    return true;
+  }
+  return false;
+}
+
+async function route() {
+  const seq = ++navSeq;
+  closeDropdowns();
+  if (mfaSetupRequired) {
+    // Navigating while enrolment is on screen must not start it over with a new secret.
+    if (!appEl.querySelector('#forced-mfa-enrolment')) await renderForcedMfaSetup();
+    return;
+  }
+  if (await renderPublicRoute(seq)) {
     return;
   }
   if (!state.user) {
     await renderAuthScreen();
-    return;
-  }
-  if (mfaSetupRequired) {
-    // Navigating while enrolment is on screen must not start it over with a new secret.
-    if (!appEl.querySelector('#forced-mfa-enrolment')) await renderForcedMfaSetup();
     return;
   }
 

@@ -2529,6 +2529,9 @@ textarea.form-control {
   background: #e8e8e8;
   color: #222;
 }
+.md-preview-toggle-btn {
+  margin-left: 4px;
+}
 
 /* ==========================================================================
    Kanban Board
@@ -2905,6 +2908,247 @@ textarea.form-control {
   .docs-layout {
     grid-template-columns: 1fr;
   }
+}
+
+.doc-section-title {
+  font-size: 15px;
+  font-weight: 700;
+}
+.doc-tree-card {
+  padding: 10px 8px;
+}
+.doc-tree-heading {
+  padding: 4px 10px 8px;
+  font-weight: 700;
+}
+.doc-tree-empty {
+  padding: 12px 10px;
+}
+.doc-tree-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px 5px calc(10px + var(--doc-depth, 0) * 16px);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.doc-tree-item:hover {
+  background: var(--surface-subtle);
+}
+.doc-tree-item.is-active {
+  background: color-mix(in srgb, var(--link) 9%, #fff);
+  font-weight: 700;
+  color: var(--link);
+}
+.doc-tree-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.icon-btn.doc-tree-add-btn {
+  width: 22px;
+  height: 22px;
+  font-size: 12px;
+}
+
+.card-header.doc-edit-header {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.doc-edit-header-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.doc-edit-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Zenn-style Edit/Preview toggle switch */
+.doc-preview-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px 3px 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    border-color 0.18s ease,
+    background-color 0.18s ease,
+    color 0.18s ease;
+}
+.doc-preview-switch:hover {
+  border-color: var(--brand-primary);
+}
+.doc-preview-switch[aria-checked='true'] {
+  border-color: color-mix(in srgb, var(--brand-primary) 45%, var(--border));
+  background: var(--brand-tint);
+  color: var(--link);
+}
+.doc-preview-switch-track {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  width: 56px;
+  height: 28px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--gray-2);
+  transition: background-color 0.2s ease;
+}
+.doc-preview-switch[aria-checked='true'] .doc-preview-switch-track {
+  background: var(--brand-primary);
+}
+.doc-preview-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 26px;
+  height: 24px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.doc-preview-switch[aria-checked='true'] .doc-preview-switch-thumb {
+  transform: translateX(26px);
+}
+.doc-preview-switch-icon {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  color: var(--text-subtle);
+  transition: color 0.18s ease;
+}
+.doc-preview-switch[aria-checked='false'] .doc-preview-switch-icon.is-edit {
+  color: var(--brand-primary);
+}
+.doc-preview-switch[aria-checked='true'] .doc-preview-switch-icon.is-edit {
+  color: rgba(255, 255, 255, 0.82);
+}
+.doc-preview-switch[aria-checked='true'] .doc-preview-switch-icon.is-preview {
+  color: var(--brand-primary);
+}
+.doc-preview-switch-label {
+  user-select: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .doc-preview-switch,
+  .doc-preview-switch-track,
+  .doc-preview-switch-thumb,
+  .doc-preview-switch-icon {
+    transition: none;
+  }
+}
+
+.doc-meta-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.doc-icon-select {
+  width: 120px;
+  flex-shrink: 0;
+}
+.doc-title-input {
+  font-size: 16px;
+  font-weight: 700;
+}
+.md-editor-box .doc-content-textarea {
+  min-height: 420px;
+  font-family: ui-monospace, Menlo, monospace;
+}
+.doc-edit-pane[hidden],
+.doc-preview-pane[hidden] {
+  display: none;
+}
+.doc-preview-pane {
+  min-height: 460px;
+  padding: 20px 24px;
+  border: 1px solid var(--border-light);
+  border-radius: 4px;
+  background: var(--surface-subtle);
+}
+.doc-preview-pane:focus {
+  outline: none;
+}
+.doc-preview-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border-light);
+}
+.doc-preview-icon {
+  color: var(--brand-primary);
+}
+.doc-preview-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-heading);
+  word-break: break-word;
+}
+.doc-preview-body {
+  min-height: 360px;
+}
+
+.card-header.doc-view-header {
+  padding: 14px 20px;
+}
+.doc-view-icon {
+  color: var(--brand-primary);
+}
+.doc-view-title {
+  font-size: 18px;
+  font-weight: 700;
+}
+.btn-pill.doc-del-btn {
+  color: var(--danger);
+}
+.card-body.doc-view-body {
+  padding: 22px 26px;
+}
+.doc-view-meta {
+  padding-top: 12px;
+  border-top: 1px solid #ececec;
+}
+
+.empty-state.doc-empty-state {
+  padding: 56px 24px;
+}
+.doc-empty-icon {
+  color: #999;
+  margin-bottom: 8px;
+}
+.doc-empty-title {
+  margin: 0 0 14px;
+  font-weight: 600;
+  color: #333;
+}
+.doc-empty-desc {
+  margin: 0 0 16px;
 }
 
 .files-layout {

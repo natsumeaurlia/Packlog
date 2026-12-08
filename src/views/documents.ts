@@ -12,12 +12,33 @@ import {
   type DraftSession,
 } from '../drafts.ts';
 import type { IconName } from '../icons.ts';
+import { isImeComposing } from '../ime.ts';
 import { bindMarkdownToolbar, renderMarkdown, renderMarkdownToolbarHtml } from '../markdown.ts';
 
-interface DocDraftData {
+export interface DocDraftData {
   icon: string;
   title: string;
   content: string;
+}
+
+export interface DocumentEditFormRenderOptions {
+  initial: DocDraftData;
+  restoredDraft: DraftRecord<DocDraftData> | null;
+  serverChangedSinceDraft: boolean;
+}
+
+export interface DocumentPreviewElements {
+  form: HTMLElement;
+  switchBtn: HTMLElement;
+  editPane: HTMLElement;
+  previewBox: HTMLElement;
+  textarea: HTMLTextAreaElement;
+  titleInput: HTMLInputElement;
+  iconSelect: HTMLSelectElement;
+}
+
+export interface DocumentPreviewController {
+  dispose(): void;
 }
 
 function isDocDraftDirty(cur: DocDraftData, base: DocDraftData): boolean {
@@ -25,9 +46,150 @@ function isDocDraftDirty(cur: DocDraftData, base: DocDraftData): boolean {
 }
 
 const DOC_ICONS: readonly IconName[] = ['file', 'folder', 'wiki', 'docs', 'git', 'settings', 'flag', 'calendar', 'checkSquare', 'package'];
+const DOC_PICKER_ICONS: readonly IconName[] = ['file', 'docs', 'wiki', 'folder', 'git', 'flag', 'calendar', 'package'];
 
 function docIconHtml(name: string, size = 15): string {
   return icon(DOC_ICONS.find((allowed) => allowed === name) ?? 'file', size);
+}
+
+/** Renders the Zenn-style Edit/Preview toggle switch button for the document editor header. */
+export function renderDocumentPreviewSwitchHtml(): string {
+  return `
+    <button
+      type="button"
+      class="doc-preview-switch"
+      id="doc-preview-switch"
+      role="switch"
+      aria-checked="false"
+      aria-label="プレビュー表示を切替"
+      title="プレビュー表示を切替 (Cmd/Ctrl+Shift+P)"
+    >
+      <span class="doc-preview-switch-track" aria-hidden="true">
+        <span class="doc-preview-switch-thumb"></span>
+        <span class="doc-preview-switch-icon is-edit">${icon('edit', 13)}</span>
+        <span class="doc-preview-switch-icon is-preview">${icon('eye', 14)}</span>
+      </span>
+      <span class="doc-preview-switch-label">プレビュー</span>
+    </button>
+  `;
+}
+
+/** Renders the live preview body containing the current icon, title, and sanitized Markdown. */
+export function renderDocumentPreviewHtml(input: DocDraftData): string {
+  const displayTitle = input.title.trim() || '無題のドキュメント';
+  const bodySource = input.content.trim() ? input.content : '（内容なし）';
+  return `
+    <header class="doc-preview-header">
+      <span class="icon-inline doc-preview-icon">${docIconHtml(input.icon, 20)}</span>
+      <h2 class="doc-preview-title">${esc(displayTitle)}</h2>
+    </header>
+    <div class="md-body doc-preview-body">${renderMarkdown(bodySource)}</div>
+  `;
+}
+
+/** Renders the document editor form card with the header preview switch and Markdown editor pane. */
+export function renderDocumentEditFormHtml({ initial, restoredDraft, serverChangedSinceDraft }: DocumentEditFormRenderOptions): string {
+  return `
+    <form id="doc-edit-form" class="card doc-edit-card">
+      <div class="card-header doc-edit-header">
+        <div class="doc-edit-header-main">
+          <span>ドキュメントを編集</span>
+          ${renderDocumentPreviewSwitchHtml()}
+        </div>
+        <div class="doc-edit-header-actions">
+          ${draftStatusHtml('doc-draft-status')}
+          <button type="button" class="btn btn-sm" id="doc-cancel-btn">キャンセル</button>
+          <button type="submit" class="btn btn-primary btn-sm">保存</button>
+        </div>
+      </div>
+      <div class="card-body doc-edit-body">
+        ${restoredDraft ? draftBannerHtml({ savedAt: restoredDraft.savedAt, serverChanged: serverChangedSinceDraft, discardBtnId: 'doc-draft-discard-btn' }) : ''}
+        <div class="doc-edit-pane" id="doc-edit-pane">
+          <div class="doc-meta-row">
+            <select class="form-control doc-icon-select" name="icon" id="doc-icon-select" aria-label="アイコン">
+              ${DOC_PICKER_ICONS.map((k) => `<option value="${k}" ${initial.icon === k ? 'selected' : ''}>${k}</option>`).join('')}
+            </select>
+            <input class="form-control doc-title-input" name="title" id="doc-title-input" value="${esc(initial.title)}" required placeholder="タイトル" />
+          </div>
+          <div class="md-editor-box" id="doc-md-editor">
+            <textarea name="content" id="doc-content-ta" class="doc-content-textarea" placeholder="Markdownでドキュメントを記述...（画像貼付/D&D対応）">${esc(initial.content)}</textarea>
+            ${renderMarkdownToolbarHtml('doc', { mention: false, showPreviewButton: false })}
+          </div>
+        </div>
+        <article id="doc-preview-box" class="doc-preview-pane" tabindex="-1" hidden></article>
+      </div>
+    </form>
+  `;
+}
+
+/** Returns true when a keydown event matches Cmd/Ctrl + Shift + P without Alt or key repeat. */
+export function isDocumentPreviewShortcut(
+  e: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'key' | 'repeat'>
+): boolean {
+  if (e.repeat) return false;
+  return (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p';
+}
+
+/** Binds the Zenn-style preview switch and Cmd/Ctrl+Shift+P shortcut inside the document editor form. */
+export function bindDocumentPreviewSwitch(elements: DocumentPreviewElements): DocumentPreviewController {
+  const { form, switchBtn, editPane, previewBox, textarea, titleInput, iconSelect } = elements;
+  let previewMode = switchBtn.getAttribute('aria-checked') === 'true';
+
+  const renderPreview = () => {
+    previewBox.innerHTML = renderDocumentPreviewHtml({
+      icon: iconSelect.value,
+      title: titleInput.value,
+      content: textarea.value,
+    });
+  };
+
+  const applyState = (next: boolean, focusTarget: 'switch' | 'textarea' | 'none' = 'none') => {
+    previewMode = next;
+    switchBtn.setAttribute('aria-checked', next ? 'true' : 'false');
+    form.classList.toggle('is-preview', next);
+    editPane.hidden = next;
+    previewBox.hidden = !next;
+    if (next) renderPreview();
+    else previewBox.innerHTML = '';
+    if (focusTarget === 'switch') {
+      switchBtn.focus();
+    } else if (focusTarget === 'textarea') {
+      textarea.focus();
+    }
+  };
+
+  const onSwitchClick = () => {
+    applyState(!previewMode, 'none');
+  };
+
+  const onTextareaInput = () => {
+    if (previewMode) renderPreview();
+  };
+
+  const onFormKeyDown = (e: KeyboardEvent) => {
+    if (isImeComposing(e)) return;
+    if (!isDocumentPreviewShortcut(e)) return;
+    e.preventDefault();
+    applyState(!previewMode, previewMode ? 'textarea' : 'switch');
+  };
+
+  const onFormInvalid = () => {
+    if (previewMode) applyState(false, 'none');
+  };
+
+  switchBtn.addEventListener('click', onSwitchClick);
+  textarea.addEventListener('input', onTextareaInput);
+  form.addEventListener('keydown', onFormKeyDown);
+  form.addEventListener('invalid', onFormInvalid, true);
+
+  return {
+    dispose: () => {
+      switchBtn.removeEventListener('click', onSwitchClick);
+      textarea.removeEventListener('input', onTextareaInput);
+      form.removeEventListener('keydown', onFormKeyDown);
+      form.removeEventListener('invalid', onFormInvalid, true);
+    },
+  };
 }
 
 export async function renderDocuments(container: HTMLElement, projectKey: string) {
@@ -37,10 +199,17 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
   let activeId: number | null = requestedDocId;
   let editMode = false;
   let draftSession: DraftSession | null = null;
+  let previewController: DocumentPreviewController | null = null;
 
-  async function load() {
+  const disposeEditorBindings = () => {
+    previewController?.dispose();
+    previewController = null;
     draftSession?.dispose();
     draftSession = null;
+  };
+
+  async function load() {
+    disposeEditorBindings();
     const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/documents`);
     docs = res.documents || [];
     if ((!activeId || !docs.some((d) => d.id === activeId)) && docs.length > 0) activeId = docs[0].id;
@@ -51,11 +220,12 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
         .filter((d) => (d.parent_id || null) === parentId)
         .map((d) => {
           const childrenHtml = buildTree(d.id, depth + 1);
+          const activeClass = d.id === activeId ? ' is-active' : '';
           return `
             <div>
-              <div class="flex items-center justify-between" style="padding:5px 8px 5px ${10 + depth * 16}px;border-radius:4px;cursor:pointer;${d.id === activeId ? 'background:color-mix(in srgb, var(--link) 9%, #fff);font-weight:700;color:var(--link);' : ''}" data-doc-id="${d.id}">
-                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;">${docIconHtml(d.icon, 14)} ${esc(d.title)}</span>
-                <button type="button" class="icon-btn" style="width:22px;height:22px;font-size:12px;" data-add-child="${d.id}" title="子ドキュメントを追加">+</button>
+              <div class="doc-tree-item${activeClass}" style="--doc-depth:${depth}" data-doc-id="${d.id}">
+                <span class="doc-tree-label">${docIconHtml(d.icon, 14)} ${esc(d.title)}</span>
+                <button type="button" class="icon-btn doc-tree-add-btn" data-add-child="${d.id}" title="子ドキュメントを追加">+</button>
               </div>
               ${childrenHtml}
             </div>
@@ -101,49 +271,28 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
         }
       }
 
-      mainHtml = `
-        <form id="doc-edit-form" class="card">
-          <div class="card-header">
-            <span>ドキュメントを編集</span>
-            <div class="flex items-center gap-2">
-              ${draftStatusHtml('doc-draft-status')}
-              <button type="button" class="btn btn-sm" id="doc-cancel-btn">キャンセル</button>
-              <button type="submit" class="btn btn-primary btn-sm">保存</button>
-            </div>
-          </div>
-          <div class="card-body">
-            ${restoredDraft ? draftBannerHtml({ savedAt: restoredDraft.savedAt, serverChanged: serverChangedSinceDraft, discardBtnId: 'doc-draft-discard-btn' }) : ''}
-            <div class="flex gap-2 mb-3">
-              <select class="form-control" name="icon" style="width:120px;">
-                ${['file', 'docs', 'wiki', 'folder', 'git', 'flag', 'calendar', 'package'].map((k) => `<option value="${k}" ${docInitial.icon === k ? 'selected' : ''}>${k}</option>`).join('')}
-              </select>
-              <input class="form-control" name="title" value="${esc(docInitial.title)}" required placeholder="タイトル" style="font-size:16px;font-weight:700;" />
-            </div>
-            <div class="md-editor-box" id="doc-md-editor">
-              <textarea name="content" id="doc-content-ta" style="min-height:420px;font-family:ui-monospace,Menlo,monospace;" placeholder="Markdownでドキュメントを記述...（画像貼付/D&D対応）">${esc(docInitial.content)}</textarea>
-              <div id="doc-preview-box" class="md-body" style="display:none;padding:16px;min-height:420px;background:#fafafa;"></div>
-              ${renderMarkdownToolbarHtml('doc', { mention: false })}
-            </div>
-          </div>
-        </form>
-      `;
+      mainHtml = renderDocumentEditFormHtml({
+        initial: docInitial,
+        restoredDraft,
+        serverChangedSinceDraft,
+      });
     } else if (current) {
       mainHtml = `
         <div class="card">
-          <div class="card-header" style="padding:14px 20px;">
+          <div class="card-header doc-view-header">
             <div class="flex items-center gap-2">
-              <span class="icon-inline" style="color:var(--accent);">${docIconHtml(current.icon, 19)}</span>
-              <span style="font-size:18px;font-weight:700;">${esc(current.title)}</span>
+              <span class="icon-inline doc-view-icon">${docIconHtml(current.icon, 19)}</span>
+              <span class="doc-view-title">${esc(current.title)}</span>
             </div>
             <div class="flex gap-2">
               <button type="button" class="btn-pill" id="doc-edit-btn">${ICONS.edit} 編集</button>
               <button type="button" class="btn-pill" id="doc-add-sub-btn">+ 子ページ</button>
-              <button type="button" class="btn-pill" id="doc-del-btn" style="color:#d9383a;">削除</button>
+              <button type="button" class="btn-pill doc-del-btn" id="doc-del-btn">削除</button>
             </div>
           </div>
-          <div class="card-body" style="padding:22px 26px;">
+          <div class="card-body doc-view-body">
             <div class="md-body">${renderMarkdown(current.content || 'まだ内容がありません。「編集」から記述できます。')}</div>
-            <div class="text-xs text-muted mt-3" style="padding-top:12px;border-top:1px solid #ececec;">
+            <div class="text-xs text-muted mt-3 doc-view-meta">
               最終更新: ${esc(current.updated_by_name || '')} (${esc(formatDateTime(current.updated_at))})
             </div>
           </div>
@@ -152,10 +301,10 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
     } else {
       mainHtml = `
         <div class="card">
-          <div class="empty-state" style="padding:56px 24px;">
-            <div style="color:#999;margin-bottom:8px;">${icon('docs', 30)}</div>
-            <p style="margin:0 0 14px;font-weight:600;color:#333;">ドキュメントがまだありません</p>
-            <p class="text-sm text-muted" style="margin:0 0 16px;">階層構造で仕様書・議事録・設計ドキュメントを整理できます。</p>
+          <div class="empty-state doc-empty-state">
+            <div class="doc-empty-icon">${icon('docs', 30)}</div>
+            <p class="doc-empty-title">ドキュメントがまだありません</p>
+            <p class="text-sm text-muted doc-empty-desc">階層構造で仕様書・議事録・設計ドキュメントを整理できます。</p>
             <button type="button" class="btn btn-primary" id="doc-empty-create">+ 最初のドキュメントを作成</button>
           </div>
         </div>
@@ -164,13 +313,13 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
 
     container.innerHTML = `
       <div class="bl-section-head">
-        <span style="font-size:15px;font-weight:700;">ドキュメント</span>
+        <span class="doc-section-title">ドキュメント</span>
         <button type="button" class="btn-pill" id="doc-new-root">+ ドキュメントを追加</button>
       </div>
       <div class="docs-layout">
-        <div class="card" style="padding:10px 8px;">
-          <div class="text-xs text-muted" style="padding:4px 10px 8px;font-weight:700;">ツリー (${docs.length})</div>
-          ${buildTree() || '<div class="text-xs text-muted" style="padding:12px 10px;">ページなし</div>'}
+        <div class="card doc-tree-card">
+          <div class="text-xs text-muted doc-tree-heading">ツリー (${docs.length})</div>
+          ${buildTree() || '<div class="text-xs text-muted doc-tree-empty">ページなし</div>'}
         </div>
         <div>${mainHtml}</div>
       </div>
@@ -237,18 +386,38 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
     const cancelBtn = container.querySelector<HTMLElement>('#doc-cancel-btn');
     if (cancelBtn)
       cancelBtn.onclick = () => {
-        draftSession?.dispose();
+        disposeEditorBindings();
         editMode = false;
         void load();
       };
     const form = container.querySelector<HTMLFormElement>('#doc-edit-form');
     if (form && current) {
-      const docTa = container.querySelector<HTMLTextAreaElement>('#doc-content-ta')!;
-      const docPrev = container.querySelector<HTMLElement>('#doc-preview-box');
+      const editorEl = container.querySelector<HTMLElement>('#doc-md-editor');
+      const docTa = container.querySelector<HTMLTextAreaElement>('#doc-content-ta');
+      const editPane = container.querySelector<HTMLElement>('#doc-edit-pane');
+      const previewBox = container.querySelector<HTMLElement>('#doc-preview-box');
+      const switchBtn = container.querySelector<HTMLElement>('#doc-preview-switch');
+      const titleInput = container.querySelector<HTMLInputElement>('#doc-title-input');
+      const iconSelect = container.querySelector<HTMLSelectElement>('#doc-icon-select');
       const statusEl = container.querySelector<HTMLElement>('#doc-draft-status');
-      bindMarkdownToolbar(container.querySelector<HTMLElement>('#doc-md-editor')!, docTa, docPrev, 'doc', [], {
-        projectKey,
-      });
+
+      if (editorEl && docTa) {
+        bindMarkdownToolbar(editorEl, docTa, null, 'doc', [], {
+          projectKey,
+        });
+      }
+
+      if (switchBtn && editPane && previewBox && docTa && titleInput && iconSelect) {
+        previewController = bindDocumentPreviewSwitch({
+          form,
+          switchBtn,
+          editPane,
+          previewBox,
+          textarea: docTa,
+          titleInput,
+          iconSelect,
+        });
+      }
 
       const readDocDraft = (): DocDraftData => {
         const raw = Object.fromEntries(new FormData(form).entries());
@@ -277,7 +446,7 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
       const discardBtn = container.querySelector<HTMLElement>('#doc-draft-discard-btn');
       if (discardBtn) {
         discardBtn.onclick = async () => {
-          session.dispose();
+          disposeEditorBindings();
           await draftStore.clear(userId, docScope);
           toast('下書きを破棄して最新の内容に戻しました');
           await load();
@@ -291,7 +460,7 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
             method: 'PATCH',
             body: reqBody,
           });
-          session.dispose();
+          disposeEditorBindings();
           await draftStore.clear(userId, docScope);
           toast('ドキュメントを保存しました');
           editMode = false;
@@ -310,7 +479,7 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
               serverUpdatedAt: err.current.updated_at,
               serverUpdatedBy: err.current.updated_by_name,
               onReloadLatest: async () => {
-                session.dispose();
+                disposeEditorBindings();
                 await draftStore.clear(userId, docScope);
                 toast('最新の内容を読み込みました');
                 await load();

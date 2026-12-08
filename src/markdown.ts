@@ -297,8 +297,13 @@ const MD_ACTIONS: Partial<Record<string, [string, string?]>> = {
   toggle: ['\n:::details 詳細タイトル\n', '\n:::\n'],
 };
 
+export interface MarkdownToolbarOptions {
+  mention?: boolean;
+  showPreviewButton?: boolean;
+}
+
 /** `mention` adds the @ button; only issues and comments notify the users they mention. */
-export function renderMarkdownToolbarHtml(prefix = 'md', { mention = true } = {}) {
+export function renderMarkdownToolbarHtml(prefix = 'md', { mention = true, showPreviewButton = true }: MarkdownToolbarOptions = {}) {
   return `
     <div class="md-toolbar">
       <div class="md-toolbar-group">
@@ -319,7 +324,7 @@ export function renderMarkdownToolbarHtml(prefix = 'md', { mention = true } = {}
         <button type="button" class="md-tool-btn" data-md-act="quote" title="引用">${ICONS.quote}</button>
         <button type="button" class="md-tool-btn" data-md-act="code" title="コードブロック">{}</button>
         <button type="button" class="md-tool-btn" data-md-act="link" title="リンク">${ICONS.link}</button>
-        <button type="button" class="btn btn-xs" style="margin-left:4px;" id="${prefix}-toggle-preview">プレビュー</button>
+        ${showPreviewButton ? `<button type="button" class="btn btn-xs md-preview-toggle-btn" id="${prefix}-toggle-preview">プレビュー</button>` : ''}
       </div>
     </div>
   `;

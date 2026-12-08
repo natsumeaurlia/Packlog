@@ -4,8 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Release Please starts this on its release PR, whose pushes start no workflow (see release.yml).
-  workflow_dispatch:
 
 permissions:
   contents: read

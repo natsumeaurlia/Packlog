@@ -1,39 +1,97 @@
 import { defineHandler } from 'void';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
-import { json } from '#server/http.ts';
+import { error, json } from '#server/http.ts';
+import { parseNotificationTab } from '#server/notification-prefs.ts';
 import { visibleProjects } from '#server/projects.ts';
-import type { NotificationRow } from '#server/types.ts';
+import type { NotificationMode, NotificationRow } from '#server/types.ts';
 
-type NotificationListItem = NotificationRow & {
+type NotificationListRow = NotificationRow & {
   project_key: string | null;
   project_name: string | null;
   issue_key: string | null;
   issue_summary: string | null;
   sender_name: string | null;
   sender_color: string | null;
+  snoozed_until: string | null;
+  is_snoozed: number;
+  is_issue_muted: number;
+};
+
+type NotificationListItem = Omit<NotificationListRow, 'is_snoozed' | 'is_issue_muted'> & {
+  is_snoozed: boolean;
+  is_issue_muted: boolean;
 };
 
 export const GET = defineHandler(async (c) => {
-  const { env } = apiContext(c);
+  const { request, env } = apiContext(c);
   const { denied, user } = requireAuth(c.get('currentUser'));
   if (denied) return denied;
+
+  const tab = parseNotificationTab(new URL(request.url).searchParams.get('tab'));
+  if (!tab) {
+    return error('tab は active, snoozed, mentions のいずれかを指定してください', 400, 'INVALID_QUERY');
+  }
+
   const visible = visibleProjects(user, 'n.project_id');
   const scope = `n.user_id = ? AND (n.project_id IS NULL OR ${visible.sql})`;
-  const [listRes, unreadRes] = await env.DB.batch([
+  const activeFilter = "(ns.snoozed_until IS NULL OR ns.snoozed_until <= datetime('now'))";
+  const snoozedFilter = "ns.snoozed_until IS NOT NULL AND ns.snoozed_until > datetime('now')";
+
+  const tabWhere = tab === 'snoozed' ? snoozedFilter : tab === 'mentions' ? `n.reason = 'mention' AND ${activeFilter}` : activeFilter;
+  const orderBy =
+    tab === 'snoozed'
+      ? 'ns.snoozed_until ASC, n.created_at DESC, n.id DESC'
+      : 'MAX(n.created_at, COALESCE(ns.snoozed_until, n.created_at)) DESC, n.id DESC';
+
+  const [listRes, unreadRes, snoozedRes, prefRes] = await env.DB.batch([
     env.DB.prepare(
       `SELECT n.*, p.project_key, p.name as project_name, i.issue_key, i.summary as issue_summary,
-                s.name as sender_name, s.avatar_color as sender_color
+                s.name as sender_name, s.avatar_color as sender_color,
+                ns.snoozed_until as snoozed_until,
+                CASE WHEN ${snoozedFilter} THEN 1 ELSE 0 END as is_snoozed,
+                CASE WHEN im.issue_id IS NOT NULL THEN 1 ELSE 0 END as is_issue_muted
          FROM notifications n
          LEFT JOIN projects p ON p.id = n.project_id
          LEFT JOIN issues i ON i.id = n.issue_id
          LEFT JOIN users s ON s.id = n.sender_id
-         WHERE ${scope}
-         ORDER BY n.created_at DESC
+         LEFT JOIN notification_snoozes ns ON ns.notification_id = n.id AND ns.user_id = n.user_id
+         LEFT JOIN issue_notification_mutes im ON im.issue_id = n.issue_id AND im.user_id = n.user_id
+         WHERE ${scope} AND ${tabWhere}
+         ORDER BY ${orderBy}
          LIMIT 50`
     ).bind(user.id, ...visible.params),
-    env.DB.prepare(`SELECT COUNT(*) AS c FROM notifications n WHERE ${scope} AND n.is_read = 0`).bind(user.id, ...visible.params),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS c
+       FROM notifications n
+       LEFT JOIN notification_snoozes ns ON ns.notification_id = n.id AND ns.user_id = n.user_id
+       WHERE ${scope} AND n.is_read = 0 AND ${activeFilter}`
+    ).bind(user.id, ...visible.params),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS c
+       FROM notifications n
+       JOIN notification_snoozes ns ON ns.notification_id = n.id AND ns.user_id = n.user_id
+       WHERE ${scope} AND ${snoozedFilter}`
+    ).bind(user.id, ...visible.params),
+    env.DB.prepare('SELECT mode FROM user_notification_prefs WHERE user_id = ?').bind(user.id),
   ]);
+
+  const rows = listRes.results as NotificationListRow[];
+  const notifications: NotificationListItem[] = rows.map((row) => ({
+    ...row,
+    is_snoozed: Boolean(row.is_snoozed),
+    is_issue_muted: Boolean(row.is_issue_muted),
+  }));
   const unread = unreadRes.results[0] as { c: number } | undefined;
-  return json({ notifications: listRes.results as NotificationListItem[], unreadCount: unread?.c ?? 0 });
+  const snoozed = snoozedRes.results[0] as { c: number } | undefined;
+  const pref = prefRes.results[0] as { mode: NotificationMode } | undefined;
+  const mode: NotificationMode = pref?.mode === 'mentions_only' ? 'mentions_only' : 'all';
+
+  return json({
+    notifications,
+    unreadCount: unread?.c ?? 0,
+    snoozedCount: snoozed?.c ?? 0,
+    mode,
+    tab,
+  });
 });

@@ -1,6 +1,7 @@
 import { defineHandler } from 'void';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
-import { json, error, parseBody, nowSql } from '#server/http.ts';
+import { conflict, error, json, nextUpdatedAt, parseBody } from '#server/http.ts';
+import { pruneProjectDocumentSearchIndex, upsertSearchIndex } from '#server/jp-search.ts';
 import { projectFallback, requireProject } from '#server/projects.ts';
 import type { DocumentRow } from '#server/types.ts';
 
@@ -19,6 +20,18 @@ export const GET = defineHandler(async (c) => {
   return json({ document });
 });
 
+async function loadDocumentConflictSnapshot(db: D1Database, docId: number, fallback: DocumentRow) {
+  const row = await db
+    .prepare(
+      `SELECT d.*, u.name as updated_by_name
+       FROM documents d LEFT JOIN users u ON u.id = d.updated_by
+       WHERE d.id = ?`
+    )
+    .bind(docId)
+    .first<DocumentRow & { updated_by_name: string | null }>();
+  return row ?? { ...fallback, updated_by_name: null };
+}
+
 // Id 0 is not a document: PATCH and DELETE answer it with the generic API 404.
 export const PATCH = defineHandler(async (c) => {
   const id = digitsParam(c, 'id');
@@ -34,19 +47,41 @@ export const PATCH = defineHandler(async (c) => {
     .bind(docId, project.id)
     .first<DocumentRow>();
   if (!existing) return error('ドキュメントが見つかりません', 404);
-  const now = nowSql();
-  await env.DB.prepare('UPDATE documents SET title = ?, content = ?, icon = ?, parent_id = ?, updated_by = ?, updated_at = ? WHERE id = ?')
-    .bind(
-      body.title !== undefined ? String(body.title).trim() || existing.title : existing.title,
-      body.content !== undefined ? String(body.content) : existing.content,
-      body.icon !== undefined ? String(body.icon) : existing.icon,
-      body.parent_id !== undefined ? (body.parent_id ? Number(body.parent_id) : null) : existing.parent_id,
-      user.id,
-      now,
-      docId
-    )
-    .run();
-  const updated = await env.DB.prepare('SELECT * FROM documents WHERE id = ?').bind(docId).first<DocumentRow>();
+  const expectedUpdatedAt =
+    typeof body.expected_updated_at === 'string' && body.expected_updated_at.length > 0 ? body.expected_updated_at : null;
+  if (expectedUpdatedAt !== null && existing.updated_at !== expectedUpdatedAt) {
+    return conflict(await loadDocumentConflictSnapshot(env.DB, docId, existing));
+  }
+
+  const now = nextUpdatedAt(existing.updated_at);
+  const whereClause = expectedUpdatedAt !== null ? 'WHERE id = ? AND updated_at = ?' : 'WHERE id = ?';
+  const binds: unknown[] = [
+    body.title !== undefined ? String(body.title).trim() || existing.title : existing.title,
+    body.content !== undefined ? String(body.content) : existing.content,
+    body.icon !== undefined ? String(body.icon) : existing.icon,
+    body.parent_id !== undefined ? (body.parent_id ? Number(body.parent_id) : null) : existing.parent_id,
+    user.id,
+    now,
+    docId,
+  ];
+  if (expectedUpdatedAt !== null) binds.push(expectedUpdatedAt);
+
+  const updated = await env.DB.prepare(
+    `UPDATE documents SET title = ?, content = ?, icon = ?, parent_id = ?, updated_by = ?, updated_at = ? ${whereClause} RETURNING *`
+  )
+    .bind(...binds)
+    .first<DocumentRow>();
+  if (!updated) {
+    return conflict(await loadDocumentConflictSnapshot(env.DB, docId, existing));
+  }
+  await upsertSearchIndex(env.DB, {
+    entityType: 'document',
+    entityId: updated.id,
+    projectId: project.id,
+    title: updated.title,
+    body: updated.content || '',
+    updatedAt: updated.updated_at,
+  });
   return json({ document: updated });
 });
 
@@ -68,5 +103,6 @@ export const DELETE = defineHandler(async (c) => {
   }
 
   await env.DB.prepare('DELETE FROM documents WHERE id = ? AND project_id = ?').bind(docId, project.id).run();
+  await pruneProjectDocumentSearchIndex(env.DB, project.id);
   return json({ ok: true });
 });

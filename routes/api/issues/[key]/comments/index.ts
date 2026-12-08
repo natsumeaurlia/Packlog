@@ -6,7 +6,7 @@ import { requireIssue, updateIssue } from '#server/issues.ts';
 // POST /api/issues/:keyOrId/comments (a comment can update fields too)
 export const POST = defineHandler(async (c) => {
   const { request, env, ctx } = apiContext(c);
-  const { denied, user, issue } = await requireIssue(c);
+  const { denied, user, issue, role } = await requireIssue(c);
   if (denied) return denied;
 
   const body = await parseBody(request);
@@ -16,8 +16,12 @@ export const POST = defineHandler(async (c) => {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       comment: body.content ?? body.comment ?? '',
+      is_internal: body.is_internal,
       status_id: body.status_id,
       assignee_id: body.assignee_id,
+      assignee_ids: body.assignee_ids,
+      reviewer_ids: body.reviewer_ids,
+      ball_holder_id: body.ball_holder_id,
       resolution_id: body.resolution_id,
       milestone_id: body.milestone_id,
       due_date: body.due_date,
@@ -27,5 +31,5 @@ export const POST = defineHandler(async (c) => {
   });
   // With a query string the URL does not end in `/comments`, so it names no issue to update.
   if (patchReq.url === request.url) return apiNotFound(c);
-  return updateIssue(patchReq, env, ctx, user, issue);
+  return updateIssue(patchReq, env, ctx, user, issue, role);
 });

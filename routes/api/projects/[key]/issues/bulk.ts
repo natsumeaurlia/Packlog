@@ -4,6 +4,7 @@ import { recordActivity } from '#server/db.ts';
 import { deleteStoredFiles } from '#server/files.ts';
 import { json, error, parseBody } from '#server/http.ts';
 import { applyIssueUpdate } from '#server/issues.ts';
+import { deleteSearchIndex } from '#server/jp-search.ts';
 import { requireProject } from '#server/projects.ts';
 import type { IssueRow } from '#server/types.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
@@ -32,6 +33,7 @@ export const POST = defineHandler(async (c) => {
         userId: user.id,
       });
       await deleteStoredFiles(env, 'issue_id = ?', [issue.id]);
+      await deleteSearchIndex(env.DB, 'issue', issue.id);
       await env.DB.prepare('DELETE FROM issues WHERE id = ?').bind(issue.id).run();
       dispatchProjectWebhooks(env, ctx, {
         projectId: project.id,

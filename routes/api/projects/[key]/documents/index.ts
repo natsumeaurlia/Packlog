@@ -1,6 +1,7 @@
 import { defineHandler } from 'void';
 import { apiContext } from '#server/context.ts';
 import { json, parseBody, nowSql } from '#server/http.ts';
+import { upsertSearchIndex } from '#server/jp-search.ts';
 import { requireProject } from '#server/projects.ts';
 import type { DocumentRow } from '#server/types.ts';
 
@@ -46,5 +47,15 @@ export const POST = defineHandler(async (c) => {
     )
     .run();
   const created = await env.DB.prepare('SELECT * FROM documents WHERE id = ?').bind(res.meta.last_row_id).first<DocumentRow>();
+  if (created) {
+    await upsertSearchIndex(env.DB, {
+      entityType: 'document',
+      entityId: created.id,
+      projectId: project.id,
+      title: created.title,
+      body: created.content || '',
+      updatedAt: created.updated_at,
+    });
+  }
   return json({ document: created }, 201);
 });

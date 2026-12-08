@@ -5,7 +5,7 @@ import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { getProjectByKeyOrId } from '#server/db.ts';
 import { json, error, parseBody } from '#server/http.ts';
-import { projectRole, visibleProjects } from '#server/projects.ts';
+import { projectRole, visibleInternalSql, visibleProjects } from '#server/projects.ts';
 import type { IssueRow, OrgSettingsRow, ProjectRow, WikiRow } from '#server/types.ts';
 
 type ChatContextIssue = Pick<IssueRow, 'issue_key' | 'summary' | 'due_date' | 'start_date' | 'priority_id'> & {
@@ -44,6 +44,7 @@ export const POST = defineHandler(async (c) => {
   const whereProj = project ? 'WHERE i.project_id = ?' : `WHERE ${visible.sql}`;
   const bindParams: number[] = project ? [project.id] : visible.params;
   const visibleWikis = visibleProjects(user, 'w.project_id');
+  const visibleWikiInternal = visibleInternalSql(user, 'w.project_id', 'w.is_internal');
   const visibleProjectsQuery = visibleProjects(user, 'p.id');
 
   // Open issues first via indexed `i.updated_at DESC` scan, then closed only if fewer than MAX_ISSUES open exist.
@@ -63,9 +64,9 @@ export const POST = defineHandler(async (c) => {
     ).bind(...bindParams),
     env.DB.prepare(
       `SELECT w.name, substr(w.content, 1, 400) AS content, p.project_key FROM wikis w JOIN projects p ON p.id = w.project_id
-         WHERE ${project ? 'w.project_id = ?' : visibleWikis.sql} AND p.wiki_enabled = 1
+         WHERE ${project ? 'w.project_id = ?' : visibleWikis.sql} AND ${visibleWikiInternal.sql} AND p.wiki_enabled = 1
          ORDER BY w.updated_at DESC LIMIT ${MAX_WIKIS}`
-    ).bind(...(project ? [project.id] : visibleWikis.params)),
+    ).bind(...(project ? [project.id] : visibleWikis.params), ...visibleWikiInternal.params),
   ];
   if (!project) {
     stmts.push(

@@ -1,0 +1,405 @@
+/* Multiple assignees, reviewers, and explicit ball holder UI */
+
+.people-chip-list {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.people-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 2px 8px 2px 4px;
+  border-radius: 13px;
+  border: 1px solid #d7dce8;
+  background: #f7f8fc;
+  color: #222;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.people-chip-reviewer {
+  border-color: #d6e4f0;
+  background: #f3f8fc;
+  color: #244a6e;
+}
+
+.people-chip-primary {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 8px;
+  background: var(--brand-tint);
+  color: var(--link);
+}
+
+.people-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  margin-left: 1px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #777;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.people-chip-remove:hover {
+  background: rgba(0, 0, 0, 0.08);
+  color: #222;
+}
+
+.people-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-input);
+  border-radius: 4px;
+  background: var(--surface);
+  flex: 1;
+  min-width: 0;
+  position: relative;
+}
+
+.people-picker-compact {
+  min-height: 30px;
+  padding: 3px 6px;
+}
+
+.people-picker-compact .people-chip {
+  min-height: 22px;
+  font-size: 11px;
+  padding: 1px 6px 1px 3px;
+}
+
+.people-picker-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 12px;
+  border: 1px dashed #b9c2d6;
+  background: #ffffff;
+  color: var(--link);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.people-picker-trigger:hover {
+  border-color: var(--brand-primary);
+  background: var(--brand-tint);
+}
+
+.people-picker-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 60;
+  min-width: 230px;
+  max-width: 300px;
+  padding: 6px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+}
+
+.people-picker-search {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  margin-bottom: 6px;
+  border: 1px solid var(--border-input);
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.people-picker-options {
+  max-height: 210px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.people-picker-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #222;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.people-picker-item:hover {
+  background: #f4f5f8;
+}
+
+.people-picker-item.selected {
+  background: var(--brand-tint);
+  color: var(--link-hover);
+  font-weight: 600;
+}
+
+.people-picker-item-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.people-picker-item-left span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Prominent Ball Holder Banner on Issue Detail */
+.ball-holder-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border: 1px solid #e2e6f0;
+  border-radius: 6px;
+  background: #f9fafd;
+}
+
+.ball-holder-bar.is-mine {
+  border-color: #f0c14b;
+  background: #fffbeb;
+}
+
+.ball-holder-bar-main {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ball-holder-bar-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #555;
+}
+
+.ball-holder-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px 0 5px;
+  border-radius: 14px;
+  border: 1px solid #cfd8ec;
+  background: #ffffff;
+  color: #222;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ball-holder-pill.is-mine {
+  border-color: #e6a817;
+  background: #fff3cd;
+  color: #7c4a03;
+}
+
+.ball-holder-pill.is-empty {
+  padding: 0 11px;
+  border-style: dashed;
+  border-color: #ccc;
+  background: #fafafa;
+  color: #777;
+  font-weight: 500;
+}
+
+.ball-mine-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: #e6a817;
+  color: #ffffff;
+}
+
+.ball-pass-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ball-pass-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 14px;
+  border: 1px solid var(--brand-primary);
+  background: #ffffff;
+  color: var(--link);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ball-pass-btn:hover {
+  background: var(--brand-tint);
+}
+
+.ball-dropdown-role-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 8px;
+  background: #eef1f8;
+  color: #4a5568;
+  margin-left: auto;
+}
+
+.ball-dropdown-role-tag.is-reviewer {
+  background: #e8f3fb;
+  color: #245780;
+}
+
+.ball-dropdown-role-tag.is-current {
+  background: #fff3cd;
+  color: #7c4a03;
+}
+
+/* Stacked Assignee Avatars & Compact Badges for List / Board / Dashboard */
+.assignee-stack-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.assignee-avatar-stack {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.assignee-avatar-stack .avatar,
+.assignee-avatar-stack .assignee-avatar-more {
+  width: 22px;
+  height: 22px;
+  font-size: 10px;
+  margin-left: -6px;
+  border: 1.5px solid #ffffff;
+}
+
+.assignee-avatar-stack .avatar:first-child {
+  margin-left: 0;
+}
+
+.assignee-avatar-more {
+  border-radius: 50%;
+  background: #e3e7f0;
+  color: #445;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.assignee-stack-name {
+  font-size: 12px;
+  color: #333;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assignee-stack-extra {
+  font-size: 11px;
+  color: #666;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.issue-people-meta-inline {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+}
+
+.ball-mini-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px 0 5px;
+  border-radius: 10px;
+  border: 1px solid #dce3f2;
+  background: #f5f7fc;
+  color: #3b4a6b;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ball-mini-pill.is-mine {
+  border-color: #eab308;
+  background: #fef9c3;
+  color: #854d0e;
+}
+
+.ball-mini-pill .avatar-xs {
+  width: 15px;
+  height: 15px;
+  font-size: 9px;
+}
+
+.reviewer-mini-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 10px;
+  border: 1px solid #d8e6f3;
+  background: #f2f8fd;
+  color: #2b5982;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.board-card-people-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}

@@ -1,0 +1,31 @@
+import { defineHandler } from 'void';
+import { requireAuth } from '#server/auth.ts';
+import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
+import { error, json, nowSql, parseBody } from '#server/http.ts';
+import { resolveSnoozeTarget, setNotificationSnooze } from '#server/notification-prefs.ts';
+
+// POST /api/notifications/:id/snooze
+export const POST = defineHandler(async (c) => {
+  const id = digitsParam(c, 'id');
+  if (id === null) return apiNotFound(c);
+  const { request, env } = apiContext(c);
+  const { denied, user } = requireAuth(c.get('currentUser'));
+  if (denied) return denied;
+
+  const notificationId = Number(id);
+  const owned = await env.DB.prepare('SELECT id FROM notifications WHERE id = ? AND user_id = ?')
+    .bind(notificationId, user.id)
+    .first<{ id: number }>();
+  if (!owned) return error('お知らせが見つかりません', 404, 'NOT_FOUND');
+
+  const body = await parseBody(request);
+  const target = resolveSnoozeTarget(body);
+  if (!target.ok) return error(target.message, 400, 'INVALID_BODY');
+
+  await setNotificationSnooze(env.DB, notificationId, user.id, target.snoozedUntil);
+  return json({
+    id: notificationId,
+    is_snoozed: target.snoozedUntil !== null && target.snoozedUntil > nowSql(),
+    snoozed_until: target.snoozedUntil,
+  });
+});

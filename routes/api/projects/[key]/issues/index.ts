@@ -1,8 +1,10 @@
 import { defineHandler } from 'void';
+import { hydrateIssuesWithPeople } from '#server/assignees.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody, csvEscape, safeJsonParse } from '#server/http.ts';
 import { PRIORITY_MAP, checkIssueInput, createIssue, mergeCustomFields } from '#server/issues.ts';
-import { requireProject } from '#server/projects.ts';
+import { buildFtsQuery, containsLikePattern, ensureSearchIndexBackfilled } from '#server/jp-search.ts';
+import { isGuestRole, requireProject } from '#server/projects.ts';
 import type { CustomFieldRow, IssueRow } from '#server/types.ts';
 
 type IssueListItem = IssueRow & {
@@ -28,8 +30,9 @@ type IssueListItem = IssueRow & {
 // List issues
 export const GET = defineHandler(async (c) => {
   const { env, url } = apiContext(c);
-  const { denied, project } = await requireProject(c);
+  const { denied, user, project, role } = await requireProject(c);
   if (denied) return denied;
+  const commentFilter = isGuestRole(user, role) ? 'AND is_internal = 0' : '';
 
   const sp = url.searchParams;
   const where = ['i.project_id = ?'];
@@ -50,13 +53,10 @@ export const GET = defineHandler(async (c) => {
     ['issueTypeId', 'i.issue_type_id'],
     ['categoryId', 'i.category_id'],
     ['milestoneId', 'i.milestone_id'],
-    ['assigneeId', 'i.assignee_id'],
     ['priorityId', 'i.priority_id'],
   ]) {
     const v = sp.get(qp);
-    if (v === 'unassigned' && col === 'i.assignee_id') {
-      where.push('i.assignee_id IS NULL');
-    } else if (v) {
+    if (v) {
       const tokens = v.split(',');
       const nums = tokens.map(Number).filter(Boolean);
       // `none` stands for 未設定, as in the cross-project search.
@@ -66,6 +66,44 @@ export const GET = defineHandler(async (c) => {
         where.push(`(${terms.join(' OR ')})`);
         if (nums.length) params.push(JSON.stringify(nums));
       }
+    }
+  }
+
+  const assigneeParam = sp.get('assigneeId');
+  if (assigneeParam === 'unassigned') {
+    where.push("i.assignee_id IS NULL AND NOT EXISTS (SELECT 1 FROM issue_assignees ia WHERE ia.issue_id = i.id AND ia.role = 'assignee')");
+  } else if (assigneeParam) {
+    const nums = assigneeParam.split(',').map(Number).filter(Boolean);
+    if (nums.length) {
+      const jsonNums = JSON.stringify(nums);
+      where.push(
+        "(i.assignee_id IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM issue_assignees ia WHERE ia.issue_id = i.id AND ia.role = 'assignee' AND ia.user_id IN (SELECT value FROM json_each(?))))"
+      );
+      params.push(jsonNums, jsonNums);
+    }
+  }
+
+  const reviewerParam = sp.get('reviewerId');
+  if (reviewerParam) {
+    const nums = reviewerParam.split(',').map(Number).filter(Boolean);
+    if (nums.length) {
+      where.push(
+        "EXISTS (SELECT 1 FROM issue_assignees ia WHERE ia.issue_id = i.id AND ia.role = 'reviewer' AND ia.user_id IN (SELECT value FROM json_each(?)))"
+      );
+      params.push(JSON.stringify(nums));
+    }
+  }
+
+  const ballParam = sp.get('ballHolderId');
+  if (ballParam === 'unassigned' || ballParam === 'none') {
+    where.push('NOT EXISTS (SELECT 1 FROM issue_ball_holders ib WHERE ib.issue_id = i.id AND ib.user_id IS NOT NULL)');
+  } else if (ballParam) {
+    const nums = ballParam.split(',').map(Number).filter(Boolean);
+    if (nums.length) {
+      where.push(
+        'EXISTS (SELECT 1 FROM issue_ball_holders ib WHERE ib.issue_id = i.id AND ib.user_id IN (SELECT value FROM json_each(?)))'
+      );
+      params.push(JSON.stringify(nums));
     }
   }
 
@@ -90,11 +128,25 @@ export const GET = defineHandler(async (c) => {
     params.push(dueTo);
   }
 
-  const keyword = (sp.get('keyword') || '').trim();
+  const keyword = (sp.get('keyword') || sp.get('q') || '').trim();
   if (keyword) {
-    where.push('(i.issue_key LIKE ? OR i.summary LIKE ? OR i.description LIKE ?)');
-    const like = `%${keyword}%`;
-    params.push(like, like, like);
+    const ftsQuery = buildFtsQuery(keyword, { prefix: true, prefixPhrase: false });
+    if (ftsQuery !== null) {
+      await ensureSearchIndexBackfilled(env.DB);
+      where.push(
+        `i.id IN (
+          SELECT m.entity_id
+            FROM search_index_fts
+            JOIN search_index_meta m ON m.id = search_index_fts.rowid
+           WHERE search_index_fts MATCH ? AND m.entity_type = 'issue' AND m.project_id = ?
+        )`
+      );
+      params.push(ftsQuery, project.id);
+    } else {
+      where.push("(i.issue_key LIKE ? ESCAPE '\\' OR i.summary LIKE ? ESCAPE '\\' OR i.description LIKE ? ESCAPE '\\')");
+      const like = containsLikePattern(keyword);
+      params.push(like, like, like);
+    }
   }
 
   const sortMap: Record<string, string> = {
@@ -145,7 +197,7 @@ export const GET = defineHandler(async (c) => {
       ).bind(...params),
       env.DB.prepare('SELECT id, name FROM custom_fields WHERE project_id = ? ORDER BY display_order ASC, id ASC').bind(project.id),
     ]);
-    const issues = csvRes.results as IssueListItem[];
+    const issues = await hydrateIssuesWithPeople(env.DB, csvRes.results as IssueListItem[]);
     const customFields = cfRes.results as Pick<CustomFieldRow, 'id' | 'name'>[];
     const headers = [
       'キー',
@@ -167,6 +219,7 @@ export const GET = defineHandler(async (c) => {
     ];
     const lines = [headers.map(csvEscape).join(',')];
     for (const r of issues) {
+      const assigneeText = r.assignees.length > 0 ? r.assignees.map((a) => a.name).join(', ') : r.assignee_name || '';
       lines.push(
         [
           r.issue_key,
@@ -175,7 +228,7 @@ export const GET = defineHandler(async (c) => {
           r.description || '',
           r.status_name || '',
           PRIORITY_MAP[r.priority_id] || '中',
-          r.assignee_name || '',
+          assigneeText,
           r.category_name || '',
           r.milestone_name || '',
           r.start_date || '',
@@ -247,7 +300,7 @@ export const GET = defineHandler(async (c) => {
          LEFT JOIN (
            SELECT issue_id, COUNT(*) as comment_count
              FROM issue_comments
-             WHERE issue_id IN (SELECT id FROM page)
+             WHERE issue_id IN (SELECT id FROM page) ${commentFilter}
              GROUP BY issue_id
          ) cmc ON cmc.issue_id = i.id
          LEFT JOIN (
@@ -267,7 +320,7 @@ export const GET = defineHandler(async (c) => {
   ]);
 
   const countRow = countRes.results[0] as { total: number } | undefined;
-  const issues = listRes.results as IssueListItem[];
+  const issues = await hydrateIssuesWithPeople(env.DB, listRes.results as IssueListItem[]);
 
   return json({ issues, total: countRow?.total || 0, limit, offset });
 });

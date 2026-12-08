@@ -20,6 +20,7 @@ import {
   type ApiData,
   type ApiError,
 } from '../api.ts';
+import { renderAvatarStackHtml, renderBallMiniHtml, renderReviewerMiniHtml } from './assignee-ui.ts';
 
 /**
  * Starts a visit to an activity feed: returns when the user last opened it in this browser, as `YYYY-MM-DD HH:MM:SS`
@@ -221,7 +222,18 @@ export async function renderDashboard(container: HTMLElement) {
   async function load() {
     const data = await api(`/api/dashboard?myFilter=${myFilter}&dueFilter=${dueFilter}&activityFilter=${activityFilter}`);
     state.projects = data.projects;
-    const counts = data.counts || { assigned: 0, created: 0, watching: 0, due4days: 0, dueToday: 0, overdue: 0 };
+    const counts = data.counts || {
+      assigned: 0,
+      reviewing: 0,
+      ball_holder: 0,
+      created: 0,
+      watching: 0,
+      due4days: 0,
+      dueToday: 0,
+      overdue: 0,
+    };
+    const reviewCount = counts.reviewing ?? data.reviewCount ?? 0;
+    const ballCount = counts.ball_holder ?? data.ballCount ?? 0;
 
     const filteredProjs = projSearchQ
       ? data.projects.filter((p: ApiData) => (p.name + ' ' + p.project_key).toLowerCase().includes(projSearchQ.toLowerCase()))
@@ -282,7 +294,18 @@ export async function renderDashboard(container: HTMLElement) {
                 return `
               <tr>
                 <td style="white-space:nowrap;"><a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="font-weight:600;">${esc(i.issue_key)}</a></td>
-                <td><a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="color:#222;">${esc(i.summary)}</a></td>
+                <td>
+                  <div><a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="color:#222;">${esc(i.summary)}</a></div>
+                  ${
+                    (i.assignees && i.assignees.length > 1) || i.ball_holder_id || (i.reviewers && i.reviewers.length > 0)
+                      ? `<div class="issue-people-meta-inline">
+                          ${i.assignees && i.assignees.length > 1 ? renderAvatarStackHtml(i, { maxVisible: 3, showName: false }) : ''}
+                          ${renderBallMiniHtml(i)}
+                          ${renderReviewerMiniHtml(i)}
+                        </div>`
+                      : ''
+                  }
+                </td>
                 <td style="text-align:center;">${priorityIconHtml(i.priority_id)}</td>
                 <td style="text-align:center;"><span class="pill pill-status" style="min-width:74px;--pill:${safeColor(i.status_color, '#E5484D')}">${esc(i.status_name || '未対応')}</span></td>
                 <td class="text-sm ${overdue ? 'due-overdue' : 'text-muted'}" style="white-space:nowrap;">
@@ -353,6 +376,8 @@ export async function renderDashboard(container: HTMLElement) {
                 <div class="filter-strip">
                   <span class="filter-strip-label">対象:</span>
                   <button type="button" class="bl-chip-green ${myFilter === 'assigned' ? 'active' : ''}" data-my="assigned">担当 <span class="cnt">(${counts.assigned})</span></button>
+                  <button type="button" class="bl-chip-green ${myFilter === 'reviewing' ? 'active' : ''}" data-my="reviewing">確認待ち <span class="cnt">(${reviewCount})</span></button>
+                  <button type="button" class="bl-chip-green ${myFilter === 'ball_holder' ? 'active' : ''}" data-my="ball_holder">ボール持ち <span class="cnt">(${ballCount})</span></button>
                   <button type="button" class="bl-chip-green ${myFilter === 'created' ? 'active' : ''}" data-my="created">登録 <span class="cnt">(${counts.created})</span></button>
                   <button type="button" class="bl-chip-green ${myFilter === 'watching' ? 'active' : ''}" data-my="watching">ウォッチ <span class="cnt">(${counts.watching})</span></button>
                 </div>

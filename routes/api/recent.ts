@@ -2,7 +2,7 @@ import { defineHandler } from 'void';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json } from '#server/http.ts';
-import { visibleProjects } from '#server/projects.ts';
+import { visibleInternalSql, visibleProjects } from '#server/projects.ts';
 
 interface RecentIssue {
   viewed_at: string;
@@ -27,6 +27,7 @@ export const GET = defineHandler(async (c) => {
   const { denied, user } = requireAuth(c.get('currentUser'));
   if (denied) return denied;
   const visible = visibleProjects(user, 'p.id');
+  const visibleWikiInternal = visibleInternalSql(user, 'w.project_id', 'w.is_internal');
   const [issuesRes, wikisRes] = await env.DB.batch([
     env.DB.prepare(
       `SELECT r.viewed_at, i.id, i.issue_key, i.summary, p.project_key, p.icon_color as project_icon_color
@@ -41,9 +42,9 @@ export const GET = defineHandler(async (c) => {
          FROM recently_viewed r
          JOIN wikis w ON w.id = r.target_id
          JOIN projects p ON p.id = w.project_id
-         WHERE r.user_id = ? AND r.target_type = 'wiki' AND ${visible.sql}
+         WHERE r.user_id = ? AND r.target_type = 'wiki' AND ${visible.sql} AND ${visibleWikiInternal.sql}
          ORDER BY r.viewed_at DESC LIMIT 100`
-    ).bind(user.id, ...visible.params),
+    ).bind(user.id, ...visible.params, ...visibleWikiInternal.params),
   ]);
   return json({ issues: issuesRes.results as RecentIssue[], wikis: wikisRes.results as RecentWiki[] });
 });

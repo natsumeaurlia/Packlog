@@ -8,6 +8,8 @@ export type ApiData = any;
 export interface ApiError extends Error {
   status: number;
   code: string;
+  current?: ApiData;
+  payload?: ApiData;
 }
 
 export interface ApiOptions {
@@ -106,9 +108,15 @@ export async function api(path: string, options: ApiOptions = {}): Promise<ApiDa
   const ct = res.headers.get('Content-Type') || '';
   const data = ct.includes('application/json') ? await res.json() : await res.text();
   if (!res.ok) {
-    const err = new Error(data?.error?.message || `HTTP ${res.status}`) as ApiError;
+    const message =
+      typeof data?.error === 'string' ? data.error : typeof data?.error?.message === 'string' ? data.error.message : `HTTP ${res.status}`;
+    const err = new Error(message) as ApiError;
     err.status = res.status;
-    err.code = data?.error?.code || '';
+    err.code = typeof data?.code === 'string' ? data.code : data?.error?.code || '';
+    if (data && typeof data === 'object') {
+      err.payload = data;
+      if ('current' in data) err.current = data.current;
+    }
     throw err;
   }
   return data;

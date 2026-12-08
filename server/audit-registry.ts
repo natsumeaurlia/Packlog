@@ -118,12 +118,15 @@ export const AUDIT_ROUTES: Readonly<Partial<Record<string, AuditEntry>>> = {
 
   'POST /api/projects/:key/issues': issueEntry('課題を追加'),
   'PATCH /api/issues/:key': issueEntry('課題を更新'),
+  'PATCH /api/issues/:key/ball': issueEntry('ボール持ちを変更'),
   'DELETE /api/issues/:key': issueEntry('課題を削除'),
   'POST /api/issues/:key/comments': issueEntry('コメントを追加', (s) => `${issueOf(s)} / ${numbered('コメント', s.result?.commentId)}`),
   'PATCH /api/issues/:key/comments/:id': issueEntry('コメントを編集', (s) => `${issueOf(s)} / ${numbered('コメント', s.params.id)}`),
   'DELETE /api/issues/:key/comments/:id': issueEntry('コメントを削除', (s) => `${issueOf(s)} / ${numbered('コメント', s.params.id)}`),
   'POST /api/issues/:key/relations': issueEntry('関連課題を追加', (s) => `${issueOf(s)} / 関連 ${text(s.result?.related?.issue_key)}`),
   'DELETE /api/issues/:key/relations/:id': issueEntry('関連課題を削除', (s) => `${issueOf(s)} / ${numbered('関連', s.params.id)}`),
+  'POST /api/issues/:key/share': issueEntry('外部共有リンクを設定'),
+  'DELETE /api/issues/:key/share': issueEntry('外部共有リンクを削除'),
   'POST /api/projects/:key/issues/batch': issueEntry('課題を一括登録', (s) => inProject(s, `${text(s.result?.created)}件`)),
   'POST /api/projects/:key/issues/bulk': issueEntry(
     (s) => (s.result?.deleted === undefined ? '課題を一括更新' : '課題を一括削除'),
@@ -205,6 +208,27 @@ export const AUDIT_ROUTES: Readonly<Partial<Record<string, AuditEntry>>> = {
     target: (s) => inProject(s, numbered('Webhook', s.params.id)),
   },
 
+  'POST /api/projects/:key/recurring-issues': {
+    category: 'project',
+    action: '繰り返しタスクを追加',
+    target: (s) => inProject(s, named('繰り返しタスク', s.result?.rule?.name, s.result?.rule?.id)),
+  },
+  'PATCH /api/projects/:key/recurring-issues/:id': {
+    category: 'project',
+    action: '繰り返しタスクを更新',
+    target: (s) => inProject(s, named('繰り返しタスク', s.result?.rule?.name, s.params.id)),
+  },
+  'DELETE /api/projects/:key/recurring-issues/:id': {
+    category: 'project',
+    action: '繰り返しタスクを削除',
+    target: (s) => inProject(s, numbered('繰り返しタスク', s.params.id)),
+  },
+  'POST /api/projects/:key/recurring-issues/:id/run': {
+    category: 'issue',
+    action: '繰り返しタスクを手動実行',
+    target: (s) => text(s.result?.issue?.issue_key) || inProject(s, numbered('繰り返しタスク', s.params.id)),
+  },
+
   'POST /api/projects/:key/import/csv': {
     category: 'import',
     action: 'CSVから課題をインポート',
@@ -249,8 +273,12 @@ export const AUDIT_EXEMPT_ROUTES: Readonly<Record<string, string>> = {
   'POST /api/stars': 'personal bookkeeping: starring',
   'POST /api/projects/:key/pin': "personal bookkeeping: pins a project in the user's own list",
   'POST /api/issues/:key/watch': 'personal bookkeeping: watch toggle',
+  'POST /api/issues/:key/mute': 'personal bookkeeping: mutes notifications for an issue',
+  'DELETE /api/issues/:key/mute': 'personal bookkeeping: unmutes notifications for an issue',
   'POST /api/notifications/:id/read': 'personal bookkeeping: marks a notification read',
+  'POST /api/notifications/:id/snooze': 'personal bookkeeping: snoozes or unsnoozes a notification',
   'POST /api/notifications/read-all': 'personal bookkeeping: marks notifications read',
+  'PATCH /api/notifications/preferences': 'personal bookkeeping: updates notification mode',
   'POST /api/filters': 'personal bookkeeping: a saved search only its owner sees',
   'DELETE /api/filters/:id': 'personal bookkeeping: a saved search only its owner sees',
   'POST /api/ai/prompts': 'personal bookkeeping: a saved prompt only its owner sees',
@@ -262,6 +290,10 @@ export const AUDIT_EXEMPT_ROUTES: Readonly<Record<string, string>> = {
   'DELETE /api/mcp': 'only answers 405 Method Not Allowed',
   'POST /api/webhooks/github':
     "inbound GitHub delivery, signed with the webhook secret rather than made by a Tasklog user; the comments and status changes it makes are kept in each issue's GitHub events",
+  'POST /api/share/:token/comments':
+    'public client share portal comment authenticated by a share link token rather than a Tasklog user; recorded as a public comment and activity on the issue',
+  'POST /api/share/:token/approve':
+    'public client share portal review decision authenticated by a share link token rather than a Tasklog user; recorded on the share link and as a public comment on the issue',
   'POST /api/projects/:key/*': NOT_FOUND_ONLY,
   'PUT /api/projects/:key/*': NOT_FOUND_ONLY,
   'PUT /api/projects/:key/wikis': NOT_FOUND_ONLY,

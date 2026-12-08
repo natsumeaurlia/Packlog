@@ -47,6 +47,9 @@ const issueFields: Fields = {
   status_id: lk('integer', '状態', 'status', 'status'),
   priority_id: lk('integer', '優先度（2: 高、3: 中、4: 低）', 'priority', 'priority'),
   assignee_id: lk('integer', '担当者', 'user', 'assignee'),
+  assignee_ids: lk('integer[]', '担当者（複数指定可。先頭が主担当者）', 'user', 'assignees'),
+  reviewer_ids: lk('integer[]', '確認者（複数指定可）', 'user', 'reviewers'),
+  ball_holder_id: lk('integer', 'ボール持ち', 'user', 'ball_holder'),
   category_id: lk('integer', 'カテゴリー', 'category', 'category'),
   milestone_id: lk('integer', 'マイルストーン', 'milestone', 'milestone'),
   parent_issue_id: lk('integer', '親課題', 'issue', 'parent_issue'),
@@ -72,6 +75,7 @@ const IS: Fields = { issue };
 const RP: Fields = { project, repo: id('連携リポジトリ') };
 const US: Fields = { user: id('ユーザー') };
 const P_WH: Fields = { project, webhook: id('Webhook') };
+const P_REC: Fields = { project, rule: id('繰り返しタスク') };
 const P_WIKI: Fields = { project, wiki };
 const P_DOC: Fields = { project, document: id('ドキュメント') };
 const AT: Fields = { attachment: id('ファイル') };
@@ -84,6 +88,24 @@ const PJ = '/api/projects/{project}';
 const ISS = '/api/issues/{issue}';
 const WH = `${PJ}/webhooks`;
 const WH_ITEM = `${WH}/{webhook}`;
+const REC = `${PJ}/recurring-issues`;
+const REC_ITEM = `${REC}/{rule}`;
+const RECURRING_FREQUENCIES = ['daily', 'weekly', 'monthly'] as const;
+const recurringFields: Fields = {
+  description_template: str('詳細のひな形（Markdown）。{{date}} / {{year}} / {{month}} / {{day}} / {{weekday}} が使える'),
+  issue_type_id: issueFields.issue_type_id,
+  priority_id: issueFields.priority_id,
+  assignee_id: issueFields.assignee_id,
+  category_id: issueFields.category_id,
+  milestone_id: issueFields.milestone_id,
+  interval_value: int('繰り返し間隔（1〜52）。省略時は 1'),
+  day_of_week: int('曜日（weekly のとき 0: 日〜6: 土）'),
+  day_of_month: int('実行日（monthly のとき 1〜31。短い月では月末に丸める）'),
+  run_hour: int('実行時刻（0〜23）。省略時は 9'),
+  timezone: str('IANA タイムゾーン（例: Asia/Tokyo）。省略時は Asia/Tokyo'),
+  due_offset_days: int('実行日から期限日までの日数（0〜365）。未指定で期限日なし'),
+  active: bool('有効にする。省略時は有効'),
+};
 const GIT = `${PJ}/git/repos`;
 const GIT_ITEM = `${GIT}/{repo}`;
 const WIKI_ITEM = `${PJ}/wikis/{wiki}`;
@@ -279,10 +301,19 @@ const SECTIONS = [
         format: str('csv を指定すると CSV で返す', { enum: ['csv'] }),
       },
     }),
+    get('space.searchQuick', '/api/search/quick', '課題・Wiki・ドキュメント・プロジェクトを高速横断検索する', {
+      query: {
+        q: reqStr('検索キーワード'),
+        limit: int('最大取得件数（1〜50）'),
+      },
+    }),
     get('space.searchStatuses', '/api/search/statuses', '横断検索の絞り込みに使える状態名一覧を取得する'),
     get('space.dashboard', '/api/dashboard', 'ダッシュボード（自分の課題、件数、最近の更新）を取得する', {
       query: {
-        myFilter: str('自分の課題の絞り込み。省略時は assigned', { arg: 'my_filter', enum: ['assigned', 'created', 'watching'] }),
+        myFilter: str('自分の課題の絞り込み。省略時は assigned', {
+          arg: 'my_filter',
+          enum: ['assigned', 'reviewing', 'ball_holder', 'created', 'watching'],
+        }),
         dueFilter: str('期限の絞り込み。省略時は all', { arg: 'due_filter', enum: ['all', '4days', 'today', 'overdue'] }),
         activityFilter: str('最近の更新の絞り込み。省略時は all', { arg: 'activity_filter', enum: ACTIVITY_FILTERS }),
       },
@@ -325,6 +356,9 @@ const SECTIONS = [
 
   section('notification', 'お知らせ', '自分宛てのお知らせ。', [
     get('notifications.list', '/api/notifications', '自分宛てのお知らせ（最新50件）を取得する', {
+      query: {
+        tab: str('表示タブ。省略時は active', { enum: ['active', 'snoozed', 'mentions'] }),
+      },
       cli: 'notification list',
       tool: 'list_notifications',
       list: ls('notifications', 'id', 'is_read', 'reason', 'issue_key', 'issue_summary', 'sender_name', 'created_at'),
@@ -337,6 +371,27 @@ const SECTIONS = [
     post('notifications.readAll', '/api/notifications/read-all', 'すべてのお知らせを既読にする', {
       cli: 'notification read-all',
       tool: 'mark_all_notifications_read',
+    }),
+    post('notifications.snooze', '/api/notifications/{notification}/snooze', 'お知らせをスヌーズまたは解除する', {
+      params: { notification: id('お知らせ') },
+      body: {
+        preset: str('スヌーズのプリセット', { enum: ['1h', '3h', 'tomorrow', 'clear'] }),
+        snoozed_until: str('再表示する日時（UTC の ISO 8601 または YYYY-MM-DD HH:MM:SS。null で解除）'),
+        tz: int('ブラウザーのタイムゾーンオフセット（分、getTimezoneOffset の値）'),
+      },
+      cli: 'notification snooze',
+      tool: 'snooze_notification',
+    }),
+    get('notifications.preferences', '/api/notifications/preferences', '自分の通知設定を取得する', {
+      cli: 'notification prefs',
+      tool: 'get_notification_preferences',
+    }),
+    patch('notifications.updatePreferences', '/api/notifications/preferences', '自分の通知モードを変更する', {
+      body: {
+        mode: reqStr('通知モード', { enum: ['all', 'mentions_only'] }),
+      },
+      cli: 'notification mode',
+      tool: 'update_notification_preferences',
     }),
   ]),
 
@@ -450,6 +505,32 @@ const SECTIONS = [
     pj('DELETE', 'templates.delete', '/templates/{template}', '課題テンプレートを削除する', {
       params: { project, template: id('課題テンプレート') },
     }),
+    pj('GET', 'recurringIssues.list', '/recurring-issues', '繰り返しタスクの一覧を取得する', {
+      list: ls('rules', 'id', 'name', 'frequency', 'active', 'next_run_at', 'last_issue_key'),
+    }),
+    pj('POST', 'recurringIssues.create', '/recurring-issues', '繰り返しタスクを追加する', {
+      description: 'Cloudflare Cron Triggers により指定スケジュールで課題を自動起票するルールを追加する。',
+      body: {
+        name: reqStr('ルール名'),
+        summary_template: reqStr('件名テンプレート（{{date}} / {{year}} / {{month}} / {{day}} / {{weekday}} が使える）'),
+        frequency: reqStr('繰り返し頻度', { enum: RECURRING_FREQUENCIES }),
+        ...recurringFields,
+      },
+    }),
+    patch('recurringIssues.update', REC_ITEM, '繰り返しタスクを更新する', {
+      params: P_REC,
+      body: {
+        name: str('ルール名'),
+        summary_template: str('件名テンプレート'),
+        frequency: str('繰り返し頻度', { enum: RECURRING_FREQUENCIES }),
+        ...recurringFields,
+      },
+    }),
+    del('recurringIssues.delete', REC_ITEM, '繰り返しタスクを削除する', { params: P_REC }),
+    post('recurringIssues.run', `${REC_ITEM}/run`, '繰り返しタスクを今すぐ実行して課題を起票する', {
+      description: 'スケジュール（next_run_at）を変更せずに、その場でテスト起票を行う。',
+      params: P_REC,
+    }),
     pj('GET', 'webhooks.list', '/webhooks', '送信 Webhook の一覧を取得する', {
       cli: 'webhook list',
       list: ls('webhooks', 'id', 'name', 'url', 'payload_format', 'active', 'last_status'),
@@ -498,6 +579,10 @@ const SECTIONS = [
         }),
         milestoneId: lk('string', 'マイルストーン。カンマ区切りで複数指定可', 'milestone', 'milestone'),
         assigneeId: lk('string', '担当者。カンマ区切りで複数指定可。unassigned で担当者なし', 'user', 'assignee', { keep: ['unassigned'] }),
+        reviewerId: lk('string', '確認者。カンマ区切りで複数指定可', 'user', 'reviewer'),
+        ballHolderId: lk('string', 'ボール持ち。カンマ区切りで複数指定可。unassigned で未設定', 'user', 'ball_holder', {
+          keep: ['unassigned'],
+        }),
         priorityId: lk('string', '優先度。カンマ区切りで複数指定可', 'priority', 'priority'),
         creatorId: lk('string', '登録者', 'user', 'creator'),
         parentChild: str('親子課題の絞り込み', { arg: 'parent_child', enum: ['parent_only', 'not_child', 'child_only'] }),
@@ -553,9 +638,25 @@ const SECTIONS = [
     patch('issues.update', ISS, '課題を更新する', {
       description: '変更した項目は変更履歴としてコメントに記録される。comment を付けると更新と同時にコメントする。',
       params: IS,
-      body: { summary: str('件名'), ...issueFields, resolution_id: resolution, comment: str('更新と同時に書き込むコメント（Markdown）') },
+      body: {
+        summary: str('件名'),
+        ...issueFields,
+        resolution_id: resolution,
+        comment: str('更新と同時に書き込むコメント（Markdown）'),
+        is_internal: bool('社内メモとして記録する（ゲストユーザーと外部共有から非表示）'),
+        expected_updated_at: str('楽観的ロック用の最終更新日時。一致しない場合は 409 Conflict を返す', { apiOnly: true }),
+      },
       cli: 'issue edit',
       tool: 'update_issue',
+    }),
+    patch('issues.ball', `${ISS}/ball`, '課題のボール持ちを変更する', {
+      description: 'ボール持ちをワンクリックで切り替え、変更履歴とアクティビティを記録し、新しいボール持ちに通知する。',
+      params: IS,
+      body: {
+        ball_holder_id: lk('integer', 'ボール持ちにするユーザー（null で未設定）', 'user', 'ball_holder'),
+      },
+      cli: 'issue ball',
+      tool: 'set_issue_ball_holder',
     }),
     del('issues.delete', ISS, '課題を削除する', { params: IS, cli: 'issue delete', tool: 'delete_issue' }),
     post('comments.create', `${ISS}/comments`, '課題にコメントする', {
@@ -563,8 +664,12 @@ const SECTIONS = [
       params: IS,
       body: {
         content: str('コメント本文（Markdown）。@ユーザーID でメンション', { arg: 'body' }),
+        is_internal: bool('社内メモとして投稿する（ゲストユーザーと外部共有から非表示）'),
         status_id: issueFields.status_id,
         assignee_id: issueFields.assignee_id,
+        assignee_ids: issueFields.assignee_ids,
+        reviewer_ids: issueFields.reviewer_ids,
+        ball_holder_id: issueFields.ball_holder_id,
         resolution_id: resolution,
         milestone_id: issueFields.milestone_id,
         due_date: issueFields.due_date,
@@ -597,6 +702,60 @@ const SECTIONS = [
       cli: 'issue watch',
       tool: 'toggle_issue_watch',
     }),
+    get('issues.share.get', `${ISS}/share`, '課題の外部共有リンク設定を取得する', {
+      description: 'ゲスト以外のプロジェクトメンバーのみ利用可能。発行済みの生トークンは返さない。',
+      params: IS,
+    }),
+    post('issues.share.upsert', `${ISS}/share`, '課題の外部共有リンクを作成・再発行・設定更新する', {
+      description: '新規作成または再発行時のみ生トークンと share_path を一度だけ返す。',
+      params: IS,
+      body: {
+        regenerate: bool('共有トークンを再発行する（古いURLは無効化）'),
+        enabled: bool('共有リンクを有効にする'),
+        allow_comments: bool('クライアントからのコメント投稿を許可する'),
+        allow_approval: bool('クライアントからの承認・修正依頼を許可する'),
+        reset_approval: bool('承認ステータスを確認待ちに戻す'),
+      },
+      secret: ['token', 'share_path'],
+    }),
+    del('issues.share.delete', `${ISS}/share`, '課題の外部共有リンクを無効化・削除する', {
+      params: IS,
+    }),
+    get('share.get', '/api/share/{token}', '外部共有トークンで課題と公開コメントを取得する', {
+      description: 'ログイン不要。社内メモ・メールアドレス・非公開プロジェクト情報は含めない。',
+      access: 'token',
+      params: { token: reqStr('外部共有リンクのトークン') },
+    }),
+    post('share.comments.create', '/api/share/{token}/comments', '外部共有ポータルから公開コメントを投稿する', {
+      access: 'token',
+      params: { token: reqStr('外部共有リンクのトークン') },
+      body: {
+        author_name: reqStr('クライアントの表示名（最大80文字）'),
+        content: reqStr('コメント本文（最大10000文字）'),
+      },
+    }),
+    post('share.approve', '/api/share/{token}/approve', '外部共有ポータルから承認または修正依頼を送信する', {
+      access: 'token',
+      params: { token: reqStr('外部共有リンクのトークン') },
+      body: {
+        status: reqStr('レビュー結果', { enum: ['approved', 'changes_requested'] as const }),
+        author_name: reqStr('クライアントの表示名（最大80文字）'),
+        note: str('レビューコメント（任意）'),
+      },
+    }),
+    get('issues.muteStatus', `${ISS}/mute`, '課題の通知ミュート状態を取得する', {
+      params: IS,
+    }),
+    post('issues.mute', `${ISS}/mute`, '課題の通知をミュートする', {
+      params: IS,
+      cli: 'issue mute',
+      tool: 'mute_issue',
+    }),
+    del('issues.unmute', `${ISS}/mute`, '課題の通知ミュートを解除する', {
+      params: IS,
+      cli: 'issue unmute',
+      tool: 'unmute_issue',
+    }),
   ]),
 
   section('wiki', 'Wiki', 'Wiki ページと更新履歴。', [
@@ -607,7 +766,12 @@ const SECTIONS = [
       list: ls('wikis', 'id', 'name', 'tags', 'version', 'updated_by_name', 'updated_at'),
     }),
     pj('POST', 'wikis.create', '/wikis', 'Wiki ページを作成する', {
-      body: { name: reqStr('ページ名'), content: str('本文（Markdown）'), tags: wikiTags },
+      body: {
+        name: reqStr('ページ名'),
+        content: str('本文（Markdown）'),
+        tags: wikiTags,
+        is_internal: bool('社内限定にする（ゲストユーザーから非表示）'),
+      },
       cli: 'wiki create',
       tool: 'create_wiki',
     }),
@@ -619,7 +783,14 @@ const SECTIONS = [
     patch('wikis.update', WIKI_ITEM, 'Wiki ページを更新する', {
       description: '更新のたびにバージョンが上がり、履歴に残る。',
       params: P_WIKI,
-      body: { name: str('ページ名'), content: str('本文（Markdown）'), tags: wikiTags },
+      body: {
+        name: str('ページ名'),
+        content: str('本文（Markdown）'),
+        tags: wikiTags,
+        is_internal: bool('社内限定にする（ゲストユーザーから非表示）'),
+        expected_version: int('楽観的ロック用のバージョン番号。一致しない場合は 409 Conflict を返す', { apiOnly: true }),
+        expected_updated_at: str('楽観的ロック用の最終更新日時。一致しない場合は 409 Conflict を返す', { apiOnly: true }),
+      },
       cli: 'wiki edit',
       tool: 'update_wiki',
     }),
@@ -641,7 +812,11 @@ const SECTIONS = [
     get('documents.get', DOC_ITEM, 'ドキュメントを取得する', { params: P_DOC, cli: 'document view', tool: 'get_document' }),
     patch('documents.update', DOC_ITEM, 'ドキュメントを更新する', {
       params: P_DOC,
-      body: { title: str('タイトル'), ...docBase },
+      body: {
+        title: str('タイトル'),
+        ...docBase,
+        expected_updated_at: str('楽観的ロック用の最終更新日時。一致しない場合は 409 Conflict を返す', { apiOnly: true }),
+      },
       cli: 'document edit',
       tool: 'update_document',
     }),

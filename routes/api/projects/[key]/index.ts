@@ -2,6 +2,7 @@ import { defineHandler } from 'void';
 import { apiContext } from '#server/context.ts';
 import { deleteStoredFiles } from '#server/files.ts';
 import { error, isValidHexColor, json, parseBody, nowSql, safeJsonParse } from '#server/http.ts';
+import { deleteProjectSearchIndex } from '#server/jp-search.ts';
 import { requireProject, requireProjectAdmin } from '#server/projects.ts';
 import type {
   CategoryRow,
@@ -109,6 +110,7 @@ export const DELETE = defineHandler(async (c) => {
   const { denied, project } = await requireProjectAdmin(c, 'NOT_FOUND');
   if (denied) return denied;
   await deleteStoredFiles(env, 'project_id = ?', [project.id]);
+  await deleteProjectSearchIndex(env.DB, project.id);
   await env.DB.prepare('DELETE FROM projects WHERE id = ?').bind(project.id).run();
   return json({ ok: true });
 });

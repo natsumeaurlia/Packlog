@@ -4,7 +4,7 @@ import { apiContext } from '#server/context.ts';
 import { recordActivity } from '#server/db.ts';
 import { normalizeFolder } from '#server/files.ts';
 import { json, error, parseBody, nowSql } from '#server/http.ts';
-import { featureDisabled, requireProject } from '#server/projects.ts';
+import { featureDisabled, isGuestRole, requireProject } from '#server/projects.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
 import type { AttachmentRow } from '#server/types.ts';
 
@@ -14,7 +14,7 @@ const MAX_REQUEST_BYTES = 36 * 1024 * 1024;
 // Upload file (shared file, issue attachment, or wiki attachment)
 export const POST = defineHandler(async (c) => {
   const { request, env, ctx } = apiContext(c);
-  const { denied, user, project } = await requireProject(c);
+  const { denied, user, project, role } = await requireProject(c);
   if (denied) return denied;
 
   const contentLength = Number(request.headers.get('Content-Length') || 0);
@@ -75,8 +75,12 @@ export const POST = defineHandler(async (c) => {
     if (!owner) return error('添付先の課題がこのプロジェクトにありません', 400);
   }
   if (wikiId !== null) {
-    const owner = await env.DB.prepare('SELECT 1 FROM wikis WHERE id = ? AND project_id = ?').bind(wikiId, project.id).first();
-    if (!owner) return error('添付先のWikiページがこのプロジェクトにありません', 400);
+    const owner = await env.DB.prepare('SELECT is_internal FROM wikis WHERE id = ? AND project_id = ?')
+      .bind(wikiId, project.id)
+      .first<{ is_internal: number }>();
+    if (!owner || (owner.is_internal === 1 && isGuestRole(user, role))) {
+      return error('添付先のWikiページがこのプロジェクトにありません', 400);
+    }
   }
   if (isShared) {
     const off = featureDisabled(project, 'files');

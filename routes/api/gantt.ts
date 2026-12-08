@@ -1,4 +1,5 @@
 import { defineHandler } from 'void';
+import { hydrateIssuesWithPeople } from '#server/assignees.ts';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json } from '#server/http.ts';
@@ -66,11 +67,16 @@ export const GET = defineHandler(async (c) => {
     params.push(JSON.stringify(projectKeys.map((k) => k.toUpperCase())));
   }
   if (assigneeId === 'me') {
-    where.push('i.assignee_id = ?');
-    params.push(user.id);
+    where.push(
+      "(i.assignee_id = ? OR EXISTS (SELECT 1 FROM issue_assignees ia WHERE ia.issue_id = i.id AND ia.role = 'assignee' AND ia.user_id = ?))"
+    );
+    params.push(user.id, user.id);
   } else if (assigneeId) {
-    where.push('i.assignee_id = ?');
-    params.push(Number(assigneeId));
+    const aid = Number(assigneeId);
+    where.push(
+      "(i.assignee_id = ? OR EXISTS (SELECT 1 FROM issue_assignees ia WHERE ia.issue_id = i.id AND ia.role = 'assignee' AND ia.user_id = ?))"
+    );
+    params.push(aid, aid);
   }
   if (issueTypeId) {
     where.push('i.issue_type_id = ?');
@@ -154,13 +160,17 @@ export const GET = defineHandler(async (c) => {
   for (const issue of datedIssues) issue.child_count = childCountMap.get(issue.id) ?? 0;
   for (const issue of undatedIssues) issue.child_count = childCountMap.get(issue.id) ?? 0;
 
+  const hydratedAll = await hydrateIssuesWithPeople(env.DB, [...datedIssues, ...undatedIssues]);
+  const hydratedDated = hydratedAll.slice(0, datedIssues.length);
+  const hydratedUndated = hydratedAll.slice(datedIssues.length);
+
   return json({
-    issues: datedIssues,
-    datedCount: datedIssues.length,
+    issues: hydratedDated,
+    datedCount: hydratedDated.length,
     /** More dated issues match than the chart draws. */
     truncated: datedAll.length > MAX_BARS,
     undatedCount,
-    undatedIssues,
+    undatedIssues: hydratedUndated,
     milestones,
   });
 });

@@ -16,6 +16,7 @@ import {
 } from '../api.ts';
 import type { ApiData } from '../api.ts';
 import { CUSTOM_FIELD_TYPE_LABELS } from './custom-fields.ts';
+import { renderRecurringIssuesPanel } from './recurring-issues.ts';
 import '../css/apikeys.css';
 
 const PROJECT_FEATURES: [string, string][] = [
@@ -43,6 +44,7 @@ export async function renderProjectSettings(
     { id: 'categories', label: 'カテゴリー' },
     { id: 'milestones', label: '発生バージョン/マイルストーン' },
     { id: 'templates', label: '課題テンプレート' },
+    { id: 'recurring', label: '繰り返しタスク' },
     { id: 'custom', label: 'カスタム属性' },
     { id: 'integrations', label: 'インテグレーション / Webhook' },
     { id: 'migration', label: 'Backlog移行・出力' },
@@ -501,6 +503,12 @@ export async function renderProjectSettings(
         load();
       };
     });
+
+    if (tab === 'recurring') {
+      const pane = container.querySelector<HTMLElement>('.settings-content-pane');
+      if (pane) await renderRecurringIssuesPanel(pane, projectKey, meta);
+      return;
+    }
 
     // General form
     const genForm = container.querySelector<HTMLFormElement>('#proj-general-form');

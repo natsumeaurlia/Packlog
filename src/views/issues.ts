@@ -8,7 +8,6 @@ import {
   copyText,
   ICONS,
   priorityIconHtml,
-  avatarHtml,
   formatDateShort,
   formatDateTime,
   isOverdue,
@@ -18,6 +17,17 @@ import {
 } from '../api.ts';
 import type { ApiData } from '../api.ts';
 import { makeSearchable } from '../searchable-select.ts';
+import { isImeComposing } from '../ime.ts';
+import {
+  bindBallPassButton,
+  renderAvatarStackHtml,
+  renderBallMiniHtml,
+  renderBallPillHtml,
+  renderPersonChipsHtml,
+  renderReviewerMiniHtml,
+  resolveIssueAssignees,
+  resolveIssueReviewers,
+} from './assignee-ui.ts';
 
 interface IssueFilter {
   [key: string]: string | number;
@@ -26,6 +36,8 @@ interface IssueFilter {
   categoryId: string;
   milestoneId: string;
   assigneeId: string;
+  reviewerId: string;
+  ballHolderId: string;
   priorityId: string;
   creatorId: string;
   dueDateFrom: string;
@@ -47,6 +59,8 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
     categoryId: sp.get('categoryId') || '',
     milestoneId: sp.get('milestoneId') || '',
     assigneeId: sp.get('assigneeId') || '',
+    reviewerId: sp.get('reviewerId') || '',
+    ballHolderId: sp.get('ballHolderId') || '',
     priorityId: sp.get('priorityId') || '',
     creatorId: sp.get('creatorId') || '',
     dueDateFrom: sp.get('dueDateFrom') || '',
@@ -114,12 +128,34 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
             </div>
           </div>
           <h3 style="margin:6px 0 10px;font-size:15px;line-height:1.4;">${esc(i.summary)}</h3>
-          <div class="flex items-center gap-2 mb-3" style="flex-wrap:wrap;">
+          <div class="flex items-center gap-2 mb-2" style="flex-wrap:wrap;">
             <select class="form-control" id="slide-status-sel" style="width:auto;height:28px;padding:2px 28px 2px 8px;font-size:12px;">
               ${optionsHtml(meta.statuses, i.status_id)}
             </select>
-            <span class="text-xs text-muted">担当: <strong>${esc(i.assignee_name || '未設定')}</strong></span>
             ${i.due_date ? `<span class="text-xs ${isOverdue(i.due_date, i.is_closed) ? 'due-overdue' : 'text-muted'}">期限: ${esc(formatDateShort(i.due_date))}${isOverdue(i.due_date, i.is_closed) ? flameIconHtml() : ''}</span>` : ''}
+          </div>
+          <div class="mb-3" style="display:flex;flex-direction:column;gap:6px;">
+            <div class="flex items-center gap-2" style="flex-wrap:wrap;">
+              <span class="text-xs text-muted">担当:</span>
+              ${renderPersonChipsHtml(resolveIssueAssignees(i), { variant: 'assignee', showPrimaryTag: true })}
+            </div>
+            ${
+              resolveIssueReviewers(i).length > 0
+                ? `<div class="flex items-center gap-2" style="flex-wrap:wrap;">
+                    <span class="text-xs text-muted">確認:</span>
+                    ${renderPersonChipsHtml(resolveIssueReviewers(i), { variant: 'reviewer' })}
+                  </div>`
+                : ''
+            }
+            <div class="flex items-center justify-between gap-2" style="flex-wrap:wrap;position:relative;">
+              <div class="flex items-center gap-2">
+                <span class="text-xs text-muted">ボール:</span>
+                ${renderBallPillHtml(i)}
+              </div>
+              <div class="ball-pass-wrap">
+                <button type="button" class="ball-pass-btn" id="slide-pass-ball-btn" style="height:24px;font-size:11px;">${ICONS.arrowRight} ボールを渡す</button>
+              </div>
+            </div>
           </div>
           <div class="md-body" style="padding:10px 12px;background:#fafafa;border:1px solid #ececec;border-radius:4px;margin-bottom:14px;max-height:240px;overflow-y:auto;">
             ${renderMarkdown(i.description || '（詳細なし）')}
@@ -160,6 +196,9 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         </div>
       `;
       panel.querySelector<HTMLElement>('#close-slideover')!.onclick = () => loadSlideover(null);
+      bindBallPassButton(panel.querySelector<HTMLElement>('#slide-pass-ball-btn')!, i, meta.members || [], () => {
+        load();
+      });
       panel.querySelector<HTMLSelectElement>('#slide-status-sel')!.onchange = async (e: Event) => {
         await api(`/api/issues/${encodeURIComponent(i.issue_key)}`, {
           method: 'PATCH',
@@ -396,14 +435,18 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
             <div>
               <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="color:#222;" onclick="event.stopPropagation()">${esc(i.summary)}</a>
             </div>
-            ${hasChildren ? `<span class="subtask-badge" title="子課題">${ICONS.subtask} ${doneChildren}/${i.child_count}</span>` : ''}
-          </td>
-          <td style="width:140px;white-space:nowrap;">
             ${
-              i.assignee_name
-                ? `<div class="flex items-center gap-2">${avatarHtml(i.assignee_name, i.assignee_color, 'avatar-sm')} <span>${esc(i.assignee_name)}</span></div>`
+              hasChildren || i.ball_holder_id || (i.reviewers && i.reviewers.length > 0)
+                ? `<div class="issue-people-meta-inline">
+                    ${hasChildren ? `<span class="subtask-badge" style="margin:0;" title="子課題">${ICONS.subtask} ${doneChildren}/${i.child_count}</span>` : ''}
+                    ${renderBallMiniHtml(i)}
+                    ${renderReviewerMiniHtml(i)}
+                  </div>`
                 : ''
             }
+          </td>
+          <td style="width:150px;white-space:nowrap;">
+            ${renderAvatarStackHtml(i, { maxVisible: 3, showName: true })}
           </td>
           <td style="width:104px;text-align:center;">
             <span class="pill pill-status" style="--pill:${safeColor(i.status_color, '#E5484D')}">${esc(i.status_name || '未対応')}</span>
@@ -517,6 +560,18 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
                     <select class="form-control" id="f-creator"><option value=""></option>${optionsHtml(meta.members, filter.creatorId)}</select>
                   </div>
                   <div class="filter-field">
+                    <label for="f-reviewer">確認者</label>
+                    <select class="form-control" id="f-reviewer"><option value=""></option>${optionsHtml(meta.members, filter.reviewerId)}</select>
+                  </div>
+                  <div class="filter-field">
+                    <label for="f-ball">ボール持ち</label>
+                    <select class="form-control" id="f-ball">
+                      <option value=""></option>
+                      <option value="unassigned" ${filter.ballHolderId === 'unassigned' ? 'selected' : ''}>未設定</option>
+                      ${optionsHtml(meta.members, filter.ballHolderId)}
+                    </select>
+                  </div>
+                  <div class="filter-field">
                     <label for="f-due-from">期限日 (From)</label>
                     <input class="form-control" type="date" id="f-due-from" value="${esc(filter.dueDateFrom)}" />
                   </div>
@@ -613,6 +668,8 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
     bindSel('#f-cat', 'categoryId');
     bindSel('#f-ms', 'milestoneId');
     bindSel('#f-assignee', 'assigneeId');
+    bindSel('#f-reviewer', 'reviewerId');
+    bindSel('#f-ball', 'ballHolderId');
     bindSel('#f-priority', 'priorityId');
     bindSel('#f-creator', 'creatorId');
     bindSel('#f-due-from', 'dueDateFrom');
@@ -627,6 +684,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
 
     const kwInput = container.querySelector<HTMLInputElement>('#f-keyword')!;
     kwInput.onkeydown = (e: KeyboardEvent) => {
+      if (isImeComposing(e)) return;
       if (e.key === 'Enter') {
         filter.keyword = kwInput.value.trim();
         filter.page = 1;
@@ -642,6 +700,8 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           categoryId: '',
           milestoneId: '',
           assigneeId: '',
+          reviewerId: '',
+          ballHolderId: '',
           priorityId: '',
           creatorId: '',
           dueDateFrom: '',

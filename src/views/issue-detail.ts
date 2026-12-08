@@ -1,3 +1,5 @@
+import '../css/share.css';
+import '../css/drafts-conflict.css';
 import {
   api,
   state,
@@ -5,6 +7,7 @@ import {
   safeColor,
   safeHttpUrl,
   toast,
+  openModal,
   navigate,
   copyText,
   ICONS,
@@ -20,17 +23,110 @@ import {
   optionsHtml,
   toggleAnchoredMenu,
 } from '../api.ts';
-import type { ApiData } from '../api.ts';
+import type { ApiData, ApiError } from '../api.ts';
+import { isConflictError, openConflictModal } from '../conflict-modal.ts';
+import {
+  createDraftSession,
+  draftBannerHtml,
+  draftStatusHtml,
+  draftStore,
+  setDraftStatus,
+  type DraftRecord,
+  type DraftSession,
+} from '../drafts.ts';
 import { bindMarkdownToolbar, bindNotifyChips, renderMarkdown, renderMarkdownToolbarHtml, renderNotifyChipsHtml } from '../markdown.ts';
+import {
+  bindBallPassButton,
+  mountPeoplePicker,
+  renderAvatarStackHtml,
+  renderBallPillHtml,
+  renderPersonChipsHtml,
+  resolveIssueAssignees,
+  resolveIssueReviewers,
+} from './assignee-ui.ts';
 import { customFieldDetailRowsHtml } from './custom-fields.ts';
 
+function shareApprovalBadgeHtml(share: ApiData | null): string {
+  if (!share) return '';
+  if (!share.enabled) return '<span class="share-approval-chip is-paused">停止中</span>';
+  if (share.approval_status === 'approved') return '<span class="share-approval-chip is-approved">承認済み</span>';
+  if (share.approval_status === 'changes_requested') return '<span class="share-approval-chip is-changes">修正依頼</span>';
+  return '<span class="share-approval-chip is-pending">共有中</span>';
+}
+
+function shareStatusBoxHtml(share: ApiData): string {
+  const statusClass =
+    share.approval_status === 'approved' ? 'is-approved' : share.approval_status === 'changes_requested' ? 'is-changes' : '';
+  const approvalText =
+    share.approval_status === 'approved'
+      ? `承認済み (${esc(share.approved_by_name || '')} / ${esc(formatDateTime(share.approved_at))})`
+      : share.approval_status === 'changes_requested'
+        ? `修正依頼 (${esc(share.approved_by_name || '')} / ${esc(formatDateTime(share.approved_at))})`
+        : '確認待ち';
+  return `
+    <div class="share-status-box ${statusClass}">
+      <div class="flex items-center justify-between gap-2">
+        <strong style="font-size:13px;">クライアント承認ステータス</strong>
+        ${shareApprovalBadgeHtml(share)}
+      </div>
+      <div class="text-xs">${approvalText}</div>
+      ${share.approval_note ? `<div class="text-xs" style="white-space:pre-wrap;padding-top:4px;border-top:1px solid rgba(15,23,42,0.08);">${esc(share.approval_note)}</div>` : ''}
+    </div>
+  `;
+}
+
+interface CommentDraftData {
+  content: string;
+  status_id: string;
+  assignee_id: string;
+  ball_holder_id: string;
+  resolution_id: string;
+  milestone_id: string;
+  due_date: string;
+  actual_hours: string;
+  notify_user_ids: number[];
+}
+
+interface InlineIssueDraftData {
+  description?: string;
+  [key: string]: unknown;
+}
+
+function sameNumberList(a: readonly number[], b: readonly number[]): boolean {
+  const sa = [...a].sort((x, y) => x - y);
+  const sb = [...b].sort((x, y) => x - y);
+  return sa.length === sb.length && sa.every((v, idx) => v === sb[idx]);
+}
+
+function isCommentDraftDirty(cur: CommentDraftData, base: CommentDraftData): boolean {
+  return (
+    cur.content !== base.content ||
+    cur.status_id !== base.status_id ||
+    cur.assignee_id !== base.assignee_id ||
+    cur.ball_holder_id !== base.ball_holder_id ||
+    cur.resolution_id !== base.resolution_id ||
+    cur.milestone_id !== base.milestone_id ||
+    cur.due_date !== base.due_date ||
+    cur.actual_hours !== base.actual_hours ||
+    !sameNumberList(cur.notify_user_ids, base.notify_user_ids)
+  );
+}
+
 export async function renderIssueDetail(container: HTMLElement, issueKey: string) {
+  const userId = state.user?.id;
   let commentFilter = 'all'; // all | comments_only
   let commentAsc = true;
+  let commentIsInternal = false;
   let metaCollapsed = false;
   let subtasksOpen = false;
   let dockExpanded = false;
+  let commentDraftAutoOpened = false;
+  let descEditMode = false;
   let scrollHandler: (() => void) | null = null;
+  let shareInfo: ApiData | null = null;
+  let lastIssuedSharePath: string | null = null;
+  let commentDraftSession: DraftSession | null = null;
+  let descDraftSession: DraftSession | null = null;
 
   function cleanupScroll() {
     if (scrollHandler) {
@@ -41,15 +137,97 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
     }
   }
 
+  function disposeDrafts() {
+    commentDraftSession?.dispose();
+    commentDraftSession = null;
+    descDraftSession?.dispose();
+    descDraftSession = null;
+  }
+
+  async function reloadPreservingDrafts() {
+    await commentDraftSession?.flush(false);
+    await descDraftSession?.flush(false);
+    await load();
+  }
+
   async function load() {
     cleanupScroll();
-    const data = await api(`/api/issues/${encodeURIComponent(issueKey)}`);
+    disposeDrafts();
+    const isGuest = state.user?.role === 'guest' || state.projectMeta?.project?.my_role === 'guest';
+    if (isGuest) commentIsInternal = false;
+    const [data, shareRes] = await Promise.all([
+      api(`/api/issues/${encodeURIComponent(issueKey)}`),
+      isGuest ? Promise.resolve(null) : api(`/api/issues/${encodeURIComponent(issueKey)}/share`),
+    ]);
+    shareInfo = shareRes?.share ?? null;
     const i = data.issue;
     const meta = state.projectMeta;
     const overdue = isOverdue(i.due_date, i.is_closed);
     const doneChildren = (data.children || []).filter((c: ApiData) => c.is_closed).length;
-    if ((data.children || []).length > 0 && subtasksOpen === false) {
-      // collapsed by default, expands on click
+
+    const commentScope = `issue-comment:${i.issue_key}`;
+    const commentBase: CommentDraftData = {
+      content: '',
+      status_id: String(i.status_id ?? ''),
+      assignee_id: i.assignee_id != null ? String(i.assignee_id) : '',
+      ball_holder_id: i.ball_holder_id != null ? String(i.ball_holder_id) : '',
+      resolution_id: i.resolution_id != null ? String(i.resolution_id) : '',
+      milestone_id: i.milestone_id != null ? String(i.milestone_id) : '',
+      due_date: String(i.due_date || ''),
+      actual_hours: i.actual_hours != null ? String(i.actual_hours) : '',
+      notify_user_ids: [],
+    };
+    let commentInitial: CommentDraftData = { ...commentBase };
+    let restoredCommentDraft: DraftRecord<CommentDraftData> | null = null;
+
+    const savedCommentDraft = await draftStore.load<CommentDraftData>(userId, commentScope);
+    if (savedCommentDraft) {
+      const merged: CommentDraftData = {
+        content: typeof savedCommentDraft.data.content === 'string' ? savedCommentDraft.data.content : commentBase.content,
+        status_id: typeof savedCommentDraft.data.status_id === 'string' ? savedCommentDraft.data.status_id : commentBase.status_id,
+        assignee_id: typeof savedCommentDraft.data.assignee_id === 'string' ? savedCommentDraft.data.assignee_id : commentBase.assignee_id,
+        ball_holder_id:
+          typeof savedCommentDraft.data.ball_holder_id === 'string' ? savedCommentDraft.data.ball_holder_id : commentBase.ball_holder_id,
+        resolution_id:
+          typeof savedCommentDraft.data.resolution_id === 'string' ? savedCommentDraft.data.resolution_id : commentBase.resolution_id,
+        milestone_id:
+          typeof savedCommentDraft.data.milestone_id === 'string' ? savedCommentDraft.data.milestone_id : commentBase.milestone_id,
+        due_date: typeof savedCommentDraft.data.due_date === 'string' ? savedCommentDraft.data.due_date : commentBase.due_date,
+        actual_hours:
+          typeof savedCommentDraft.data.actual_hours === 'string' ? savedCommentDraft.data.actual_hours : commentBase.actual_hours,
+        notify_user_ids: Array.isArray(savedCommentDraft.data.notify_user_ids) ? savedCommentDraft.data.notify_user_ids : [],
+      };
+      if (isCommentDraftDirty(merged, commentBase)) {
+        restoredCommentDraft = savedCommentDraft;
+        commentInitial = merged;
+        if (!commentDraftAutoOpened) {
+          dockExpanded = true;
+          commentDraftAutoOpened = true;
+        }
+      } else {
+        await draftStore.clear(userId, commentScope);
+      }
+    }
+
+    const issueEditScope = `issue-edit:${i.issue_key}`;
+    const descBase = String(i.description || '');
+    let descInitial = descBase;
+    let descLockUpdatedAt: string | undefined = i.updated_at;
+    let restoredDescDraft: DraftRecord<InlineIssueDraftData> | null = null;
+    let descServerChanged = false;
+    let existingIssueEditPayload: InlineIssueDraftData = {};
+
+    const savedIssueEditDraft = await draftStore.load<InlineIssueDraftData>(userId, issueEditScope);
+    if (savedIssueEditDraft && typeof savedIssueEditDraft.data.description === 'string') {
+      existingIssueEditPayload = savedIssueEditDraft.data;
+      if (savedIssueEditDraft.data.description !== descBase) {
+        restoredDescDraft = savedIssueEditDraft;
+        descInitial = savedIssueEditDraft.data.description;
+        if (savedIssueEditDraft.baseUpdatedAt) {
+          descServerChanged = savedIssueEditDraft.baseUpdatedAt !== i.updated_at;
+          descLockUpdatedAt = savedIssueEditDraft.baseUpdatedAt;
+        }
+      }
     }
 
     const filteredComments = (data.comments || []).filter((c: ApiData) =>
@@ -67,7 +245,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
                 <td style="width:82px;"><span class="pill pill-type" style="--pill:${safeColor(c.issue_type_color, '#1C7ED6')}">${esc(c.issue_type_name || 'タスク')}</span></td>
                 <td style="width:118px;"><a href="/view/${esc(c.issue_key)}" data-nav="/view/${esc(c.issue_key)}" style="font-weight:700;">${esc(c.issue_key)}</a></td>
                 <td><a href="/view/${esc(c.issue_key)}" data-nav="/view/${esc(c.issue_key)}" style="color:#222;">${esc(c.summary)}</a></td>
-                <td style="width:120px;">${c.assignee_name ? `<div class="flex items-center gap-1">${avatarHtml(c.assignee_name, c.assignee_color, 'avatar-sm')} <span class="text-xs">${esc(c.assignee_name)}</span></div>` : ''}</td>
+                <td style="width:140px;">${renderAvatarStackHtml(c, { maxVisible: 2, showName: true })}</td>
                 <td style="width:94px;text-align:center;"><span class="pill pill-status" style="min-width:74px;--pill:${safeColor(c.status_color, '#E5484D')}">${esc(c.status_name || '未対応')}</span></td>
               </tr>
             `
@@ -171,14 +349,22 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
 
     const commentsHtml = orderedComments.length
       ? orderedComments
-          .map(
-            (c: ApiData) => `
-          <div class="comment-item" data-comment-id="${c.id}">
+          .map((c: ApiData) => {
+            const isInternal = Boolean(c.is_internal);
+            const isClient = Boolean(c.guest_author_name);
+            const authorLabel = c.guest_author_name || c.user_name || 'GitHub連携';
+            const authorColor = isClient ? '#0f766e' : c.user_color || '#4655C4';
+            return `
+          <div class="comment-item ${isInternal ? 'comment-item-internal' : ''}" data-comment-id="${c.id}">
             <div class="flex justify-between items-start gap-2">
               <div class="flex items-center gap-3">
-                ${avatarHtml(c.user_name || 'GitHub', c.user_color || '#4655C4', 'avatar-lg')}
+                ${avatarHtml(authorLabel, authorColor, 'avatar-lg')}
                 <div>
-                  <div style="font-weight:700;font-size:13px;color:#222;">${esc(c.user_name || 'GitHub連携')}</div>
+                  <div class="flex items-center gap-2" style="flex-wrap:wrap;">
+                    <span style="font-weight:700;font-size:13px;color:#222;">${esc(authorLabel)}</span>
+                    ${isInternal ? `<span class="internal-note-badge">${ICONS.lock} 社内メモ (社内限定)</span>` : ''}
+                    ${isClient ? '<span class="client-author-badge">外部クライアント</span>' : ''}
+                  </div>
                   <div class="text-xs text-muted">${esc(formatDateTime(c.created_at))}</div>
                 </div>
               </div>
@@ -206,8 +392,8 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
             }
             ${c.content ? `<div class="md-body" style="margin:8px 0 0 50px;">${renderMarkdown(c.content)}</div>` : ''}
           </div>
-        `
-          )
+        `;
+          })
           .join('')
       : '<div class="empty-state">コメントはまだありません</div>';
 
@@ -243,8 +429,18 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
           </h1>
           <div class="flex items-center gap-2" style="position:relative;">
             <button type="button" class="btn-pill ai-pill" id="ai-summarize-issue-btn">${ICONS.sparkle} AI要約</button>
+            ${
+              !isGuest
+                ? `<button type="button" class="btn-pill share-trigger-btn ${shareInfo?.active ? 'active' : ''}" id="share-issue-btn">
+                    ${ICONS.link} 外部共有${shareApprovalBadgeHtml(shareInfo)}
+                  </button>`
+                : ''
+            }
             <button type="button" class="btn-pill ${i.is_watching ? 'active' : ''}" id="watch-issue-btn">
               ${ICONS.eye} ${i.is_watching ? 'ウォッチ中' : 'ウォッチ'}
+            </button>
+            <button type="button" class="btn-pill ${i.is_muted ? 'notif-muted-pill' : ''}" id="mute-issue-btn" title="通常の更新通知を停止します（@メンションのみ届きます）">
+              ${i.is_muted ? ICONS.bellOff : ICONS.bell} ${i.is_muted ? 'ミュート解除' : '通知ミュート'}
             </button>
             <a href="/projects/${esc(i.project_key)}/edit/${esc(i.issue_key)}" data-nav="/projects/${esc(i.project_key)}/edit/${esc(i.issue_key)}" class="btn-pill">${ICONS.edit} 編集</a>
             <button type="button" class="btn-circle" id="issue-more-btn" title="その他の操作">${ICONS.dots}</button>
@@ -252,6 +448,17 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
         </div>
 
         <div id="ai-summary-host"></div>
+
+        <!-- Explicit Ball Holder Bar -->
+        <div class="ball-holder-bar ${i.ball_holder_id && Number(i.ball_holder_id) === Number(state.user?.id) ? 'is-mine' : ''}">
+          <div class="ball-holder-bar-main">
+            <span class="ball-holder-bar-label">${ICONS.send} 現在のボール持ち</span>
+            ${renderBallPillHtml(i)}
+          </div>
+          <div class="ball-pass-wrap">
+            <button type="button" class="ball-pass-btn" id="pass-ball-btn">${ICONS.arrowRight} ボールを渡す</button>
+          </div>
+        </div>
 
         <!-- Main Issue Card -->
         <div class="issue-card-main mb-3">
@@ -264,6 +471,9 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
               </div>
             </div>
             <div class="flex items-center gap-2">
+              <button type="button" class="btn-pill" id="inline-edit-desc-btn" style="height:28px;">
+                ${ICONS.edit} ${descEditMode ? '編集中' : '詳細を編集'}${!descEditMode && restoredDescDraft ? ' (下書きあり)' : ''}
+              </button>
               <button type="button" class="btn-pill" id="quote-desc-btn" style="height:28px;">${ICONS.quote} 引用</button>
               <button type="button" class="star-btn ${i.star_count > 0 ? 'starred' : ''}" data-star-type="issue" data-star-id="${i.id}" style="height:28px;">
                 ${i.star_count > 0 ? ICONS.starFilled : ICONS.star} <span>${i.star_count || 0}</span>
@@ -271,7 +481,25 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
             </div>
           </div>
 
-          <div class="md-body" style="min-height:44px;">${renderMarkdown(i.description || '（詳細はまだ入力されていません）')}</div>
+          ${
+            descEditMode
+              ? `<form id="inline-desc-form" class="inline-desc-editor">
+                  ${restoredDescDraft ? draftBannerHtml({ savedAt: restoredDescDraft.savedAt, serverChanged: descServerChanged, discardBtnId: 'inline-desc-discard-btn' }) : ''}
+                  <div class="md-editor-box" id="inline-desc-md-editor">
+                    <textarea name="description" id="inline-desc-ta" style="min-height:190px;" placeholder="課題の詳細（Markdown記法 / 画像の貼り付け・ドラッグ＆ドロップ対応）">${esc(descInitial)}</textarea>
+                    <div id="inline-desc-preview" class="md-body" style="display:none;padding:12px;min-height:190px;background:#fafafa;"></div>
+                    ${renderMarkdownToolbarHtml('inline-desc')}
+                  </div>
+                  <div class="inline-desc-actions">
+                    ${draftStatusHtml('inline-desc-draft-status')}
+                    <div class="flex gap-2">
+                      <button type="button" class="btn btn-sm" id="inline-desc-cancel">キャンセル</button>
+                      <button type="submit" class="btn btn-primary btn-sm">保存</button>
+                    </div>
+                  </div>
+                </form>`
+              : `<div class="md-body" style="min-height:44px;">${renderMarkdown(i.description || '（詳細はまだ入力されていません）')}</div>`
+          }
 
           <div class="issue-meta-table" id="issue-meta-body" style="${metaCollapsed ? 'display:none;' : ''}">
             ${(
@@ -280,12 +508,9 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
                   '優先度',
                   `${priorityIconHtml(i.priority_id)} <span style="padding:1px 6px;background:var(--brand-tint);color:var(--link);border-radius:3px;font-size:11px;font-weight:600;">${priorityLabel(i.priority_id)}</span>`,
                 ],
-                [
-                  '担当者',
-                  i.assignee_name
-                    ? `${avatarHtml(i.assignee_name, i.assignee_color, 'avatar-sm')} <span>${esc(i.assignee_name)}</span>`
-                    : '<span class="text-muted">未設定</span>',
-                ],
+                ['担当者', renderPersonChipsHtml(resolveIssueAssignees(i), { variant: 'assignee', showPrimaryTag: true })],
+                ['確認者', renderPersonChipsHtml(resolveIssueReviewers(i), { variant: 'reviewer' })],
+                ['ボール持ち', renderBallPillHtml(i)],
                 ['カテゴリー', esc(i.category_name || '')],
                 ['マイルストーン', esc(i.milestone_name || '')],
                 ['予定時間', i.estimated_hours != null ? `${i.estimated_hours} h` : ''],
@@ -356,20 +581,43 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
             <input type="file" id="dock-upload-input" style="display:none;" />
           </label>
           <div class="comment-dock-input-trigger" id="dock-expand-input">コメント（@を入力してメンバーに通知）</div>
+          ${restoredCommentDraft ? '<span class="draft-dock-badge">下書きあり</span>' : ''}
           <button type="button" class="btn" id="dock-expand-status" style="border:none;background:transparent;color:#444;">${ICONS.editBox} 状態の変更</button>
         </div>
 
-        <form id="detail-comment-form" class="comment-dock-expanded" style="${dockExpanded ? '' : 'display:none;'}">
+        <form id="detail-comment-form" class="comment-dock-expanded ${commentIsInternal ? 'dock-internal-mode' : ''}" style="${dockExpanded ? '' : 'display:none;'}">
+          ${restoredCommentDraft ? draftBannerHtml({ savedAt: restoredCommentDraft.savedAt, discardBtnId: 'cm-draft-discard-btn' }) : ''}
+          ${
+            !isGuest
+              ? `<div class="comment-vis-bar">
+                  <div class="comment-vis-toggle" role="group" aria-label="コメントの公開範囲">
+                    <button type="button" class="comment-vis-btn ${!commentIsInternal ? 'active-public' : ''}" data-comment-vis="public">
+                      ${ICONS.comment} 公開コメント
+                    </button>
+                    <button type="button" class="comment-vis-btn ${commentIsInternal ? 'active-internal' : ''}" data-comment-vis="internal">
+                      ${ICONS.lock} 社内メモ (社内限定)
+                    </button>
+                  </div>
+                </div>
+                <div class="dock-internal-banner" id="dock-internal-banner" style="${commentIsInternal ? '' : 'display:none;'}">
+                  ${ICONS.lock} 社内限定: ゲストユーザーや外部共有リンクには表示されず、外部Webhook・ゲスト宛メール通知も送信されません。
+                </div>`
+              : ''
+          }
           <div class="comment-composer-grid">
             <div>
               <div class="md-editor-box" id="comment-md-editor">
-                <textarea name="content" id="comment-ta" style="min-height:110px;" placeholder="コメントを入力...（@でメンション候補、画像の貼付/D&D対応、${esc(i.project_key)}-1 で課題リンク）"></textarea>
+                <textarea name="content" id="comment-ta" style="min-height:110px;" placeholder="${
+                  commentIsInternal
+                    ? '社内メモを入力...（ゲストユーザー・外部共有ページには表示されません）'
+                    : `コメントを入力...（@でメンション候補、画像の貼付/D&D対応、${esc(i.project_key)}-1 で課題リンク）`
+                }">${esc(commentInitial.content)}</textarea>
                 <div id="comment-preview" class="md-body" style="display:none;padding:12px;min-height:110px;background:#fafafa;"></div>
                 ${renderMarkdownToolbarHtml('cm')}
               </div>
               <div class="mt-2">
                 <div class="text-xs text-muted" style="font-weight:600;margin-bottom:4px;display:flex;align-items:center;gap:4px;">${ICONS.bell} お知らせするユーザー</div>
-                <div id="cm-notify-host">${renderNotifyChipsHtml(meta?.members || [], new Set<number>(), 'cm-notify')}</div>
+                <div id="cm-notify-host">${renderNotifyChipsHtml(meta?.members || [], new Set<number>(commentInitial.notify_user_ids), 'cm-notify')}</div>
               </div>
             </div>
             <div style="display:flex;flex-direction:column;gap:8px;">
@@ -377,46 +625,57 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
                 <div style="flex:1;">
                   <label class="form-label" style="margin-bottom:2px;">状態</label>
                   <select class="form-control" name="status_id" style="height:30px;font-size:12px;">
-                    ${optionsHtml(meta?.statuses || [], i.status_id)}
+                    ${optionsHtml(meta?.statuses || [], commentInitial.status_id)}
                   </select>
                 </div>
                 <div style="flex:1;">
-                  <label class="form-label" style="margin-bottom:2px;">担当者</label>
-                  <select class="form-control" name="assignee_id" style="height:30px;font-size:12px;">
+                  <label class="form-label" style="margin-bottom:2px;">ボール持ち</label>
+                  <select class="form-control" name="ball_holder_id" style="height:30px;font-size:12px;">
                     <option value="">未設定</option>
-                    ${optionsHtml(meta?.members || [], i.assignee_id)}
+                    ${optionsHtml(meta?.members || [], commentInitial.ball_holder_id)}
                   </select>
                 </div>
+              </div>
+              <div>
+                <label class="form-label" style="margin-bottom:2px;">担当者</label>
+                <div id="dock-assignees-host"></div>
+              </div>
+              <div>
+                <label class="form-label" style="margin-bottom:2px;">確認者</label>
+                <div id="dock-reviewers-host"></div>
               </div>
               <div class="flex gap-2">
                 <div style="flex:1;">
                   <label class="form-label" style="margin-bottom:2px;">完了理由</label>
                   <select class="form-control" name="resolution_id" style="height:30px;font-size:12px;">
                     <option value="">未設定</option>
-                    ${optionsHtml(state.resolutions, i.resolution_id)}
+                    ${optionsHtml(state.resolutions, commentInitial.resolution_id)}
                   </select>
                 </div>
                 <div style="flex:1;">
                   <label class="form-label" style="margin-bottom:2px;">マイルストーン</label>
                   <select class="form-control" name="milestone_id" style="height:30px;font-size:12px;">
                     <option value="">未設定</option>
-                    ${optionsHtml(meta?.milestones || [], i.milestone_id)}
+                    ${optionsHtml(meta?.milestones || [], commentInitial.milestone_id)}
                   </select>
                 </div>
               </div>
               <div class="flex gap-2">
                 <div style="flex:1;">
                   <label class="form-label" style="margin-bottom:2px;">期限日</label>
-                  <input class="form-control" type="date" name="due_date" value="${esc(i.due_date || '')}" style="height:30px;font-size:12px;" />
+                  <input class="form-control" type="date" name="due_date" value="${esc(commentInitial.due_date)}" style="height:30px;font-size:12px;" />
                 </div>
                 <div style="width:92px;">
                   <label class="form-label" style="margin-bottom:2px;">実績(h)</label>
-                  <input class="form-control" type="number" step="0.5" name="actual_hours" value="${esc(i.actual_hours ?? '')}" style="height:30px;font-size:12px;" />
+                  <input class="form-control" type="number" step="0.5" name="actual_hours" value="${esc(commentInitial.actual_hours)}" style="height:30px;font-size:12px;" />
                 </div>
               </div>
               <div class="flex justify-between items-center mt-2">
                 <button type="button" class="btn btn-sm" id="dock-collapse-btn">閉じる</button>
-                <button type="submit" class="btn btn-primary btn-sm" style="min-width:96px;">登録</button>
+                <div class="flex items-center gap-2">
+                  ${draftStatusHtml('cm-draft-status')}
+                  <button type="submit" class="btn btn-primary btn-sm ${commentIsInternal ? 'btn-internal-submit' : ''}" id="comment-submit-btn" style="min-width:96px;">${commentIsInternal ? '社内メモを登録' : '登録'}</button>
+                </div>
               </div>
             </div>
           </div>
@@ -456,30 +715,191 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
     window.addEventListener('popstate', cleanupScroll, { once: true });
 
     // Bind Markdown toolbar + @mention autocomplete + image paste/D&D + notify chips inside dock
-    const cmNotifyIds = new Set<number>();
+    const cmForm = container.querySelector<HTMLFormElement>('#detail-comment-form')!;
+    const cmNotifyIds = new Set<number>(commentInitial.notify_user_ids);
+    const cmNotifyHost = container.querySelector<HTMLElement>('#cm-notify-host')!;
     const cmTa = container.querySelector<HTMLTextAreaElement>('#comment-ta')!;
     const cmPrev = container.querySelector<HTMLElement>('#comment-preview');
+    const cmStatusEl = container.querySelector<HTMLElement>('#cm-draft-status');
     bindMarkdownToolbar(container.querySelector<HTMLElement>('#comment-md-editor')!, cmTa, cmPrev, 'cm', meta?.members || [], {
       projectKey: i.project_key,
       issueId: i.id,
     });
-    bindNotifyChips(container.querySelector<HTMLElement>('#cm-notify-host')!, cmNotifyIds);
+    bindNotifyChips(cmNotifyHost, cmNotifyIds);
+    bindBallPassButton(container.querySelector<HTMLElement>('#pass-ball-btn')!, i, meta?.members || [], () => reloadPreservingDrafts());
+
+    const dockAssigneePicker = mountPeoplePicker(container.querySelector<HTMLElement>('#dock-assignees-host')!, {
+      members: meta?.members || [],
+      selectedIds: resolveIssueAssignees(i).map((p) => p.id),
+      variant: 'assignee',
+      compact: true,
+    });
+    const dockReviewerPicker = mountPeoplePicker(container.querySelector<HTMLElement>('#dock-reviewers-host')!, {
+      members: meta?.members || [],
+      selectedIds: resolveIssueReviewers(i).map((p) => p.id),
+      variant: 'reviewer',
+      compact: true,
+    });
+
+    const readCommentDraft = (): CommentDraftData => {
+      const raw = Object.fromEntries(new FormData(cmForm).entries());
+      return {
+        content: String(raw.content || ''),
+        status_id: String(raw.status_id || ''),
+        assignee_id: String(raw.assignee_id || ''),
+        ball_holder_id: String(raw.ball_holder_id || ''),
+        resolution_id: String(raw.resolution_id || ''),
+        milestone_id: String(raw.milestone_id || ''),
+        due_date: String(raw.due_date || ''),
+        actual_hours: String(raw.actual_hours || ''),
+        notify_user_ids: [...cmNotifyIds],
+      };
+    };
+
+    commentDraftSession = createDraftSession<CommentDraftData>({
+      userId,
+      scope: commentScope,
+      getData: readCommentDraft,
+      isDirty: (draft) => isCommentDraftDirty(draft, commentBase),
+      onSaved: () => setDraftStatus(cmStatusEl, 'saved'),
+      onCleared: () => setDraftStatus(cmStatusEl, 'idle'),
+    });
+    if (restoredCommentDraft) setDraftStatus(cmStatusEl, 'saved');
+
+    cmForm.addEventListener('input', () => commentDraftSession?.schedule());
+    cmForm.addEventListener('change', () => commentDraftSession?.schedule());
+    cmNotifyHost.addEventListener('click', () => commentDraftSession?.schedule());
+
+    const cmDiscardBtn = container.querySelector<HTMLElement>('#cm-draft-discard-btn');
+    if (cmDiscardBtn) {
+      cmDiscardBtn.onclick = async () => {
+        await commentDraftSession?.clear();
+        commentDraftSession?.dispose();
+        commentDraftSession = null;
+        dockExpanded = false;
+        toast('コメントの下書きを破棄しました');
+        await load();
+      };
+    }
+
+    // Inline description editor
+    container.querySelector<HTMLElement>('#inline-edit-desc-btn')!.onclick = async () => {
+      descEditMode = !descEditMode;
+      await reloadPreservingDrafts();
+    };
+
+    const inlineDescForm = container.querySelector<HTMLFormElement>('#inline-desc-form');
+    if (inlineDescForm) {
+      const descTa = container.querySelector<HTMLTextAreaElement>('#inline-desc-ta')!;
+      const descPrev = container.querySelector<HTMLElement>('#inline-desc-preview');
+      const descStatusEl = container.querySelector<HTMLElement>('#inline-desc-draft-status');
+      bindMarkdownToolbar(
+        container.querySelector<HTMLElement>('#inline-desc-md-editor')!,
+        descTa,
+        descPrev,
+        'inline-desc',
+        meta?.members || [],
+        {
+          projectKey: i.project_key,
+          issueId: i.id,
+        }
+      );
+
+      descDraftSession = createDraftSession<InlineIssueDraftData>({
+        userId,
+        scope: issueEditScope,
+        getData: () => ({ ...existingIssueEditPayload, description: descTa.value }),
+        isDirty: (draft) => String(draft.description ?? '') !== descBase,
+        getMeta: () => (descLockUpdatedAt ? { baseUpdatedAt: descLockUpdatedAt } : {}),
+        onSaved: () => setDraftStatus(descStatusEl, 'saved'),
+        onCleared: () => setDraftStatus(descStatusEl, 'idle'),
+      });
+      if (restoredDescDraft) setDraftStatus(descStatusEl, 'saved');
+
+      descTa.addEventListener('input', () => descDraftSession?.schedule());
+
+      const descDiscardBtn = container.querySelector<HTMLElement>('#inline-desc-discard-btn');
+      if (descDiscardBtn) {
+        descDiscardBtn.onclick = async () => {
+          descDraftSession?.dispose();
+          descDraftSession = null;
+          await draftStore.clear(userId, issueEditScope);
+          toast('下書きを破棄して最新の内容に戻しました');
+          await load();
+        };
+      }
+
+      container.querySelector<HTMLElement>('#inline-desc-cancel')!.onclick = async () => {
+        descDraftSession?.dispose();
+        descDraftSession = null;
+        descEditMode = false;
+        await load();
+      };
+
+      const saveInlineDescription = async (nextDescription: string, expectedUpdatedAt: string | undefined): Promise<void> => {
+        const body: Record<string, unknown> = { description: nextDescription };
+        if (expectedUpdatedAt) body.expected_updated_at = expectedUpdatedAt;
+        try {
+          await api(`/api/issues/${encodeURIComponent(i.issue_key)}`, { method: 'PATCH', body });
+          descDraftSession?.dispose();
+          descDraftSession = null;
+          await draftStore.clear(userId, issueEditScope);
+          descEditMode = false;
+          toast('詳細を保存しました');
+          await load();
+        } catch (err) {
+          if (isConflictError(err)) {
+            openConflictModal({
+              entityLabel: `課題 ${i.issue_key}`,
+              titleLabel: '件名',
+              localTitle: String(i.summary || ''),
+              serverTitle: String(err.current.summary || ''),
+              bodyLabel: '詳細',
+              localBody: nextDescription,
+              serverBody: String(err.current.description || ''),
+              serverUpdatedAt: err.current.updated_at,
+              serverUpdatedBy: err.current.updated_by_name,
+              onReloadLatest: async () => {
+                descDraftSession?.dispose();
+                descDraftSession = null;
+                await draftStore.clear(userId, issueEditScope);
+                descEditMode = false;
+                toast('最新の内容を読み込みました');
+                await load();
+              },
+              onOverwrite: async () => {
+                await saveInlineDescription(nextDescription, err.current.updated_at);
+              },
+            });
+            return;
+          }
+          toast((err as Error).message, 'error');
+        }
+      };
+
+      inlineDescForm.onsubmit = async (e: SubmitEvent) => {
+        e.preventDefault();
+        await saveInlineDescription(descTa.value, descLockUpdatedAt);
+      };
+    }
 
     const expandDock = (prefillText: string | null = null) => {
       dockExpanded = true;
       container.querySelector<HTMLElement>('#dock-collapsed')!.style.display = 'none';
-      container.querySelector<HTMLFormElement>('#detail-comment-form')!.style.display = 'block';
+      cmForm.style.display = 'block';
       if (prefillText !== null) {
         cmTa.value = (cmTa.value ? cmTa.value + '\n' : '') + prefillText;
+        commentDraftSession?.schedule();
       }
       cmTa.focus();
     };
     container.querySelector<HTMLElement>('#dock-expand-input')!.onclick = () => expandDock();
     container.querySelector<HTMLElement>('#dock-expand-status')!.onclick = () => expandDock();
     container.querySelector<HTMLElement>('#dock-collapse-btn')!.onclick = () => {
+      void commentDraftSession?.flush(false);
       dockExpanded = false;
       container.querySelector<HTMLElement>('#dock-collapsed')!.style.display = 'flex';
-      container.querySelector<HTMLFormElement>('#detail-comment-form')!.style.display = 'none';
+      cmForm.style.display = 'none';
     };
 
     // Quote buttons
@@ -518,15 +938,46 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
         '165px'
       );
       if (!menu) return;
+      const saveInlineStatus = async (statusId: number, expectedUpdatedAt: string | undefined): Promise<void> => {
+        const body: Record<string, unknown> = { status_id: statusId };
+        if (expectedUpdatedAt) body.expected_updated_at = expectedUpdatedAt;
+        try {
+          await api(`/api/issues/${encodeURIComponent(i.issue_key)}`, { method: 'PATCH', body });
+          toast('状態を更新しました');
+          await reloadPreservingDrafts();
+        } catch (err) {
+          if (isConflictError(err)) {
+            const nextStatusName = (meta?.statuses || []).find((s: ApiData) => s.id === statusId)?.name || String(statusId);
+            const serverStatusName =
+              err.current.status_name ||
+              (meta?.statuses || []).find((s: ApiData) => s.id === err.current.status_id)?.name ||
+              String(err.current.status_id ?? '');
+            openConflictModal({
+              entityLabel: `課題 ${i.issue_key}`,
+              titleLabel: '件名',
+              localTitle: String(i.summary || ''),
+              serverTitle: String(err.current.summary || ''),
+              extraFields: [{ label: '状態', localValue: nextStatusName, serverValue: serverStatusName }],
+              serverUpdatedAt: err.current.updated_at,
+              serverUpdatedBy: err.current.updated_by_name,
+              onReloadLatest: async () => {
+                toast('最新の内容を読み込みました');
+                await reloadPreservingDrafts();
+              },
+              onOverwrite: async () => {
+                await saveInlineStatus(statusId, err.current.updated_at);
+              },
+            });
+            return;
+          }
+          toast((err as Error).message, 'error');
+        }
+      };
+
       menu.querySelectorAll<HTMLElement>('[data-set-st]').forEach((el) => {
         el.onclick = async () => {
           menu.remove();
-          await api(`/api/issues/${encodeURIComponent(i.issue_key)}`, {
-            method: 'PATCH',
-            body: { status_id: Number(el.dataset.setSt) },
-          });
-          toast('状態を更新しました');
-          load();
+          await saveInlineStatus(Number(el.dataset.setSt), i.updated_at);
         };
       });
     };
@@ -577,22 +1028,22 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
     };
     container.querySelector<HTMLElement>('#toggle-meta-btn')!.onclick = () => {
       metaCollapsed = !metaCollapsed;
-      load();
+      void reloadPreservingDrafts();
     };
     container.querySelector<HTMLElement>('#toggle-subtasks-btn')!.onclick = () => {
       subtasksOpen = !subtasksOpen;
-      load();
+      void reloadPreservingDrafts();
     };
 
     container.querySelectorAll<HTMLElement>('[data-cm-f]').forEach((b) => {
       b.onclick = () => {
         commentFilter = b.dataset.cmF!;
-        load();
+        void reloadPreservingDrafts();
       };
     });
     container.querySelector<HTMLElement>('#cm-sort-toggle')!.onclick = () => {
       commentAsc = !commentAsc;
-      load();
+      void reloadPreservingDrafts();
     };
 
     container.querySelectorAll<HTMLElement>('[data-cm-del]').forEach((b) => {
@@ -626,9 +1077,202 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
       }
     };
 
+    const applyCommentVisibilityUi = () => {
+      const formEl = container.querySelector<HTMLFormElement>('#detail-comment-form')!;
+      const bannerEl = container.querySelector<HTMLElement>('#dock-internal-banner');
+      const submitBtn = container.querySelector<HTMLButtonElement>('#comment-submit-btn')!;
+      formEl.classList.toggle('dock-internal-mode', commentIsInternal);
+      if (bannerEl) bannerEl.style.display = commentIsInternal ? '' : 'none';
+      cmTa.placeholder = commentIsInternal
+        ? '社内メモを入力...（ゲストユーザー・外部共有ページには表示されません）'
+        : `コメントを入力...（@でメンション候補、画像の貼付/D&D対応、${i.project_key}-1 で課題リンク）`;
+      submitBtn.textContent = commentIsInternal ? '社内メモを登録' : '登録';
+      submitBtn.classList.toggle('btn-internal-submit', commentIsInternal);
+      container.querySelectorAll<HTMLButtonElement>('[data-comment-vis]').forEach((btn) => {
+        const isIntBtn = btn.dataset.commentVis === 'internal';
+        btn.classList.toggle('active-internal', isIntBtn && commentIsInternal);
+        btn.classList.toggle('active-public', !isIntBtn && !commentIsInternal);
+      });
+    };
+
+    container.querySelectorAll<HTMLButtonElement>('[data-comment-vis]').forEach((btn) => {
+      btn.onclick = () => {
+        commentIsInternal = btn.dataset.commentVis === 'internal';
+        applyCommentVisibilityUi();
+      };
+    });
+
+    const openShareModal = () => {
+      const renderModalContent = (dlg: HTMLDialogElement, close: () => void) => {
+        const bodyEl = dlg.querySelector<HTMLElement>('.modal-body')!;
+        const fullUrl = lastIssuedSharePath ? `${location.origin}/${lastIssuedSharePath}` : '';
+
+        if (!shareInfo) {
+          bodyEl.innerHTML = `
+            <div class="share-modal-body">
+              <p class="text-sm" style="margin:0;color:#334155;">
+                ログイン不要でクライアントにこの課題を共有できます。社内メモ、メールアドレス、他課題や非公開プロジェクト情報は表示されません。
+              </p>
+              <div class="share-toggle-list">
+                <label class="share-toggle-item">
+                  <input type="checkbox" id="share-opt-comments" checked />
+                  <span>クライアントからのコメント投稿を許可</span>
+                </label>
+                <label class="share-toggle-item">
+                  <input type="checkbox" id="share-opt-approval" checked />
+                  <span>承認 / 修正依頼ボタンを表示</span>
+                </label>
+              </div>
+              <div class="share-modal-actions">
+                <button type="button" class="btn btn-sm" id="share-modal-cancel">閉じる</button>
+                <button type="button" class="btn btn-primary btn-sm" id="share-create-btn">${ICONS.link} 共有リンクを発行</button>
+              </div>
+            </div>
+          `;
+          bodyEl.querySelector<HTMLElement>('#share-modal-cancel')!.onclick = close;
+          bodyEl.querySelector<HTMLButtonElement>('#share-create-btn')!.onclick = async () => {
+            const allowComments = bodyEl.querySelector<HTMLInputElement>('#share-opt-comments')!.checked;
+            const allowApproval = bodyEl.querySelector<HTMLInputElement>('#share-opt-approval')!.checked;
+            try {
+              const created = await api(`/api/issues/${encodeURIComponent(i.issue_key)}/share`, {
+                method: 'POST',
+                body: { enabled: true, allow_comments: allowComments, allow_approval: allowApproval },
+              });
+              shareInfo = created.share;
+              lastIssuedSharePath = created.share_path || null;
+              toast('外部共有リンクを発行しました');
+              renderModalContent(dlg, close);
+              await load();
+            } catch (err) {
+              toast((err as ApiError).message, 'error');
+            }
+          };
+          return;
+        }
+
+        bodyEl.innerHTML = `
+          <div class="share-modal-body">
+            ${shareStatusBoxHtml(shareInfo)}
+            <div class="share-url-box">
+              <strong style="font-size:12px;color:#334155;">共有URL</strong>
+              ${
+                fullUrl
+                  ? `<div class="share-url-row">
+                      <input class="form-control" id="share-url-input" readonly value="${esc(fullUrl)}" />
+                      <button type="button" class="btn btn-sm" id="share-copy-url-btn">${ICONS.copy} コピー</button>
+                      <a class="btn btn-sm" href="${esc(fullUrl)}" target="_blank" rel="noopener">${ICONS.externalLink} 開く</a>
+                    </div>
+                    <div class="text-xs text-muted">セキュリティのため、このURLは発行直後のみ表示されます。控えていない場合は再発行してください。</div>`
+                  : `<div class="text-xs text-muted">
+                      発行済みURLはセキュリティのため再表示されません（トークン: <code>${esc(shareInfo.token_masked || '********')}</code>）。URLを確認したい場合は「URLを再発行」してください。
+                    </div>`
+              }
+            </div>
+            <div class="share-toggle-list">
+              <label class="share-toggle-item">
+                <input type="checkbox" id="share-opt-enabled" ${shareInfo.enabled ? 'checked' : ''} />
+                <span>共有リンクを有効にする</span>
+              </label>
+              <label class="share-toggle-item">
+                <input type="checkbox" id="share-opt-comments" ${shareInfo.allow_comments ? 'checked' : ''} />
+                <span>クライアントからのコメント投稿を許可</span>
+              </label>
+              <label class="share-toggle-item">
+                <input type="checkbox" id="share-opt-approval" ${shareInfo.allow_approval ? 'checked' : ''} />
+                <span>承認 / 修正依頼ボタンを表示</span>
+              </label>
+            </div>
+            <div class="share-modal-actions">
+              <div class="flex items-center gap-2">
+                <button type="button" class="btn btn-sm share-btn-danger" id="share-revoke-btn">${ICONS.trash} 共有を解除</button>
+                <button type="button" class="btn btn-sm" id="share-regen-btn">URLを再発行</button>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="share-save-btn">設定を保存</button>
+            </div>
+          </div>
+        `;
+
+        const copyUrlBtn = bodyEl.querySelector<HTMLButtonElement>('#share-copy-url-btn');
+        if (copyUrlBtn && fullUrl) {
+          copyUrlBtn.onclick = () => void copyText(fullUrl, '共有URLをコピーしました');
+        }
+
+        const readFlags = () => ({
+          enabled: bodyEl.querySelector<HTMLInputElement>('#share-opt-enabled')!.checked,
+          allow_comments: bodyEl.querySelector<HTMLInputElement>('#share-opt-comments')!.checked,
+          allow_approval: bodyEl.querySelector<HTMLInputElement>('#share-opt-approval')!.checked,
+        });
+
+        bodyEl.querySelector<HTMLButtonElement>('#share-save-btn')!.onclick = async () => {
+          try {
+            const updated = await api(`/api/issues/${encodeURIComponent(i.issue_key)}/share`, {
+              method: 'POST',
+              body: readFlags(),
+            });
+            shareInfo = updated.share;
+            toast('外部共有設定を保存しました');
+            renderModalContent(dlg, close);
+            await load();
+          } catch (err) {
+            toast((err as ApiError).message, 'error');
+          }
+        };
+
+        bodyEl.querySelector<HTMLButtonElement>('#share-regen-btn')!.onclick = async () => {
+          if (!confirm('共有URLを再発行すると、これまでのURLは無効になります。続行しますか？')) return;
+          try {
+            const regenerated = await api(`/api/issues/${encodeURIComponent(i.issue_key)}/share`, {
+              method: 'POST',
+              body: { ...readFlags(), regenerate: true },
+            });
+            shareInfo = regenerated.share;
+            lastIssuedSharePath = regenerated.share_path || null;
+            toast('共有URLを再発行しました');
+            renderModalContent(dlg, close);
+            await load();
+          } catch (err) {
+            toast((err as ApiError).message, 'error');
+          }
+        };
+
+        bodyEl.querySelector<HTMLButtonElement>('#share-revoke-btn')!.onclick = async () => {
+          if (!confirm('外部共有リンクを削除しますか？クライアントは閲覧できなくなります。')) return;
+          try {
+            await api(`/api/issues/${encodeURIComponent(i.issue_key)}/share`, { method: 'DELETE' });
+            shareInfo = null;
+            lastIssuedSharePath = null;
+            toast('外部共有リンクを削除しました');
+            close();
+            await load();
+          } catch (err) {
+            toast((err as ApiError).message, 'error');
+          }
+        };
+      };
+
+      openModal(`外部共有: ${i.issue_key}`, '', (dlg, close) => {
+        renderModalContent(dlg, close);
+      });
+    };
+
+    const shareBtn = container.querySelector<HTMLButtonElement>('#share-issue-btn');
+    if (shareBtn) {
+      shareBtn.onclick = openShareModal;
+    }
+
     container.querySelector<HTMLElement>('#watch-issue-btn')!.onclick = async () => {
       await api(`/api/issues/${encodeURIComponent(i.issue_key)}/watch`, { method: 'POST' });
       load();
+    };
+
+    container.querySelector<HTMLElement>('#mute-issue-btn')!.onclick = async () => {
+      try {
+        await api(`/api/issues/${encodeURIComponent(i.issue_key)}/mute`, { method: i.is_muted ? 'DELETE' : 'POST' });
+        toast(i.is_muted ? 'この課題の通知ミュートを解除しました' : 'この課題の通知をミュートしました（@メンションのみ届きます）');
+        load();
+      } catch (err) {
+        toast((err as Error).message, 'error');
+      }
     };
 
     const handleUpload = async (e: Event) => {
@@ -657,15 +1301,24 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
       };
     });
 
-    container.querySelector<HTMLFormElement>('#detail-comment-form')!.onsubmit = async (e: SubmitEvent) => {
+    cmForm.onsubmit = async (e: SubmitEvent) => {
       e.preventDefault();
       const payload: Record<string, unknown> = Object.fromEntries(new FormData(e.target as HTMLFormElement).entries());
+      payload.assignee_ids = dockAssigneePicker.getSelected();
+      payload.reviewer_ids = dockReviewerPicker.getSelected();
+      payload.ball_holder_id = payload.ball_holder_id ? Number(payload.ball_holder_id) : null;
       payload.notify_user_ids = [...cmNotifyIds];
+      payload.is_internal = !isGuest && commentIsInternal;
       try {
         await api(`/api/issues/${encodeURIComponent(i.issue_key)}/comments`, { method: 'POST', body: payload });
-        toast('更新しました');
+        commentDraftSession?.dispose();
+        commentDraftSession = null;
+        await draftStore.clear(userId, commentScope);
+        toast(payload.is_internal ? '社内メモを登録しました' : '更新しました');
         dockExpanded = false;
-        load();
+        commentIsInternal = false;
+        commentDraftAutoOpened = false;
+        await load();
       } catch (err) {
         toast((err as Error).message, 'error');
       }

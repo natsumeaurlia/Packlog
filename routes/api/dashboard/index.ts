@@ -1,14 +1,15 @@
 import { defineHandler } from 'void';
+import { hydrateIssuesWithPeople } from '#server/assignees.ts';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { buildActivityTypeClause } from '#server/dashboard.ts';
 import type { ActivityFeedRow } from '#server/dashboard.ts';
 import { json, safeJsonParse } from '#server/http.ts';
-import { visibleProjects } from '#server/projects.ts';
+import { visibleInternalSql, visibleProjects } from '#server/projects.ts';
 import type { IssueRow, ProjectRow } from '#server/types.ts';
 
 type DashboardProject = ProjectRow & { pinned: number | null };
-type MyIssueItem = Pick<IssueRow, 'id' | 'issue_key' | 'summary' | 'priority_id' | 'due_date' | 'start_date'> & {
+type MyIssueItem = Pick<IssueRow, 'id' | 'issue_key' | 'summary' | 'priority_id' | 'due_date' | 'start_date' | 'assignee_id'> & {
   project_key: string;
   project_name: string;
   status_id: number | null;
@@ -38,7 +39,10 @@ export const GET = defineHandler(async (c) => {
   if (denied) return denied;
 
   const rawMyFilter = url.searchParams.get('myFilter') || 'assigned';
-  const myFilter = rawMyFilter === 'created' || rawMyFilter === 'watching' ? rawMyFilter : 'assigned';
+  const myFilter =
+    rawMyFilter === 'created' || rawMyFilter === 'watching' || rawMyFilter === 'reviewing' || rawMyFilter === 'ball_holder'
+      ? rawMyFilter
+      : 'assigned';
   const dueFilter = url.searchParams.get('dueFilter') || 'all'; // all | 4days | today | overdue
   const activityFilter = url.searchParams.get('activityFilter') || 'all';
 
@@ -68,11 +72,30 @@ export const GET = defineHandler(async (c) => {
            ORDER BY pm.pinned DESC, p.created_at ASC`
   ).bind(user.id);
 
+  const assignedPredicate =
+    "(i.assignee_id = ? OR EXISTS (SELECT 1 FROM issue_assignees ia WHERE ia.issue_id = i.id AND ia.role = 'assignee' AND ia.user_id = ?))";
+
   const assignedStmt = env.DB.prepare(
     `SELECT ${myFilter === 'assigned' ? dueAggSelect : 'COUNT(*) as c'}
        FROM issues i LEFT JOIN statuses st ON st.id = i.status_id
-       WHERE COALESCE(st.is_closed, 0) = 0 AND ${visibleIssue.sql} AND i.assignee_id = ?`
-  ).bind(...(myFilter === 'assigned' ? dueAggParams : []), ...visibleIssue.params, user.id);
+       WHERE COALESCE(st.is_closed, 0) = 0 AND ${visibleIssue.sql} AND ${assignedPredicate}`
+  ).bind(...(myFilter === 'assigned' ? dueAggParams : []), ...visibleIssue.params, user.id, user.id);
+
+  const reviewingStmt = env.DB.prepare(
+    `SELECT ${myFilter === 'reviewing' ? dueAggSelect : 'COUNT(*) as c'}
+       FROM issue_assignees ia
+       JOIN issues i ON i.id = ia.issue_id
+       LEFT JOIN statuses st ON st.id = i.status_id
+       WHERE ia.user_id = ? AND ia.role = 'reviewer' AND COALESCE(st.is_closed, 0) = 0 AND ${visibleIssue.sql}`
+  ).bind(...(myFilter === 'reviewing' ? dueAggParams : []), user.id, ...visibleIssue.params);
+
+  const ballHolderStmt = env.DB.prepare(
+    `SELECT ${myFilter === 'ball_holder' ? dueAggSelect : 'COUNT(*) as c'}
+       FROM issue_ball_holders ib
+       JOIN issues i ON i.id = ib.issue_id
+       LEFT JOIN statuses st ON st.id = i.status_id
+       WHERE ib.user_id = ? AND COALESCE(st.is_closed, 0) = 0 AND ${visibleIssue.sql}`
+  ).bind(...(myFilter === 'ball_holder' ? dueAggParams : []), user.id, ...visibleIssue.params);
 
   const createdStmt = env.DB.prepare(
     `SELECT ${myFilter === 'created' ? dueAggSelect : 'COUNT(*) as c'}
@@ -92,8 +115,16 @@ export const GET = defineHandler(async (c) => {
   const issueParams: (string | number)[] = [];
   let myFrom = 'FROM issues i';
   if (myFilter === 'assigned') {
-    issueWhere.push('i.assignee_id = ?');
-    issueParams.push(...visibleIssue.params, user.id);
+    issueWhere.push(assignedPredicate);
+    issueParams.push(...visibleIssue.params, user.id, user.id);
+  } else if (myFilter === 'reviewing') {
+    myFrom = 'FROM issue_assignees ia JOIN issues i ON i.id = ia.issue_id';
+    issueWhere.unshift("ia.user_id = ? AND ia.role = 'reviewer'");
+    issueParams.push(user.id, ...visibleIssue.params);
+  } else if (myFilter === 'ball_holder') {
+    myFrom = 'FROM issue_ball_holders ib JOIN issues i ON i.id = ib.issue_id';
+    issueWhere.unshift('ib.user_id = ?');
+    issueParams.push(user.id, ...visibleIssue.params);
   } else if (myFilter === 'created') {
     issueWhere.push('i.created_by = ?');
     issueParams.push(...visibleIssue.params, user.id);
@@ -115,7 +146,7 @@ export const GET = defineHandler(async (c) => {
   }
 
   const myIssuesStmt = env.DB.prepare(
-    `SELECT i.id, i.issue_key, i.summary, i.priority_id, i.due_date, i.start_date,
+    `SELECT i.id, i.issue_key, i.summary, i.priority_id, i.due_date, i.start_date, i.assignee_id,
               p.project_key, p.name as project_name,
               st.id as status_id, st.name as status_name, st.color as status_color, st.is_closed,
               it.name as issue_type_name, it.color as issue_type_color
@@ -128,11 +159,21 @@ export const GET = defineHandler(async (c) => {
        LIMIT 50`
   ).bind(...issueParams);
 
+  const visibleCommentAct = visibleInternalSql(user, 'a.project_id', 'COALESCE(cm_vis.is_internal, 0)');
+  const visibleWikiAct = visibleInternalSql(user, 'a.project_id', 'COALESCE(w_vis.is_internal, 0)');
+  const internalActJoin =
+    user.role === 'admin'
+      ? ''
+      : 'LEFT JOIN issue_comments cm_vis ON cm_vis.id = a.comment_id LEFT JOIN wikis w_vis ON w_vis.id = a.wiki_id';
+  const internalActWhere = user.role === 'admin' ? '' : `AND ${visibleCommentAct.sql} AND ${visibleWikiAct.sql}`;
+  const internalActParams = user.role === 'admin' ? [] : [...visibleCommentAct.params, ...visibleWikiAct.params];
+
   const activitiesStmt = env.DB.prepare(
     `WITH page AS (
        SELECT a.*
          FROM activities a
-         WHERE (a.project_id IS NULL OR ${visibleAct.sql}) ${actTypeClause ? `AND ${actTypeClause}` : ''}
+         ${internalActJoin}
+         WHERE (a.project_id IS NULL OR ${visibleAct.sql}) ${actTypeClause ? `AND ${actTypeClause}` : ''} ${internalActWhere}
          ORDER BY a.created_at DESC
          LIMIT 50
      )
@@ -153,11 +194,13 @@ export const GET = defineHandler(async (c) => {
            GROUP BY target_id
        ) sc ON sc.target_id = a.id
        ORDER BY a.created_at DESC`
-  ).bind(...visibleAct.params);
+  ).bind(...visibleAct.params, ...internalActParams);
 
-  const [projectsRes, assignedRes, createdRes, watchingRes, myIssuesRes, activitiesRes] = await env.DB.batch([
+  const [projectsRes, assignedRes, reviewingRes, ballHolderRes, createdRes, watchingRes, myIssuesRes, activitiesRes] = await env.DB.batch([
     projectsStmt,
     assignedStmt,
+    reviewingStmt,
+    ballHolderStmt,
     createdStmt,
     watchingStmt,
     myIssuesStmt,
@@ -165,15 +208,34 @@ export const GET = defineHandler(async (c) => {
   ]);
 
   const assignedCnt = (assignedRes.results[0] as PillDueRow | undefined) ?? { c: 0 };
+  const reviewingCnt = (reviewingRes.results[0] as PillDueRow | undefined) ?? { c: 0 };
+  const ballHolderCnt = (ballHolderRes.results[0] as PillDueRow | undefined) ?? { c: 0 };
   const createdCnt = (createdRes.results[0] as PillDueRow | undefined) ?? { c: 0 };
   const watchingCnt = (watchingRes.results[0] as PillDueRow | undefined) ?? { c: 0 };
-  const activeDue: PillDueRow = myFilter === 'assigned' ? assignedCnt : myFilter === 'created' ? createdCnt : watchingCnt;
+  const activeDue: PillDueRow =
+    myFilter === 'assigned'
+      ? assignedCnt
+      : myFilter === 'reviewing'
+        ? reviewingCnt
+        : myFilter === 'ball_holder'
+          ? ballHolderCnt
+          : myFilter === 'created'
+            ? createdCnt
+            : watchingCnt;
+
+  const myIssues = await hydrateIssuesWithPeople(env.DB, myIssuesRes.results as MyIssueItem[]);
+  const reviewCount = reviewingCnt.c || 0;
+  const ballCount = ballHolderCnt.c || 0;
 
   return json({
     projects: projectsRes.results as DashboardProject[],
-    myIssues: myIssuesRes.results as MyIssueItem[],
+    myIssues,
+    reviewCount,
+    ballCount,
     counts: {
       assigned: assignedCnt.c || 0,
+      reviewing: reviewCount,
+      ball_holder: ballCount,
       created: createdCnt.c || 0,
       watching: watchingCnt.c || 0,
       due4days: Number(activeDue.due4days || 0),

@@ -3,7 +3,7 @@ import { apiContext } from '#server/context.ts';
 import { buildActivityTypeClause } from '#server/dashboard.ts';
 import type { ActivityFeedRow } from '#server/dashboard.ts';
 import { json, safeJsonParse } from '#server/http.ts';
-import { requireProject } from '#server/projects.ts';
+import { isGuestRole, requireProject } from '#server/projects.ts';
 import type { CategoryRow, MilestoneRow, ProjectMemberRow, StatusRow, UserRow } from '#server/types.ts';
 
 type StatusStat = Pick<StatusRow, 'id' | 'name' | 'color' | 'is_closed'> & { count: number };
@@ -100,8 +100,13 @@ async function buildBurndown(
 // Project Home summary
 export const GET = defineHandler(async (c) => {
   const { env, url } = apiContext(c);
-  const { denied, project } = await requireProject(c);
+  const { denied, user, project, role } = await requireProject(c);
   if (denied) return denied;
+  const guest = isGuestRole(user, role);
+  const guestActJoin = guest
+    ? 'LEFT JOIN issue_comments cm_vis ON cm_vis.id = a.comment_id LEFT JOIN wikis w_vis ON w_vis.id = a.wiki_id'
+    : '';
+  const guestActWhere = guest ? 'AND COALESCE(cm_vis.is_internal, 0) = 0 AND COALESCE(w_vis.is_internal, 0) = 0' : '';
 
   const activityFilter = url.searchParams.get('activityFilter') || 'all';
   const actTypeClause = buildActivityTypeClause(activityFilter);
@@ -125,7 +130,8 @@ export const GET = defineHandler(async (c) => {
       `WITH page AS (
          SELECT a.*
            FROM activities a
-           WHERE a.project_id = ? ${actTypeClause ? `AND ${actTypeClause}` : ''}
+           ${guestActJoin}
+           WHERE a.project_id = ? ${actTypeClause ? `AND ${actTypeClause}` : ''} ${guestActWhere}
            ORDER BY a.created_at DESC
            LIMIT 50
        )

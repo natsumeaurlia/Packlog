@@ -3,11 +3,12 @@ import { apiContext } from '#server/context.ts';
 import { recordActivity } from '#server/db.ts';
 import { json, error, parseBody, nowSql, safeJsonParse } from '#server/http.ts';
 import { claimInlineAttachments } from '#server/files.ts';
-import { featureDisabled, requireProject } from '#server/projects.ts';
+import { buildFtsQuery, containsLikePattern, ensureSearchIndexBackfilled, upsertSearchIndex } from '#server/jp-search.ts';
+import { featureDisabled, isGuestRole, parseBoolFlag, requireProject } from '#server/projects.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
 import type { WikiRow } from '#server/types.ts';
 
-type WikiListItem = Pick<WikiRow, 'id' | 'project_id' | 'name' | 'tags_json' | 'version' | 'created_at' | 'updated_at'> & {
+type WikiListItem = Pick<WikiRow, 'id' | 'project_id' | 'name' | 'tags_json' | 'version' | 'is_internal' | 'created_at' | 'updated_at'> & {
   updated_by_name: string | null;
   star_count: number;
 };
@@ -15,15 +16,17 @@ type WikiListItem = Pick<WikiRow, 'id' | 'project_id' | 'name' | 'tags_json' | '
 // List wikis
 export const GET = defineHandler(async (c) => {
   const { env, url } = apiContext(c);
-  const { denied, project } = await requireProject(c);
+  const { denied, user, project, role } = await requireProject(c);
   if (denied) return denied;
   const off = featureDisabled(project, 'wiki');
   if (off) return off;
 
+  const guest = isGuestRole(user, role);
+  const guestFilter = guest ? 'AND w.is_internal = 0' : '';
   const q = (url.searchParams.get('q') || '').trim();
   const tag = (url.searchParams.get('tag') || '').trim();
 
-  let sql = `SELECT w.id, w.project_id, w.name, w.tags_json, w.version, w.created_at, w.updated_at,
+  let sql = `SELECT w.id, w.project_id, w.name, w.tags_json, w.version, w.is_internal, w.created_at, w.updated_at,
                       u.name as updated_by_name,
                       COALESCE(sc.star_count, 0) as star_count
                FROM wikis w
@@ -34,11 +37,20 @@ export const GET = defineHandler(async (c) => {
                    WHERE target_type = 'wiki' AND target_id IN (SELECT id FROM wikis WHERE project_id = ?)
                    GROUP BY target_id
                ) sc ON sc.target_id = w.id
-               WHERE w.project_id = ?`;
+               WHERE w.project_id = ? ${guestFilter}`;
   const params: (string | number)[] = [project.id, project.id];
   if (q) {
-    sql += ' AND (w.name LIKE ? OR w.content LIKE ?)';
-    params.push(`%${q}%`, `%${q}%`);
+    await ensureSearchIndexBackfilled(env.DB);
+    const ftsQuery = buildFtsQuery(q);
+    if (ftsQuery !== null) {
+      sql +=
+        " AND w.id IN (SELECT m.entity_id FROM search_index_fts JOIN search_index_meta m ON m.id = search_index_fts.rowid WHERE search_index_fts MATCH ? AND m.entity_type = 'wiki' AND m.project_id = ?)";
+      params.push(ftsQuery, project.id);
+    } else {
+      const pattern = containsLikePattern(q);
+      sql += " AND (w.name LIKE ? ESCAPE '\\' OR w.content LIKE ? ESCAPE '\\')";
+      params.push(pattern, pattern);
+    }
   }
   if (tag) {
     sql += ' AND w.tags_json LIKE ?';
@@ -49,7 +61,7 @@ export const GET = defineHandler(async (c) => {
   const needsFullTagScan = Boolean(q || tag);
   const stmts: D1PreparedStatement[] = [env.DB.prepare(sql).bind(...params)];
   if (needsFullTagScan) {
-    stmts.push(env.DB.prepare('SELECT tags_json FROM wikis WHERE project_id = ?').bind(project.id));
+    stmts.push(env.DB.prepare(`SELECT tags_json FROM wikis WHERE project_id = ? ${guest ? 'AND is_internal = 0' : ''}`).bind(project.id));
   }
   const batchRes = await env.DB.batch(stmts);
   const allWikis = (batchRes[0].results as WikiListItem[]).map((w) => ({ ...w, tags: safeJsonParse(w.tags_json, []) }));
@@ -70,12 +82,16 @@ export const GET = defineHandler(async (c) => {
 // Create wiki
 export const POST = defineHandler(async (c) => {
   const { request, env, ctx } = apiContext(c);
-  const { denied, user, project } = await requireProject(c);
+  const { denied, user, project, role } = await requireProject(c);
   if (denied) return denied;
   const off = featureDisabled(project, 'wiki');
   if (off) return off;
 
   const body = await parseBody(request);
+  const isInternal = parseBoolFlag(body.is_internal);
+  if (isInternal && isGuestRole(user, role)) {
+    return error('ゲストユーザーは社内限定Wikiを作成できません', 403, 'FORBIDDEN');
+  }
   const name = String(body.name || '').trim();
   if (!name) return error('Wikiページ名を入力してください', 400);
 
@@ -92,13 +108,23 @@ export const POST = defineHandler(async (c) => {
         .filter(Boolean);
   const now = nowSql();
   const res = await env.DB.prepare(
-    `INSERT INTO wikis (project_id, name, content, tags_json, version, created_by, updated_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)`
+    `INSERT INTO wikis (project_id, name, content, tags_json, version, is_internal, created_by, updated_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`
   )
-    .bind(project.id, name, String(body.content || ''), JSON.stringify(tags), user.id, user.id, now, now)
+    .bind(project.id, name, String(body.content || ''), JSON.stringify(tags), isInternal ? 1 : 0, user.id, user.id, now, now)
     .run();
 
   const wikiId = res.meta.last_row_id;
+  await upsertSearchIndex(env.DB, {
+    entityType: 'wiki',
+    entityId: wikiId,
+    projectId: project.id,
+    entityKey: name,
+    title: name,
+    body: String(body.content || ''),
+    updatedAt: now,
+    isInternal: isInternal ? 1 : 0,
+  });
   await claimInlineAttachments(env.DB, { projectId: project.id, userId: user.id, text: String(body.content || ''), wikiId });
   const [, createdRes] = await env.DB.batch([
     env.DB.prepare('INSERT INTO wiki_revisions (wiki_id, version, name, content, updated_by, created_at) VALUES (?, 1, ?, ?, ?, ?)').bind(
@@ -115,15 +141,17 @@ export const POST = defineHandler(async (c) => {
     projectId: project.id,
     type: 5,
     wikiId,
-    content: { name },
+    content: isInternal ? { name, is_internal: 1 } : { name },
     userId: user.id,
   });
-  dispatchProjectWebhooks(env, ctx, {
-    projectId: project.id,
-    event: 'wiki.created',
-    actor: user,
-    payload: { wiki_id: wikiId, wiki_name: name },
-  });
+  if (!isInternal) {
+    dispatchProjectWebhooks(env, ctx, {
+      projectId: project.id,
+      event: 'wiki.created',
+      actor: user,
+      payload: { wiki_id: wikiId, wiki_name: name },
+    });
+  }
 
   const created = createdRes.results[0] as WikiRow | undefined;
   return json({ wiki: { ...created, tags } }, 201);

@@ -137,7 +137,7 @@ curl -X POST -H "X-API-Key: $PACKLOG_API_KEY" -H "Content-Type: application/json
 依存パッケージのない Node.js（20 以降）製のコマンドです。リポジトリから 1 ファイルにビルドして使います。
 
 ```bash
-bun run build:cli            # cli/dist/packlog.mjs を生成
+bun run build:cli            # cli/dist/packlog.mjs を生成（Releases に添付した packlog.mjs も使えます）
 npm install -g ./cli         # packlog コマンドとして登録（cli/dist/packlog.mjs を直接実行しても動きます）
 
 packlog auth login --url https://<your-packlog-domain>   # API キーを入力して保存（~/.config/packlog/config.json）
@@ -243,6 +243,16 @@ bun run build:cli  # packlog CLI を 1 ファイルにビルド（開発中は b
 - プルリクエストでは、変更が import の追跡だけで影響を判定できるファイル（`tests/unit/`、`scripts/`、`chrome-extension/`、ドキュメント、`.oxlintrc.json`）に収まるときに限り、`bun test --changed` で影響するテストだけを実行します。それ以外の変更では全テストを実行します。
 - `tests/api` と `tests/build` は、テストプロセスごとに開発サーバーと本番ビルドを 1 回だけ用意して共有します（`tests/helpers/server.ts`）。
 
+### リリース
+
+`.github/workflows/release.yml` が main への push ごとに [Release Please](https://github.com/googleapis/release-please) を実行します。
+
+- main のコミットメッセージ（`feat:`・`fix:`・`perf:` などの Conventional Commits）から、次の版番号と `CHANGELOG.md` を書いたリリース用プルリクエストを作り、更新し続けます。`feat:` は 2 つ目、`fix:` と `perf:` は 3 つ目の数字を上げ、`feat!:` のような破壊的変更は 1 つ目の数字を上げます。
+- リリース用プルリクエストをマージすると、タグ `vX.Y.Z` と GitHub のリリースができます。リリースには Chrome 拡張機能の zip と CLI の `packlog.mjs` を添付します。
+- 版番号は `package.json`・`cli/package.json`・`chrome-extension/manifest.json` で揃えます。
+- main へのマージは squash だけなので、プルリクエストのタイトルがそのまま main のコミットメッセージになります。タイトルは Conventional Commits の形式で書きます。
+- リリース用プルリクエストは GitHub Actions の標準の権限で作られるため、GitHub は CI を起動しません。変更は `CHANGELOG.md` と版番号だけなので、リポジトリ管理者が必須チェックを回避してマージします。
+
 ### ディレクトリ構成
 
 | パス                           | 役割                                                                                  |
@@ -301,6 +311,17 @@ bunx void secret put APP_URL
 ```
 
 Void がリソース ID を記録した `void.lock.json` が生成された場合はコミットしてください。
+
+### 新しい版への更新
+
+変更点は [Releases](https://github.com/natsumeaurlia/Packlog/releases) か `CHANGELOG.md` で確認します。新しいリリースのタグを取り込んでから、同じ手順でデプロイします。D1 のマイグレーションは `bun run deploy` が適用します。
+
+```bash
+git fetch --tags
+git merge vX.Y.Z   # 取り込むリリースのタグ
+bun install
+bun run deploy
+```
 
 ### メール送信の設定
 

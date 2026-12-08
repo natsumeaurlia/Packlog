@@ -12,6 +12,8 @@ Backlog に対しては **完全読取専用（GETのみ）** で動作するた
 4. **パッケージ化されていない拡張機能を読み込む** をクリック
 5. この `chrome-extension/` フォルダを選択
 
+ビルドせずに使う場合は、[Releases](https://github.com/natsumeaurlia/Packlog/releases) の `packlog-chrome-extension-vX.Y.Z.zip` を展開し、手順 2〜4 のあとで展開したフォルダを選択します。
+
 ソースを変更したら `bun run build:extension` を再実行し、`chrome://extensions` で拡張機能を再読み込みします。
 
 ## 使い方

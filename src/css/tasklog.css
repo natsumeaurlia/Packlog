@@ -1946,10 +1946,17 @@ textarea.form-control {
   color: #222;
   margin-bottom: 4px;
 }
+.filter-field > .form-control {
+  display: block;
+}
 .assignee-filter-wrap {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+.assignee-filter-wrap > .form-control {
+  flex: 1;
+  min-width: 0;
 }
 
 .issues-toolbar-row {
@@ -2621,6 +2628,73 @@ textarea.form-control {
 /* ==========================================================================
    Gantt Chart
    ========================================================================== */
+.gantt-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  margin-top: 8px;
+}
+.gantt-toolbar-controls {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.gantt-toolbar-controls .filter-field {
+  display: flex;
+  flex-direction: column;
+}
+.gantt-toolbar-controls .form-control,
+.gantt-toolbar-controls .btn,
+.gantt-toolbar-actions .btn-pill {
+  height: 32px;
+  box-sizing: border-box;
+}
+.gantt-toolbar-controls .form-control {
+  display: block;
+  padding: 0 10px;
+  line-height: 30px;
+}
+.gantt-toolbar-controls select.form-control {
+  padding-right: 32px;
+}
+.gantt-toolbar-controls input[type='date'].form-control {
+  line-height: normal;
+}
+.gantt-date-input {
+  width: 142px;
+}
+.gantt-scale-select {
+  width: 92px;
+}
+.gantt-group-select {
+  width: 140px;
+}
+.gantt-today-btn {
+  color: var(--link);
+}
+.gantt-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.gantt-nav-btn {
+  width: 32px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 1;
+}
+.gantt-toolbar-actions {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.gantt-toolbar-actions .btn-pill {
+  border-radius: 16px;
+}
+
 .gantt-container {
   flex: 1;
   min-width: 0;
@@ -3609,11 +3683,20 @@ dialog.tasklog-dialog::backdrop {
 .flex {
   display: flex;
 }
+.items-start {
+  align-items: flex-start;
+}
 .items-center {
   align-items: center;
 }
+.items-end {
+  align-items: flex-end;
+}
 .justify-between {
   justify-content: space-between;
+}
+.justify-end {
+  justify-content: flex-end;
 }
 .gap-1 {
   gap: 4px;

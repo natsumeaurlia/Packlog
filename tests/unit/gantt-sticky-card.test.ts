@@ -3,56 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import DOMPurify from 'dompurify';
+import { findMediaBlocks, findTopLevelRuleBodies } from '../helpers/css-rules.ts';
 
 // Computed path keeps the root type check out of client modules, which have their own tsconfig with DOM types.
 const ganttModulePath = '../../src/views/gantt.ts';
 const repoRoot = resolve(import.meta.dir, '../..');
-
-function stripCssComments(css: string): string {
-  return css.replace(/\/\*[\s\S]*?\*\//g, '');
-}
-
-function parseTopLevelBlocks(css: string): { header: string; body: string }[] {
-  const clean = stripCssComments(css);
-  const blocks: { header: string; body: string }[] = [];
-  let i = 0;
-
-  while (i < clean.length) {
-    const openIdx = clean.indexOf('{', i);
-    if (openIdx === -1) break;
-    const header = clean.slice(i, openIdx).trim().replace(/\s+/g, ' ');
-    let depth = 1;
-    let j = openIdx + 1;
-    while (j < clean.length && depth > 0) {
-      if (clean[j] === '{') depth++;
-      else if (clean[j] === '}') depth--;
-      j++;
-    }
-    blocks.push({ header, body: clean.slice(openIdx + 1, j - 1) });
-    i = j;
-  }
-
-  return blocks;
-}
-
-/** Extract top-level CSS rule bodies (excluding nested @media blocks) matching an exact selector. */
-function findTopLevelRuleBodies(css: string, selector: string): string[] {
-  const bodies: string[] = [];
-  for (const { header, body } of parseTopLevelBlocks(css)) {
-    if (header.startsWith('@')) continue;
-    const selectors = header.split(',').map((s) => s.trim());
-    if (selectors.includes(selector)) bodies.push(body);
-  }
-  return bodies;
-}
-
-/** Extract the bodies of all top-level @media blocks matching the normalized condition string. */
-function findMediaBlocks(css: string, condition: string): string[] {
-  const normalizedTarget = condition.replace(/\s+/g, ' ').trim();
-  return parseTopLevelBlocks(css)
-    .filter((block) => block.header === normalizedTarget)
-    .map((block) => block.body);
-}
 
 interface FakeElement {
   id?: string;

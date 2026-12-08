@@ -311,7 +311,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
         </button>
       </div>
 
-      <div style="${filterOpen ? '' : 'display:none;'}" class="mb-3">
+      <div class="mb-3"${filterOpen ? '' : ' hidden'}>
         ${
           isCrossProject
             ? `<div class="filter-strip mb-2">
@@ -324,28 +324,28 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
                   .join('')}
               </div>`
             : meta
-              ? `<div class="issues-filter-grid mb-2" style="grid-template-columns:repeat(5, minmax(120px, 1fr));">
+              ? `<div class="issues-filter-grid mb-2">
                   <div class="filter-field">
-                    <label>種別</label>
+                    <label for="g-type">種別</label>
                     <select class="form-control" id="g-type"><option value=""></option>${optionsHtml(meta.issueTypes, issueTypeId)}</select>
                   </div>
                   <div class="filter-field">
-                    <label>状態</label>
+                    <label for="g-closed">状態</label>
                     <select class="form-control" id="g-closed">
                       <option value="true" ${includeClosed ? 'selected' : ''}>すべて（完了含む）</option>
                       <option value="false" ${!includeClosed ? 'selected' : ''}>完了以外</option>
                     </select>
                   </div>
                   <div class="filter-field">
-                    <label>カテゴリー</label>
+                    <label for="g-cat">カテゴリー</label>
                     <select class="form-control" id="g-cat"><option value=""></option>${optionsHtml(meta.categories, categoryId)}</select>
                   </div>
                   <div class="filter-field">
-                    <label>マイルストーン</label>
+                    <label for="g-ms">マイルストーン</label>
                     <select class="form-control" id="g-ms"><option value=""></option>${optionsHtml(meta.milestones, milestoneId)}</select>
                   </div>
                   <div class="filter-field">
-                    <label>担当者</label>
+                    <label for="g-assignee">担当者</label>
                     <div class="assignee-filter-wrap">
                       <select class="form-control" id="g-assignee"><option value=""></option>${optionsHtml(meta.members, assigneeId)}</select>
                       <button type="button" class="btn-circle ${String(assigneeId) === String(state.user?.id) ? 'active' : ''}" id="g-assignee-me" title="自分が担当">${ICONS.me}</button>
@@ -355,26 +355,28 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
               : ''
         }
 
-        <div class="flex justify-between items-center gap-2" style="flex-wrap:wrap;margin-top:8px;">
-          <div class="flex items-end gap-2" style="flex-wrap:wrap;">
+        <div class="gantt-toolbar">
+          <div class="gantt-toolbar-controls">
             <div class="filter-field">
-              <label>開始日</label>
-              <input class="form-control" type="date" id="g-start-date" value="${esc(formatYmd(rangeStart))}" style="width:142px;height:32px;" />
+              <label for="g-start-date">開始日</label>
+              <input class="form-control gantt-date-input" type="date" id="g-start-date" value="${esc(formatYmd(rangeStart))}" />
             </div>
-            <button type="button" class="btn btn-sm" id="g-today" style="height:32px;color:var(--link);">今日</button>
-            <button type="button" class="icon-btn" id="g-prev" title="前へ">‹</button>
-            <button type="button" class="icon-btn" id="g-next" title="次へ">›</button>
+            <button type="button" class="btn btn-sm gantt-today-btn" id="g-today">今日</button>
+            <div class="gantt-nav-group">
+              <button type="button" class="btn gantt-nav-btn" id="g-prev" title="前へ" aria-label="前へ">‹</button>
+              <button type="button" class="btn gantt-nav-btn" id="g-next" title="次へ" aria-label="次へ">›</button>
+            </div>
             <div class="filter-field">
-              <label>スケール</label>
-              <select class="form-control" id="g-scale" style="width:92px;height:32px;">
+              <label for="g-scale">スケール</label>
+              <select class="form-control gantt-scale-select" id="g-scale">
                 <option value="day" ${scale === 'day' ? 'selected' : ''}>日</option>
                 <option value="week" ${scale === 'week' ? 'selected' : ''}>週</option>
                 <option value="month" ${scale === 'month' ? 'selected' : ''}>月</option>
               </select>
             </div>
             <div class="filter-field">
-              <label>グルーピング</label>
-              <select class="form-control" id="g-group" style="width:140px;height:32px;">
+              <label for="g-group">グルーピング</label>
+              <select class="form-control gantt-group-select" id="g-group">
                 <option value="none" ${grouping === 'none' ? 'selected' : ''}>なし</option>
                 ${isCrossProject ? `<option value="project" ${grouping === 'project' ? 'selected' : ''}>プロジェクト</option>` : ''}
                 <option value="assignee" ${grouping === 'assignee' ? 'selected' : ''}>担当者</option>
@@ -384,7 +386,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
             </div>
           </div>
 
-          <div class="flex items-center gap-2">
+          <div class="gantt-toolbar-actions">
             <button type="button" class="btn-pill" id="g-undated-btn">${ICONS.issues} 開始・期限日が未設定の課題 ${data.undatedCount || 0}件</button>
           </div>
         </div>

@@ -50,6 +50,7 @@
     "@types/bun": "^1.4.5",
     "@types/chrome": "^0.3.10",
     "@types/node": "^24.19.4",
+    "jsdom": "^31.0.1",
     "oxlint": "^1.96.0",
     "oxlint-tsgolint": "^7.0.2009",
     "typescript": "^7.0.2",

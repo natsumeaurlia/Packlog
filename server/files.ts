@@ -83,3 +83,23 @@ export async function deleteStoredFiles(env: Pick<Env, 'DB' | 'STORAGE'>, where:
     results.map((r) => r.r2_key)
   );
 }
+
+const VIDEO_TYPES = new Map([
+  ['mp4', 'video/mp4'],
+  ['m4v', 'video/mp4'],
+  ['webm', 'video/webm'],
+  ['mov', 'video/quicktime'],
+  ['ogv', 'video/ogg'],
+]);
+
+/**
+ * The type an attachment is served as. A stored type other than the generic
+ * `application/octet-stream` wins; without one, a video extension names the type so
+ * browsers play the file inline.
+ */
+export function attachmentContentType(stored: string | null | undefined, filename: string): string {
+  const declared = (stored ?? '').trim();
+  if (declared && declared.split(';')[0].trim().toLowerCase() !== 'application/octet-stream') return declared;
+  const ext = /\.([a-z0-9]+)$/i.exec(filename)?.[1]?.toLowerCase() ?? '';
+  return VIDEO_TYPES.get(ext) ?? (declared || 'application/octet-stream');
+}

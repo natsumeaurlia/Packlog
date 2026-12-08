@@ -34,6 +34,55 @@ export function issueApiKey(sqlite: DatabaseSync, userId: number): string {
   return apiKey;
 }
 
+type MemoryRange = { offset?: number; length?: number } | { suffix: number };
+
+/** The bytes of `data` an R2 `range` option selects, with the offset they start at. */
+function sliceRange(data: Uint8Array, range: MemoryRange | undefined): { offset: number; bytes: Uint8Array } {
+  if (!range) return { offset: 0, bytes: data };
+  if ('suffix' in range) {
+    const offset = Math.max(0, data.byteLength - range.suffix);
+    return { offset, bytes: data.subarray(offset) };
+  }
+  const offset = range.offset ?? 0;
+  const end = range.length === undefined ? data.byteLength : offset + range.length;
+  return { offset, bytes: data.subarray(offset, end) };
+}
+
+function toBytes(value: ArrayBuffer | ArrayBufferView | string): Uint8Array {
+  if (typeof value === 'string') return new TextEncoder().encode(value);
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+}
+
+/**
+ * An in-memory stand-in for the R2 bucket bound as `STORAGE`. `get` honors the `range`
+ * option and every object reports its `size`, so routes that serve partial content see the
+ * same slices R2 returns.
+ */
+export function createMemoryBucket() {
+  const objects = new Map<string, Uint8Array>();
+  const meta = (key: string, size: number) => ({ key, size, httpMetadata: {}, writeHttpMetadata() {} });
+  return {
+    objects,
+    async put(key: string, value: ArrayBuffer | ArrayBufferView | string) {
+      objects.set(key, toBytes(value).slice());
+    },
+    async head(key: string) {
+      const data = objects.get(key);
+      return data ? meta(key, data.byteLength) : null;
+    },
+    async get(key: string, options: { range?: MemoryRange } = {}) {
+      const data = objects.get(key);
+      if (!data) return null;
+      const { offset, bytes } = sliceRange(data, options.range);
+      return { ...meta(key, data.byteLength), body: bytes, range: { offset, length: bytes.byteLength } };
+    },
+    async delete(keys: string | string[]) {
+      for (const key of Array.isArray(keys) ? keys : [keys]) objects.delete(key);
+    },
+  };
+}
+
 /** Collects `ctx.waitUntil` promises so a test can wait for background work to finish. */
 export function createBackgroundContext(): { waitUntil(promise: Promise<unknown>): void; flush(): Promise<void> } {
   const pending: Promise<unknown>[] = [];

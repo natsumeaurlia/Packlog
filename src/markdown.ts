@@ -2,6 +2,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { api, avatarHtml, esc, ICONS, loadAiPanel, state, toast, type ApiData } from './api.ts';
 import { isImeComposing } from './ime.ts';
+import { isSameOriginPath, isVideoFilename, videoEmbedExtension } from './video-embed.ts';
 
 marked.setOptions({
   gfm: true,
@@ -27,40 +28,72 @@ marked.use({
     },
   ],
 });
+marked.use(videoEmbedExtension);
 
-function renderInnerMarkdown(text: string, allowExternalImages: boolean): string {
-  let html = marked.parse(text) as string;
-  // Auto-link issue keys (e.g. TASK-12) outside of HTML tags/attributes
-  html = html.replace(/(>[^<]*)/g, (seg) =>
-    seg
-      .replace(/\b([A-Z][A-Z0-9_]{1,19}-\d+)\b/g, '<a href="/view/$1" class="issue-ref" data-nav="/view/$1">$1</a>')
-      .replace(/(^|[\s(])@([a-zA-Z0-9_.-]{2,32})/g, '$1<span class="mention">@$2</span>')
-  );
-  let clean = DOMPurify.sanitize(html, {
-    ADD_ATTR: ['data-nav', 'target', 'rel', 'open'],
-    ADD_TAGS: ['details', 'summary'],
-    FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'option', 'iframe', 'object', 'embed'],
-    FORBID_ATTR: ['style', 'id', 'name', 'action'],
-    ALLOW_DATA_ATTR: false,
+/** The DOM Markdown is sanitized in: the page's own in the browser, one built by jsdom in tests. */
+export interface MarkdownDom {
+  purify: Pick<typeof DOMPurify, 'sanitize'>;
+  document: Document;
+}
+
+function pageDom(): MarkdownDom | null {
+  return typeof document === 'undefined' ? null : { purify: DOMPurify, document };
+}
+
+const SANITIZE_CONFIG = {
+  ADD_ATTR: ['data-nav', 'target', 'rel', 'open', 'controls', 'playsinline', 'preload', 'muted', 'download'],
+  ADD_TAGS: ['details', 'summary', 'figure', 'figcaption', 'video', 'source'],
+  FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'option', 'iframe', 'object', 'embed', 'track'],
+  FORBID_ATTR: ['style', 'id', 'name', 'action', 'autoplay', 'poster'],
+  ALLOW_DATA_ATTR: false,
+};
+
+/**
+ * Keeps only players this origin can serve. CSP `media-src 'self'` blocks any other source, so a
+ * `<video>` or `<source>` loading from elsewhere is removed, and every remaining player shows its
+ * controls.
+ */
+function restrictMediaToOwnOrigin(root: DocumentFragment) {
+  root.querySelectorAll('video source, audio source').forEach((source) => {
+    if (!isSameOriginPath(source.getAttribute('src') || '')) source.remove();
   });
-  if (typeof document !== 'undefined') {
-    const tpl = document.createElement('template');
-    tpl.innerHTML = clean;
-    tpl.content.querySelectorAll('[data-nav]').forEach((el) => {
-      const nav = el.getAttribute('data-nav') || '';
-      if (!nav.startsWith('/') || nav.startsWith('//')) el.removeAttribute('data-nav');
+  root.querySelectorAll('video').forEach((video) => {
+    const src = video.getAttribute('src');
+    const playable = src === null ? video.querySelector('source') !== null : isSameOriginPath(src);
+    if (!playable) video.remove();
+    else video.setAttribute('controls', '');
+  });
+}
+
+function renderInnerMarkdown(text: string, allowExternalImages: boolean, dom: MarkdownDom | null): string {
+  let html = marked.parse(text) as string;
+  // Auto-link issue keys (e.g. TASK-12) and @mentions in text outside of HTML tags/attributes. Whole
+  // `<a>` elements are matched first and kept as they are, so a link's own text never gets a link nested in it.
+  html = html.replace(/<a\b[^>]*>[\s\S]*?<\/a(?=>)|(>[^<]*)/g, (match, seg: string | undefined) =>
+    seg === undefined
+      ? match
+      : seg
+          .replace(/\b([A-Z][A-Z0-9_]{1,19}-\d+)\b/g, '<a href="/view/$1" class="issue-ref" data-nav="/view/$1">$1</a>')
+          .replace(/(^|[\s(])@([a-zA-Z0-9_.-]{2,32})/g, '$1<span class="mention">@$2</span>')
+  );
+  // Without a DOM to walk (no page and none passed in), only DOMPurify's own rules apply.
+  if (!dom) return DOMPurify.sanitize(html, SANITIZE_CONFIG);
+  const tpl = dom.document.createElement('template');
+  tpl.innerHTML = dom.purify.sanitize(html, SANITIZE_CONFIG);
+  tpl.content.querySelectorAll('[data-nav]').forEach((el) => {
+    const nav = el.getAttribute('data-nav') || '';
+    if (!nav.startsWith('/') || nav.startsWith('//')) el.removeAttribute('data-nav');
+  });
+  if (!allowExternalImages) {
+    tpl.content.querySelectorAll('img').forEach((img) => {
+      const src = (img.getAttribute('src') || '').trim();
+      if (!src.startsWith('/') && !/^data:image\/[a-z0-9.+-]+;/i.test(src)) {
+        img.remove();
+      }
     });
-    if (!allowExternalImages) {
-      tpl.content.querySelectorAll('img').forEach((img) => {
-        const src = (img.getAttribute('src') || '').trim();
-        if (!src.startsWith('/') && !/^data:image\/[a-z0-9.+-]+;/i.test(src)) {
-          img.remove();
-        }
-      });
-    }
-    clean = tpl.innerHTML;
   }
-  return clean;
+  restrictMediaToOwnOrigin(tpl.content);
+  return tpl.innerHTML;
 }
 
 /**
@@ -68,8 +101,12 @@ function renderInnerMarkdown(text: string, allowExternalImages: boolean): string
  * - :::details Title ... ::: collapsible toggle blocks
  * - Auto-linking for issue keys (TASK-12) and @mentions
  * - [[Page name]] links to a wiki page of the open project
+ * - Same-origin video links and embeds play inline (see `video-embed.ts`)
  */
-export function renderMarkdown(raw: unknown, { allowExternalImages = true }: { allowExternalImages?: boolean } = {}): string {
+export function renderMarkdown(
+  raw: unknown,
+  { allowExternalImages = true, dom = pageDom() }: { allowExternalImages?: boolean; dom?: MarkdownDom | null } = {}
+): string {
   if (!raw) return '<p class="text-muted">（記述なし）</p>';
   const normalized = String(raw)
     .replace(/\r\n/g, '\n')
@@ -79,17 +116,22 @@ export function renderMarkdown(raw: unknown, { allowExternalImages = true }: { a
   const withPlaceholders = normalized.replace(/:::details\s*(.*)\n([\s\S]*?):::/g, (_, title, body) => {
     const idx = detailBlocks.length;
     detailBlocks.push(
-      `<details class="fold-toggle"><summary>${esc(title.trim() || '詳細を表示')}</summary><div class="fold-toggle-body">${renderInnerMarkdown(body.trim(), allowExternalImages)}</div></details>`
+      `<details class="fold-toggle"><summary>${esc(title.trim() || '詳細を表示')}</summary><div class="fold-toggle-body">${renderInnerMarkdown(body.trim(), allowExternalImages, dom)}</div></details>`
     );
     return `\n\nTASKLOGDETAILBLOCK${idx}END\n\n`;
   });
 
-  let html = renderInnerMarkdown(withPlaceholders, allowExternalImages);
+  let html = renderInnerMarkdown(withPlaceholders, allowExternalImages, dom);
   detailBlocks.forEach((blk, idx) => {
     // A function, because a replacement string would expand `$'` and `$&` written in the block after it was sanitized.
     html = html.replace(new RegExp(`<p>TASKLOGDETAILBLOCK${idx}END</p>|TASKLOGDETAILBLOCK${idx}END`, 'g'), () => blk);
   });
   return html;
+}
+
+/** Images and videos are inserted as `![name](url)` so they show inline; other files as plain links. */
+export function isEmbeddedFile(file: Pick<File, 'name' | 'type'>): boolean {
+  return /^(image|video)\//.test(file.type) || isVideoFilename(file.name);
 }
 
 interface UploadOpts {
@@ -352,8 +394,7 @@ export function bindMarkdownToolbar(
         });
         if (!att) continue;
         const url = `/api/attachments/${att.id}/download`;
-        const isImg = (file.type || '').startsWith('image/');
-        insertMarkdownSyntax(ta, isImg ? `\n![${att.filename}](${url})\n` : `\n[${att.filename}](${url})\n`);
+        insertMarkdownSyntax(ta, isEmbeddedFile(file) ? `\n![${att.filename}](${url})\n` : `\n[${att.filename}](${url})\n`);
         toast(`${att.filename} をアップロードしました`);
         if (uploadOpts.onUploaded) uploadOpts.onUploaded(att);
       } catch (err) {
@@ -364,13 +405,13 @@ export function bindMarkdownToolbar(
 
   ta.addEventListener('paste', (e: ClipboardEvent) => {
     const items = [...(e.clipboardData?.items || [])];
-    const imageFiles = items
-      .filter((it: DataTransferItem) => it.kind === 'file' && it.type.startsWith('image/'))
+    const mediaFiles = items
+      .filter((it: DataTransferItem) => it.kind === 'file')
       .map((it: DataTransferItem) => it.getAsFile())
-      .filter(Boolean) as File[];
-    if (imageFiles.length > 0 && projectKey) {
+      .filter((file): file is File => file !== null && isEmbeddedFile(file));
+    if (mediaFiles.length > 0 && projectKey) {
       e.preventDefault();
-      handleFilesInsert(imageFiles);
+      handleFilesInsert(mediaFiles);
     }
   });
 

@@ -12,30 +12,14 @@ import * as bulkRoute from '../../routes/api/projects/[key]/issues/bulk.ts';
 import * as issuesRoute from '../../routes/api/projects/[key]/issues/index.ts';
 import * as membersRoute from '../../routes/api/projects/[key]/members/index.ts';
 import type { Env } from '../../server/types.ts';
-import { createMemoryDb, issueApiKey } from '../helpers/memory-db.ts';
+import { createMemoryBucket, createMemoryDb, issueApiKey } from '../helpers/memory-db.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
-
-function memoryBucket() {
-  const objects = new Map<string, ArrayBuffer>();
-  return {
-    async put(key: string, value: ArrayBuffer) {
-      objects.set(key, value);
-    },
-    async get(key: string) {
-      const body = objects.get(key);
-      return body ? { body } : null;
-    },
-    async delete(keys: string | string[]) {
-      for (const key of Array.isArray(keys) ? keys : [keys]) objects.delete(key);
-    },
-  };
-}
 
 /** The demo space, where suzuki belongs to TASK only and sato to TASK and WEB, plus a WEB issue, milestone, category and status. */
 async function workspace() {
   const { DB, sqlite } = createMemoryDb();
   await seedDemoDataIfEmpty({ DB });
-  const app = createRouteApp({ DB, STORAGE: memoryBucket(), APP_URL: 'http://localhost:8787' } as unknown as Env, {
+  const app = createRouteApp({ DB, STORAGE: createMemoryBucket(), APP_URL: 'http://localhost:8787' } as unknown as Env, {
     '/api/attachments/:id/download': downloadRoute,
     '/api/issues/:key': issueRoute,
     '/api/issues/:key/comments': commentsRoute,

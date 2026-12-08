@@ -21,30 +21,13 @@ import * as wikiRoute from '../../routes/api/projects/[key]/wikis/[...wiki].ts';
 import * as wikisRoute from '../../routes/api/projects/[key]/wikis/index.ts';
 import * as githubHookRoute from '../../routes/api/webhooks/github.ts';
 import type { Env } from '../../server/types.ts';
-import { createMemoryDb, seededApiKey } from '../helpers/memory-db.ts';
+import { createMemoryBucket, createMemoryDb, seededApiKey } from '../helpers/memory-db.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
-
-function memoryBucket() {
-  const objects = new Map<string, ArrayBuffer>();
-  return {
-    objects,
-    async put(key: string, value: ArrayBuffer) {
-      objects.set(key, value);
-    },
-    async get(key: string) {
-      const body = objects.get(key);
-      return body ? { body, httpMetadata: {}, writeHttpMetadata() {} } : null;
-    },
-    async delete(keys: string | string[]) {
-      for (const key of Array.isArray(keys) ? keys : [keys]) objects.delete(key);
-    },
-  };
-}
 
 async function workspace() {
   const { DB, sqlite } = createMemoryDb();
   await seedDemoDataIfEmpty({ DB });
-  const bucket = memoryBucket();
+  const bucket = createMemoryBucket();
   const app = createRouteApp({ DB, STORAGE: bucket, APP_URL: 'http://localhost:8787' } as unknown as Env, {
     '/api/ai/review': reviewRoute,
     '/api/attachments/:id': attachmentRoute,

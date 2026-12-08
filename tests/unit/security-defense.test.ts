@@ -18,7 +18,7 @@ import * as issuesRoute from '../../routes/api/projects/[key]/issues/index.ts';
 import { consumeRateLimit, isRateLimited, pruneExpiredRateLimits } from '../../server/rate-limit.ts';
 import { isBlockedEdgeProbe } from '../../server/security.ts';
 import type { Env } from '../../server/types.ts';
-import { createMemoryDb, seededApiKey } from '../helpers/memory-db.ts';
+import { createMemoryBucket, createMemoryDb, seededApiKey } from '../helpers/memory-db.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
 
 const PASSWORD = ['tasklog', '123'].join('');
@@ -26,14 +26,7 @@ const PASSWORD = ['tasklog', '123'].join('');
 async function createSecurityHarness(origin = 'http://localhost:8787') {
   const { DB, sqlite } = createMemoryDb();
   await seedDemoDataIfEmpty({ DB });
-  const storageMap = new Map<string, string>();
-  const STORAGE = {
-    async get(key: string) {
-      const value = storageMap.get(key);
-      if (value === undefined) return null;
-      return { body: value };
-    },
-  } as unknown as R2Bucket;
+  const STORAGE = createMemoryBucket();
   const env = { DB, STORAGE } as unknown as Env;
   const app = createRouteApp(
     env,
@@ -51,7 +44,7 @@ async function createSecurityHarness(origin = 'http://localhost:8787') {
     },
     { origin }
   );
-  return { app, DB, sqlite, storageMap, env };
+  return { app, DB, sqlite, STORAGE, env };
 }
 
 describe('Layer 1 security headers and edge defense', () => {
@@ -76,11 +69,11 @@ describe('Layer 1 security headers and edge defense', () => {
   });
 
   it('adds HSTS over HTTPS and preserves attachment sandbox CSP without overwriting it', async () => {
-    const { app, sqlite, storageMap } = await createSecurityHarness('https://tasklog.example.com');
+    const { app, sqlite, STORAGE } = await createSecurityHarness('https://tasklog.example.com');
     const health = await app.request('/api/health');
     assert.equal(health.headers.get('Strict-Transport-Security'), 'max-age=31536000; includeSubDomains');
 
-    storageMap.set('DEMO/evil.html', '<script>alert(1)</script>');
+    await STORAGE.put('DEMO/evil.html', '<script>alert(1)</script>');
     const inserted = sqlite
       .prepare(
         `INSERT INTO attachments (project_id, is_shared_file, is_folder, filename, content_type, size_bytes, r2_key, uploaded_by)

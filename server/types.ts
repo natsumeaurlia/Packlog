@@ -196,6 +196,26 @@ export interface IssueCommentRow {
   issue_id: number;
   content: string;
   change_log_json: string | null;
+  is_internal: number;
+  guest_author_name: string;
+  created_by: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ShareApprovalStatus = 'pending' | 'approved' | 'changes_requested';
+
+export interface IssueShareLinkRow {
+  id: number;
+  issue_id: number;
+  token_hash: string;
+  enabled: number;
+  allow_comments: number;
+  allow_approval: number;
+  approval_status: ShareApprovalStatus;
+  approved_by_name: string;
+  approved_at: string | null;
+  approval_note: string;
   created_by: number | null;
   created_at: string;
   updated_at: string;
@@ -205,6 +225,21 @@ export interface IssueWatcherRow {
   issue_id: number;
   user_id: number;
   created_at: string;
+}
+
+export type IssueAssigneeRole = 'assignee' | 'reviewer';
+
+export interface IssueAssigneeRow {
+  issue_id: number;
+  user_id: number;
+  role: IssueAssigneeRole;
+  created_at: string;
+}
+
+export interface IssueBallHolderRow {
+  issue_id: number;
+  user_id: number | null;
+  updated_at: string;
 }
 
 export interface StarRow {
@@ -222,6 +257,7 @@ export interface WikiRow {
   content: string | null;
   tags_json: string | null;
   version: number;
+  is_internal: number;
   created_by: number | null;
   updated_by: number | null;
   created_at: string;
@@ -307,6 +343,27 @@ export interface NotificationRow {
   reason: string;
   is_read: number;
   sender_id: number | null;
+  created_at: string;
+}
+
+export type NotificationMode = 'all' | 'mentions_only';
+
+export interface UserNotificationPrefRow {
+  user_id: number;
+  mode: NotificationMode;
+  updated_at: string;
+}
+
+export interface IssueNotificationMuteRow {
+  issue_id: number;
+  user_id: number;
+  created_at: string;
+}
+
+export interface NotificationSnoozeRow {
+  notification_id: number;
+  user_id: number;
+  snoozed_until: string;
   created_at: string;
 }
 
@@ -461,4 +518,33 @@ export interface IssueTemplateRow {
   default_priority_id: number | null;
   default_assignee_id: number | null;
   created_at: string;
+}
+
+export type RecurringFrequency = 'daily' | 'weekly' | 'monthly';
+
+export interface RecurringIssueRow {
+  id: number;
+  project_id: number;
+  name: string;
+  summary_template: string;
+  description_template: string;
+  issue_type_id: number | null;
+  priority_id: number;
+  assignee_id: number | null;
+  category_id: number | null;
+  milestone_id: number | null;
+  frequency: RecurringFrequency;
+  interval_value: number;
+  day_of_week: number | null;
+  day_of_month: number | null;
+  run_hour: number;
+  timezone: string;
+  due_offset_days: number | null;
+  active: number;
+  next_run_at: string;
+  last_run_at: string | null;
+  last_issue_key: string | null;
+  created_by: number | null;
+  created_at: string;
+  updated_at: string;
 }

@@ -6,7 +6,6 @@ import {
   toast,
   navigate,
   ICONS,
-  avatarHtml,
   formatDateShort,
   isOverdue,
   flameIconHtml,
@@ -14,6 +13,8 @@ import {
   type ApiData,
   type ApiError,
 } from '../api.ts';
+import { attachImeGuard, isImeComposing } from '../ime.ts';
+import { renderAvatarStackHtml, renderBallMiniHtml, renderReviewerMiniHtml } from './assignee-ui.ts';
 
 const PAGE_SIZE = 500;
 
@@ -108,11 +109,16 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
                           <div style="font-size:13px;color:#222;margin-bottom:8px;line-height:1.45;">${esc(i.summary)}</div>
                           <div class="flex justify-between items-center">
                             <div class="flex items-center gap-2">
-                              ${i.assignee_name ? avatarHtml(i.assignee_name, i.assignee_color, 'avatar-sm') : ''}
+                              ${renderAvatarStackHtml(i, { maxVisible: 3, showName: false })}
                               ${i.due_date ? `<span class="text-xs ${overdue ? 'due-overdue' : 'text-muted'}">${esc(formatDateShort(i.due_date))}${overdue ? flameIconHtml() : ''}</span>` : ''}
                             </div>
                             ${hasChildren ? `<span class="subtask-badge" style="margin:0;">${ICONS.subtask} ${doneCh}/${i.child_count}</span>` : ''}
                           </div>
+                          ${
+                            i.ball_holder_id || (i.reviewers && i.reviewers.length > 0)
+                              ? `<div class="board-card-people-meta">${renderBallMiniHtml(i)}${renderReviewerMiniHtml(i)}</div>`
+                              : ''
+                          }
                         </div>
                       `;
                           })
@@ -167,10 +173,20 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
             </div>
           </form>
         `;
+        const qaForm = host.querySelector<HTMLFormElement>(`#qa-form-${stId}`)!;
+        const qaInput = qaForm.querySelector<HTMLInputElement>('input[name="summary"]')!;
+        attachImeGuard(qaForm);
+        qaInput.onkeydown = (e: KeyboardEvent) => {
+          if (isImeComposing(e)) return;
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            host.innerHTML = '';
+          }
+        };
         host.querySelector<HTMLElement>(`#qa-cancel-${stId}`)!.onclick = () => {
           host.innerHTML = '';
         };
-        host.querySelector<HTMLFormElement>(`#qa-form-${stId}`)!.onsubmit = async (e: SubmitEvent) => {
+        qaForm.onsubmit = async (e: SubmitEvent) => {
           e.preventDefault();
           const summary = (e.target as HTMLFormElement).summary.value.trim();
           if (!summary) return;

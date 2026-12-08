@@ -1,5 +1,6 @@
 import { recordActivity } from './db.ts';
 import { nowSql, extractIssueKeys } from './http.ts';
+import { reindexIssue, upsertSearchIndex } from './jp-search.ts';
 import { projectRole } from './projects.ts';
 import { dispatchProjectWebhooks } from './webhooks.ts';
 import type { ParsedEmail } from 'void/email';
@@ -90,6 +91,7 @@ export async function handleInboundEmail(
     )
       .bind(existing.id, content, '[]', sender.id, now, now)
       .run();
+    await reindexIssue(env.DB, existing.id);
     await recordActivity(env.DB, {
       projectId: existing.project_id,
       type: 3,
@@ -123,6 +125,15 @@ export async function handleInboundEmail(
   )
     .bind(project.id, nextSeq, issueKey, defType?.id || null, subject, desc, defSt?.id || null, sender.id, sender.id, now, now)
     .run();
+  await upsertSearchIndex(env.DB, {
+    entityType: 'issue',
+    entityId: res.meta.last_row_id,
+    projectId: project.id,
+    entityKey: issueKey,
+    title: subject,
+    body: desc,
+    updatedAt: now,
+  });
   await recordActivity(env.DB, {
     projectId: project.id,
     type: 1,

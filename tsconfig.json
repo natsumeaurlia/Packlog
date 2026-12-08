@@ -19,6 +19,7 @@
     "routes",
     "middleware",
     "email",
+    "crons",
     "spec",
     "cli",
     "db",

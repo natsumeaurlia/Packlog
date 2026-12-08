@@ -25,7 +25,7 @@ function withSecureCookies(url: URL, response: Response): Response {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
-const MFA_SETUP_ALLOWED = /^\/api\/(auth\/|bootstrap$|users\/me\/mfa(\/|$))/;
+const MFA_SETUP_ALLOWED = /^\/api\/(auth\/|bootstrap$|share\/|users\/me\/mfa(\/|$))/;
 
 function internalError(err: unknown): Response {
   console.error('Tasklog API error:', err);

@@ -1,7 +1,28 @@
-import { api, esc, toast, formatDateTime, ICONS, icon } from '../api.ts';
+import '../css/drafts-conflict.css';
+import { api, esc, toast, formatDateTime, ICONS, icon, state } from '../api.ts';
 import type { ApiData } from '../api.ts';
+import { isConflictError, openConflictModal } from '../conflict-modal.ts';
+import {
+  createDraftSession,
+  draftBannerHtml,
+  draftStatusHtml,
+  draftStore,
+  setDraftStatus,
+  type DraftRecord,
+  type DraftSession,
+} from '../drafts.ts';
 import type { IconName } from '../icons.ts';
 import { bindMarkdownToolbar, renderMarkdown, renderMarkdownToolbarHtml } from '../markdown.ts';
+
+interface DocDraftData {
+  icon: string;
+  title: string;
+  content: string;
+}
+
+function isDocDraftDirty(cur: DocDraftData, base: DocDraftData): boolean {
+  return cur.icon !== base.icon || cur.title !== base.title || cur.content !== base.content;
+}
 
 const DOC_ICONS: readonly IconName[] = ['file', 'folder', 'wiki', 'docs', 'git', 'settings', 'flag', 'calendar', 'checkSquare', 'package'];
 
@@ -10,11 +31,16 @@ function docIconHtml(name: string, size = 15): string {
 }
 
 export async function renderDocuments(container: HTMLElement, projectKey: string) {
+  const userId = state.user?.id;
   let docs: ApiData[] = [];
-  let activeId: number | null = null;
+  const requestedDocId = Number(new URLSearchParams(location.search).get('doc')) || null;
+  let activeId: number | null = requestedDocId;
   let editMode = false;
+  let draftSession: DraftSession | null = null;
 
   async function load() {
+    draftSession?.dispose();
+    draftSession = null;
     const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/documents`);
     docs = res.documents || [];
     if ((!activeId || !docs.some((d) => d.id === activeId)) && docs.length > 0) activeId = docs[0].id;
@@ -39,25 +65,62 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
     }
 
     let mainHtml = '';
+    let docScope = '';
+    let docBase: DocDraftData = { icon: 'file', title: '', content: '' };
+    let docInitial: DocDraftData = { icon: 'file', title: '', content: '' };
+    let restoredDraft: DraftRecord<DocDraftData> | null = null;
+    let serverChangedSinceDraft = false;
+    let lockUpdatedAt: string | undefined;
+
     if (editMode && current) {
+      docScope = `doc-edit:${current.id}`;
+      docBase = {
+        icon: String(current.icon || 'file'),
+        title: String(current.title || ''),
+        content: String(current.content || ''),
+      };
+      docInitial = { ...docBase };
+      lockUpdatedAt = current.updated_at;
+
+      const saved = await draftStore.load<DocDraftData>(userId, docScope);
+      if (saved) {
+        const merged: DocDraftData = {
+          icon: typeof saved.data.icon === 'string' ? saved.data.icon : docBase.icon,
+          title: typeof saved.data.title === 'string' ? saved.data.title : docBase.title,
+          content: typeof saved.data.content === 'string' ? saved.data.content : docBase.content,
+        };
+        if (isDocDraftDirty(merged, docBase)) {
+          restoredDraft = saved;
+          docInitial = merged;
+          if (saved.baseUpdatedAt) {
+            serverChangedSinceDraft = saved.baseUpdatedAt !== current.updated_at;
+            lockUpdatedAt = saved.baseUpdatedAt;
+          }
+        } else {
+          await draftStore.clear(userId, docScope);
+        }
+      }
+
       mainHtml = `
         <form id="doc-edit-form" class="card">
           <div class="card-header">
             <span>ドキュメントを編集</span>
-            <div class="flex gap-2">
+            <div class="flex items-center gap-2">
+              ${draftStatusHtml('doc-draft-status')}
               <button type="button" class="btn btn-sm" id="doc-cancel-btn">キャンセル</button>
               <button type="submit" class="btn btn-primary btn-sm">保存</button>
             </div>
           </div>
           <div class="card-body">
+            ${restoredDraft ? draftBannerHtml({ savedAt: restoredDraft.savedAt, serverChanged: serverChangedSinceDraft, discardBtnId: 'doc-draft-discard-btn' }) : ''}
             <div class="flex gap-2 mb-3">
               <select class="form-control" name="icon" style="width:120px;">
-                ${['file', 'docs', 'wiki', 'folder', 'git', 'flag', 'calendar', 'package'].map((k) => `<option value="${k}" ${(current.icon || 'file') === k ? 'selected' : ''}>${k}</option>`).join('')}
+                ${['file', 'docs', 'wiki', 'folder', 'git', 'flag', 'calendar', 'package'].map((k) => `<option value="${k}" ${docInitial.icon === k ? 'selected' : ''}>${k}</option>`).join('')}
               </select>
-              <input class="form-control" name="title" value="${esc(current.title)}" required placeholder="タイトル" style="font-size:16px;font-weight:700;" />
+              <input class="form-control" name="title" value="${esc(docInitial.title)}" required placeholder="タイトル" style="font-size:16px;font-weight:700;" />
             </div>
             <div class="md-editor-box" id="doc-md-editor">
-              <textarea name="content" id="doc-content-ta" style="min-height:420px;font-family:ui-monospace,Menlo,monospace;" placeholder="Markdownでドキュメントを記述...（画像貼付/D&D対応）">${esc(current.content || '')}</textarea>
+              <textarea name="content" id="doc-content-ta" style="min-height:420px;font-family:ui-monospace,Menlo,monospace;" placeholder="Markdownでドキュメントを記述...（画像貼付/D&D対応）">${esc(docInitial.content)}</textarea>
               <div id="doc-preview-box" class="md-body" style="display:none;padding:16px;min-height:420px;background:#fafafa;"></div>
               ${renderMarkdownToolbarHtml('doc', { mention: false })}
             </div>
@@ -174,26 +237,98 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
     const cancelBtn = container.querySelector<HTMLElement>('#doc-cancel-btn');
     if (cancelBtn)
       cancelBtn.onclick = () => {
+        draftSession?.dispose();
         editMode = false;
-        load();
+        void load();
       };
     const form = container.querySelector<HTMLFormElement>('#doc-edit-form');
     if (form && current) {
       const docTa = container.querySelector<HTMLTextAreaElement>('#doc-content-ta')!;
       const docPrev = container.querySelector<HTMLElement>('#doc-preview-box');
+      const statusEl = container.querySelector<HTMLElement>('#doc-draft-status');
       bindMarkdownToolbar(container.querySelector<HTMLElement>('#doc-md-editor')!, docTa, docPrev, 'doc', [], {
         projectKey,
       });
+
+      const readDocDraft = (): DocDraftData => {
+        const raw = Object.fromEntries(new FormData(form).entries());
+        return {
+          icon: String(raw.icon || 'file'),
+          title: String(raw.title || ''),
+          content: String(raw.content || ''),
+        };
+      };
+
+      const session = createDraftSession<DocDraftData>({
+        userId,
+        scope: docScope,
+        getData: readDocDraft,
+        isDirty: (data) => isDocDraftDirty(data, docBase),
+        getMeta: () => (lockUpdatedAt ? { baseUpdatedAt: lockUpdatedAt } : {}),
+        onSaved: () => setDraftStatus(statusEl, 'saved'),
+        onCleared: () => setDraftStatus(statusEl, 'idle'),
+      });
+      draftSession = session;
+      if (restoredDraft) setDraftStatus(statusEl, 'saved');
+
+      form.addEventListener('input', () => session.schedule());
+      form.addEventListener('change', () => session.schedule());
+
+      const discardBtn = container.querySelector<HTMLElement>('#doc-draft-discard-btn');
+      if (discardBtn) {
+        discardBtn.onclick = async () => {
+          session.dispose();
+          await draftStore.clear(userId, docScope);
+          toast('下書きを破棄して最新の内容に戻しました');
+          await load();
+        };
+      }
+
+      const saveDocument = async (body: Record<string, unknown>, expectedUpdatedAt: string | undefined): Promise<void> => {
+        const reqBody = expectedUpdatedAt ? { ...body, expected_updated_at: expectedUpdatedAt } : body;
+        try {
+          await api(`/api/projects/${encodeURIComponent(projectKey)}/documents/${current.id}`, {
+            method: 'PATCH',
+            body: reqBody,
+          });
+          session.dispose();
+          await draftStore.clear(userId, docScope);
+          toast('ドキュメントを保存しました');
+          editMode = false;
+          await load();
+        } catch (err) {
+          if (isConflictError(err)) {
+            openConflictModal({
+              entityLabel: `ドキュメント「${current.title}」`,
+              titleLabel: 'タイトル',
+              localTitle: String(body.title || ''),
+              serverTitle: String(err.current.title || ''),
+              bodyLabel: '本文',
+              localBody: String(body.content || ''),
+              serverBody: String(err.current.content || ''),
+              extraFields: [{ label: 'アイコン', localValue: String(body.icon || ''), serverValue: String(err.current.icon || '') }],
+              serverUpdatedAt: err.current.updated_at,
+              serverUpdatedBy: err.current.updated_by_name,
+              onReloadLatest: async () => {
+                session.dispose();
+                await draftStore.clear(userId, docScope);
+                toast('最新の内容を読み込みました');
+                await load();
+              },
+              onOverwrite: async () => {
+                await saveDocument(body, err.current.updated_at);
+              },
+            });
+            return;
+          }
+          toast((err as Error).message, 'error');
+        }
+      };
+
       form.onsubmit = async (e) => {
         e.preventDefault();
         const body = Object.fromEntries(new FormData(form).entries());
-        await api(`/api/projects/${encodeURIComponent(projectKey)}/documents/${current.id}`, {
-          method: 'PATCH',
-          body,
-        });
-        toast('ドキュメントを保存しました');
-        editMode = false;
-        load();
+        await saveDocument(body, lockUpdatedAt);
       };
     }
   }

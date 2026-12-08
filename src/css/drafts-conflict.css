@@ -1,0 +1,223 @@
+/* Draft auto-persistence indicators and optimistic locking conflict resolution modal. */
+
+.draft-restored-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border: 1px solid color-mix(in srgb, var(--brand-primary) 28%, #dcdcdc);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--brand-primary) 6%, #ffffff);
+  font-size: 12px;
+  color: var(--text-heading);
+}
+
+.draft-restored-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.draft-restored-icon {
+  display: inline-flex;
+  color: var(--link);
+}
+
+.draft-status-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+  white-space: nowrap;
+}
+
+.draft-status-indicator.is-visible {
+  opacity: 1;
+}
+
+.draft-status-indicator svg {
+  color: #2c9a7a;
+}
+
+.draft-dock-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand-primary) 12%, #ffffff);
+  color: var(--link);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.inline-desc-editor {
+  margin-top: 6px;
+}
+
+.inline-desc-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+/* Conflict Resolution Modal */
+dialog.tasklog-dialog.conflict-dialog {
+  max-width: 920px;
+  width: calc(100vw - 28px);
+}
+
+.conflict-modal-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.conflict-notice {
+  padding: 10px 14px;
+  border: 1px solid #f0c36d;
+  border-radius: var(--radius);
+  background: #fffbeb;
+  color: #5c4308;
+}
+
+.conflict-notice-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.conflict-notice-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #6b5317;
+}
+
+.conflict-notice-meta {
+  margin-top: 6px;
+  font-size: 11px;
+  color: #7c6222;
+}
+
+.conflict-compare-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.conflict-column-headers {
+  margin-bottom: -4px;
+}
+
+.conflict-col-head {
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.conflict-col-head.is-local {
+  background: #edf4ff;
+  border: 1px solid #c5daf8;
+  color: #22447a;
+}
+
+.conflict-col-head.is-server {
+  background: #fdf2ee;
+  border: 1px solid #f3c8ba;
+  color: #7d2f18;
+}
+
+.conflict-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.conflict-field-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+
+.conflict-field-val {
+  padding: 7px 10px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius);
+  background: #fafafa;
+  font-size: 13px;
+  word-break: break-word;
+}
+
+.conflict-field-val.is-local-diff {
+  background: #edf7f1;
+  border-color: #a8d9bc;
+}
+
+.conflict-field-val.is-server-diff {
+  background: #fff4f2;
+  border-color: #f0b8ae;
+}
+
+.conflict-diff-box {
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius);
+  background: #fafafa;
+  max-height: 320px;
+  overflow: auto;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.conflict-diff-line {
+  padding: 1px 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  min-height: 1.5em;
+}
+
+.conflict-diff-line.is-local-diff {
+  background: #e6f6ec;
+  border-left: 3px solid #2c9a7a;
+  padding-left: 7px;
+}
+
+.conflict-diff-line.is-server-diff {
+  background: #fdeceb;
+  border-left: 3px solid #d9383a;
+  padding-left: 7px;
+}
+
+.conflict-diff-line.is-empty {
+  background: #f1f1f1;
+}
+
+.conflict-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-light);
+}
+
+@media (max-width: 720px) {
+  .conflict-compare-grid {
+    grid-template-columns: 1fr;
+  }
+}

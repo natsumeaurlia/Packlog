@@ -59,6 +59,9 @@
               "routes/api/docs.ts",
               "routes/api/health.ts",
               "routes/api/openapi.json.ts",
+              "routes/api/share/[token]/approve.ts",
+              "routes/api/share/[token]/comments.ts",
+              "routes/api/share/[token]/index.ts",
               "routes/api/webhooks/github.ts"
             ]
           }
@@ -69,7 +72,7 @@
       "files": ["env.ts", "void.config.ts"],
       "rules": {
         "tasklog/no-feature-flag-env": "error",
-        "tasklog/no-unused-env": ["error", { "sources": ["{routes,server,middleware,email}/**/*.ts"] }]
+        "tasklog/no-unused-env": ["error", { "sources": ["{routes,server,middleware,email,crons}/**/*.ts"] }]
       }
     }
   ]

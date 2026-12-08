@@ -1,6 +1,7 @@
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { api, avatarHtml, esc, ICONS, loadAiPanel, state, toast, type ApiData } from './api.ts';
+import { isImeComposing } from './ime.ts';
 
 marked.setOptions({
   gfm: true,
@@ -106,6 +107,7 @@ function insertMarkdownSyntax(ta: HTMLTextAreaElement, before: string, after = '
   ta.focus();
   ta.selectionStart = start + before.length;
   ta.selectionEnd = start + before.length + sel.length;
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 export function renderNotifyChipsHtml(members: ApiData[] = [], selectedIds: Set<number> = new Set(), prefix = 'notify') {
@@ -190,6 +192,7 @@ function attachMentionAutocomplete(root: HTMLElement, ta: HTMLTextAreaElement, m
     ta.focus();
     ta.selectionStart = nextPos;
     ta.selectionEnd = nextPos;
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
     closePopup();
   };
 
@@ -250,6 +253,7 @@ function attachMentionAutocomplete(root: HTMLElement, ta: HTMLTextAreaElement, m
   ta.addEventListener('input', checkTrigger);
   ta.addEventListener('blur', () => setTimeout(closePopup, 150));
   ta.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (isImeComposing(e)) return;
     if (!popup || currentMatches.length === 0) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();

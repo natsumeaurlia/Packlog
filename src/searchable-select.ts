@@ -1,4 +1,5 @@
 import { avatarHtml, esc, ICONS } from './api.ts';
+import { isImeComposing } from './ime.ts';
 
 let instance = 0;
 /** Closes the panel that is open, if any: at most one is open at a time. */
@@ -99,7 +100,7 @@ export function makeSearchable(select: HTMLSelectElement, avatarColors?: Map<str
       activate(visible()[0]);
     };
     input.onkeydown = (e) => {
-      if (e.isComposing || e.keyCode === 229) return; // the Enter that commits an IME conversion
+      if (isImeComposing(e)) return;
       const list = visible();
       const at = active ? list.indexOf(active) : -1;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -132,6 +133,7 @@ export function makeSearchable(select: HTMLSelectElement, avatarColors?: Map<str
     else open();
   };
   trigger.onkeydown = (e) => {
+    if (isImeComposing(e)) return;
     if (e.key === 'ArrowDown' && !panel?.isConnected) {
       e.preventDefault();
       open();

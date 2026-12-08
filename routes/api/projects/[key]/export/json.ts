@@ -1,7 +1,7 @@
 import { defineHandler } from 'void';
 import { apiContext } from '#server/context.ts';
 import { safeJsonParse } from '#server/http.ts';
-import { requireProject } from '#server/projects.ts';
+import { isGuestRole, requireProject } from '#server/projects.ts';
 import type { BundleUser } from '#server/import-export.ts';
 import type { CustomFieldRow, IssueCommentRow, IssueRow, UserRole, UserRow, WikiRow } from '#server/types.ts';
 
@@ -37,8 +37,11 @@ type ExportedComment = Pick<IssueCommentRow, 'content' | 'change_log_json' | 'cr
 // Export full Tasklog project as JSON
 export const GET = defineHandler(async (c) => {
   const { env } = apiContext(c);
-  const { denied, project } = await requireProject(c);
+  const { denied, user, project, role } = await requireProject(c);
   if (denied) return denied;
+  const guest = isGuestRole(user, role);
+  const cmInternalFilter = guest ? 'AND cm.is_internal = 0' : '';
+  const wikiInternalFilter = guest ? 'AND is_internal = 0' : '';
 
   const [issueTypes, statuses, categories, milestones, issues, comments, wikis, memberIds, customFields, relations] = await env.DB.batch([
     env.DB.prepare('SELECT name, color, display_order FROM issue_types WHERE project_id = ? ORDER BY display_order').bind(project.id),
@@ -61,13 +64,16 @@ export const GET = defineHandler(async (c) => {
          WHERE i.project_id = ? ORDER BY i.key_id ASC`
     ).bind(project.id),
     env.DB.prepare(
-      `SELECT i.issue_key, cm.content, cm.change_log_json, cm.created_by, cm.created_at, u.name as author_name
+      `SELECT i.issue_key, cm.content, cm.change_log_json, cm.created_by, cm.created_at,
+              COALESCE(NULLIF(cm.guest_author_name, ''), u.name) as author_name
          FROM issue_comments cm
          JOIN issues i ON i.id = cm.issue_id
          LEFT JOIN users u ON u.id = cm.created_by
-         WHERE i.project_id = ? ORDER BY cm.created_at ASC`
+         WHERE i.project_id = ? ${cmInternalFilter} ORDER BY cm.created_at ASC`
     ).bind(project.id),
-    env.DB.prepare('SELECT name, content, tags_json, created_at, updated_at FROM wikis WHERE project_id = ?').bind(project.id),
+    env.DB.prepare(`SELECT name, content, tags_json, created_at, updated_at FROM wikis WHERE project_id = ? ${wikiInternalFilter}`).bind(
+      project.id
+    ),
     env.DB.prepare('SELECT user_id FROM project_members WHERE project_id = ?').bind(project.id),
     env.DB.prepare('SELECT * FROM custom_fields WHERE project_id = ? ORDER BY display_order ASC, id ASC').bind(project.id),
     env.DB.prepare(

@@ -11,8 +11,14 @@ export function json(data: unknown, status = 200, extraHeaders: Record<string, s
   });
 }
 
+export const CONFLICT_MESSAGE = '他のメンバーによって更新されています。最新の内容を確認してください。';
+
 export function error(message: string, status = 400, code = 'ERROR'): Response {
   return json({ error: { code, message } }, status);
+}
+
+export function conflict(current: unknown, message = CONFLICT_MESSAGE): Response {
+  return json({ error: message, code: 'CONFLICT', current }, 409);
 }
 
 export async function parseBody(request: Request): Promise<RequestBody> {
@@ -46,6 +52,19 @@ export function parseCookies(request: Request): Record<string, string> {
 
 export function nowSql(): string {
   return new Date().toISOString().replace('T', ' ').slice(0, 19);
+}
+
+/**
+ * Produces a UTC timestamp strictly greater than `previous` so back-to-back updates within the same wall-clock second
+ * still get distinct `updated_at` values for optimistic locking while preserving lexicographical sort order.
+ */
+export function nextUpdatedAt(previous: string | null | undefined): string {
+  const now = nowSql();
+  if (!previous || now > previous) return now;
+  const iso = previous.includes('T') ? previous : previous.replace(' ', 'T') + 'Z';
+  const baseMs = Date.parse(iso);
+  const nextDate = Number.isNaN(baseMs) ? new Date(Date.now() + 1) : new Date(baseMs + 1);
+  return nextDate.toISOString().replace('T', ' ').slice(0, 23);
 }
 
 export function extractIssueKeys(text: string | null | undefined): string[] {

@@ -19,6 +19,7 @@ import {
   type ApiError,
 } from '../api.ts';
 import '../css/search.css';
+import { isImeComposing } from '../ime.ts';
 
 /**
  * 課題の検索 (プロジェクト横断): the cross-project issue search. The conditions live in the query string,
@@ -624,6 +625,7 @@ export async function renderIssueSearch(container: HTMLElement): Promise<void> {
   });
 
   conditionsEl.addEventListener('keydown', (e) => {
+    if (isImeComposing(e)) return;
     const input = e.target as HTMLInputElement;
     if (e.key === 'Enter' && (input.dataset.keyword !== undefined || input.dataset.date)) {
       e.preventDefault();

@@ -1,10 +1,12 @@
 import { defineHandler } from 'void';
+import { hydrateIssuesWithPeople } from '#server/assignees.ts';
 import { apiContext } from '#server/context.ts';
 import { recordActivity } from '#server/db.ts';
 import { deleteStoredFiles } from '#server/files.ts';
 import { json, nowSql, safeJsonParse } from '#server/http.ts';
 import { requireIssue, updateIssue } from '#server/issues.ts';
-import { visibleProjects } from '#server/projects.ts';
+import { deleteSearchIndex } from '#server/jp-search.ts';
+import { isGuestRole, visibleProjects } from '#server/projects.ts';
 import type { AttachmentRow, GithubEventRow, IssueCommentRow, IssueRow, IssueWatcherRow, UserRow } from '#server/types.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
 
@@ -55,8 +57,10 @@ type RelationItem = Pick<IssueRow, 'id' | 'issue_key' | 'summary'> & StatusAndTy
 // GET /api/issues/:keyOrId
 export const GET = defineHandler(async (c) => {
   const { env } = apiContext(c);
-  const { denied, user, issue } = await requireIssue(c);
+  const { denied, user, issue, role } = await requireIssue(c);
   if (denied) return denied;
+  const guest = isGuestRole(user, role);
+  const commentVisibilitySql = guest ? 'AND cm.is_internal = 0' : '';
 
   // An issue can point at one of another project; its key and summary are shown only to a reader who can open that project.
   const visible = visibleProjects(user, 'i.project_id');
@@ -90,7 +94,7 @@ export const GET = defineHandler(async (c) => {
          WHERE target_type = 'comment' AND target_id IN (SELECT id FROM issue_comments WHERE issue_id = ?)
          GROUP BY target_id
        ) sc ON sc.target_id = cm.id
-       WHERE cm.issue_id = ?
+       WHERE cm.issue_id = ? ${commentVisibilitySql}
        ORDER BY cm.created_at ASC`
     ).bind(issue.id, issue.id),
     env.DB.prepare(
@@ -143,14 +147,18 @@ export const GET = defineHandler(async (c) => {
        WHERE r.related_issue_id = ? AND r.issue_id != r.related_issue_id AND ${visible.sql}`
     ).bind(issue.id, ...visible.params, issue.id, ...visible.params),
   ];
-  if (issue.parent_issue_id) {
+  const muteIdx =
     stmts.push(
-      env.DB.prepare(`SELECT i.id, i.issue_key, i.summary FROM issues i WHERE i.id = ? AND ${visible.sql}`).bind(
-        issue.parent_issue_id,
-        ...visible.params
-      )
-    );
-  }
+      env.DB.prepare('SELECT 1 AS muted FROM issue_notification_mutes WHERE issue_id = ? AND user_id = ?').bind(issue.id, user.id)
+    ) - 1;
+  const parentIdx = issue.parent_issue_id
+    ? stmts.push(
+        env.DB.prepare(`SELECT i.id, i.issue_key, i.summary FROM issues i WHERE i.id = ? AND ${visible.sql}`).bind(
+          issue.parent_issue_id,
+          ...visible.params
+        )
+      ) - 1
+    : -1;
   stmts.push(
     env.DB.prepare(
       `INSERT INTO recently_viewed (user_id, target_type, target_id, viewed_at)
@@ -168,22 +176,25 @@ export const GET = defineHandler(async (c) => {
   const starRow = batchRes[5].results[0] as { c: number } | undefined;
   const ghEvents = batchRes[6].results as GithubEventRow[];
   const relations = batchRes[7].results as RelationItem[];
-  const parent = issue.parent_issue_id
-    ? ((batchRes[8].results[0] as Pick<IssueRow, 'id' | 'issue_key' | 'summary'> | undefined) ?? null)
-    : null;
+  const isMuted = batchRes[muteIdx].results.length > 0;
+  const parent =
+    parentIdx !== -1 ? ((batchRes[parentIdx].results[0] as Pick<IssueRow, 'id' | 'issue_key' | 'summary'> | undefined) ?? null) : null;
+
+  const [hydratedDetail, ...hydratedChildren] = await hydrateIssuesWithPeople(env.DB, [detail!, ...children]);
 
   return json({
     issue: {
-      ...detail,
-      custom_fields: safeJsonParse(detail!.custom_fields_json, {}),
+      ...hydratedDetail,
+      custom_fields: safeJsonParse(hydratedDetail.custom_fields_json, {}),
       star_count: starRow?.c || 0,
       is_watching: watcherList.some((w) => w.user_id === user.id),
+      is_muted: isMuted,
     },
     comments: comments.map((cm) => ({
       ...cm,
       change_log: safeJsonParse(cm.change_log_json, []),
     })),
-    children,
+    children: hydratedChildren,
     parent,
     attachments,
     watchers: watcherList,
@@ -195,9 +206,9 @@ export const GET = defineHandler(async (c) => {
 // PATCH /api/issues/:keyOrId
 export const PATCH = defineHandler(async (c) => {
   const { request, env, ctx } = apiContext(c);
-  const { denied, user, issue } = await requireIssue(c);
+  const { denied, user, issue, role } = await requireIssue(c);
   if (denied) return denied;
-  return updateIssue(request, env, ctx, user, issue);
+  return updateIssue(request, env, ctx, user, issue, role);
 });
 
 // DELETE /api/issues/:keyOrId
@@ -213,6 +224,7 @@ export const DELETE = defineHandler(async (c) => {
     userId: user.id,
   });
   await deleteStoredFiles(env, 'issue_id = ?', [issue.id]);
+  await deleteSearchIndex(env.DB, 'issue', issue.id);
   await env.DB.prepare('DELETE FROM issues WHERE id = ?').bind(issue.id).run();
   dispatchProjectWebhooks(env, ctx, {
     projectId: issue.project_id,

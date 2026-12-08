@@ -21,6 +21,42 @@ export async function projectRole(db: D1Database, user: AuthUser, projectId: num
   return user.role === 'guest' ? 'member' : row.role;
 }
 
+/** Parses a boolean flag from JSON or form payloads (`true`, `1`, `'1'`, `'true'`). */
+export function parseBoolFlag(value: unknown): boolean {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value === 1;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    return normalized === '1' || normalized === 'true';
+  }
+  return false;
+}
+
+/** Whether the user is treated as a guest, either at the space level or within the project. */
+export function isGuestRole(user: AuthUser, role?: UserRole | null): boolean {
+  return user.role === 'guest' || role === 'guest';
+}
+
+/** Whether the user is a guest for `projectId`. Space admins are never guests. */
+export async function isProjectGuest(db: D1Database, user: AuthUser, projectId: number): Promise<boolean> {
+  if (user.role === 'admin') return false;
+  if (user.role === 'guest') return true;
+  return (await projectRole(db, user, projectId)) === 'guest';
+}
+
+/**
+ * The SQL condition that hides internal-only rows (`is_internal = 1`) from guests in cross-project queries.
+ * `projectCol` names the project id column and `internalCol` names the integer flag column.
+ */
+export function visibleInternalSql(user: AuthUser, projectCol: string, internalCol: string): { sql: string; params: number[] } {
+  if (user.role === 'admin') return { sql: '1 = 1', params: [] };
+  if (user.role === 'guest') return { sql: `${internalCol} = 0`, params: [] };
+  return {
+    sql: `(${internalCol} = 0 OR EXISTS (SELECT 1 FROM project_members pm_int WHERE pm_int.project_id = ${projectCol} AND pm_int.user_id = ? AND pm_int.role != 'guest'))`,
+    params: [user.id],
+  };
+}
+
 /**
  * The SQL condition that keeps cross-project queries to the projects `user` belongs to.
  * `column` names the project id column of the query, such as `p.id` or `i.project_id`.

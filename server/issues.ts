@@ -1,11 +1,24 @@
 import type { CloudContext } from 'void';
+import {
+  buildPeopleSyncStatements,
+  formatUserNames,
+  hydrateIssuesWithPeople,
+  loadUserNameMap,
+  parsePeopleInput,
+  readCurrentIssuePeople,
+  sameIdList,
+  validatePeopleMembership,
+} from './assignees.ts';
+import type { CurrentIssuePeople, HydratedIssue, ParsedPeopleInput } from './assignees.ts';
 import { requireAuth } from './auth.ts';
 import { apiContext, rawParam } from './context.ts';
-import { json, error, parseBody, nowSql, extractMentions, safeJsonParse } from './http.ts';
+import { CONFLICT_MESSAGE, conflict, error, extractMentions, json, nextUpdatedAt, nowSql, parseBody, safeJsonParse } from './http.ts';
 import { recordActivity, notifyUsersAndEmail, PRIORITIES, RESOLUTIONS } from './db.ts';
 import type { BackgroundContext } from './db.ts';
 import { claimInlineAttachments } from './files.ts';
-import { projectRole } from './projects.ts';
+import { reindexIssue, touchIssueSearchUpdatedAt, upsertSearchIndex } from './jp-search.ts';
+import { gatherIssueParticipants } from './notification-prefs.ts';
+import { isGuestRole, isProjectGuest, parseBoolFlag, projectRole } from './projects.ts';
 import { dispatchProjectWebhooks } from './webhooks.ts';
 import type {
   AuthUser,
@@ -13,18 +26,18 @@ import type {
   Env,
   IssueRow,
   IssueTypeRow,
-  IssueWatcherRow,
   ProjectRow,
   RequestBody,
   StatusRow,
+  UserRole,
   UserRow,
 } from './types.ts';
 
 export const PRIORITY_MAP: Record<number, string> = Object.fromEntries(PRIORITIES.map((p) => [p.id, p.name]));
 export const RESOLUTION_MAP: Record<number, string> = Object.fromEntries(RESOLUTIONS.map((r) => [r.id, r.name]));
 
-interface ChangeLogEntry {
-  field: keyof IssueRow;
+export interface ChangeLogEntry {
+  field: keyof IssueRow | 'reviewer_ids' | 'ball_holder_id';
   label: string;
   old: unknown;
   new: unknown;
@@ -128,10 +141,17 @@ const PROJECT_OWNED = [
 
 /**
  * Why an issue of `projectId` cannot take what `body` names, or null: a status, type, category, or milestone must
- * belong to the project, and an assignee must be able to open it. With `current`, a value the issue already holds
- * passes, so an issue whose assignee has since left the project can still be edited.
+ * belong to the project, and assignees, reviewers, and the ball holder must be able to open it. With `current`,
+ * a value the issue already holds passes, so an issue whose member has since left the project can still be edited.
  */
-async function issueReferenceError(db: D1Database, projectId: number, body: RequestBody, current: IssueRow | null): Promise<string | null> {
+async function issueReferenceError(
+  db: D1Database,
+  projectId: number,
+  body: RequestBody,
+  current: IssueRow | null,
+  people: ParsedPeopleInput,
+  currentPeople: CurrentIssuePeople | null
+): Promise<string | null> {
   const checks: { stmt: D1PreparedStatement; message: string }[] = [];
   for (const { field, table, label } of PROJECT_OWNED) {
     const id = Number(body[field]) || null;
@@ -142,35 +162,27 @@ async function issueReferenceError(db: D1Database, projectId: number, body: Requ
       });
     }
   }
-  const assigneeId = Number(body.assignee_id) || null;
-  if (assigneeId !== null && assigneeId !== current?.assignee_id) {
-    checks.push({
-      stmt: db
-        .prepare(
-          `SELECT 1 FROM users u WHERE u.id = ? AND (u.role = 'admin'
-             OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = ? AND pm.user_id = u.id))`
-        )
-        .bind(assigneeId, projectId),
-      message: '担当者にはこのプロジェクトのメンバーを指定してください',
-    });
+  if (checks.length > 0) {
+    const results = await db.batch(checks.map((c) => c.stmt));
+    const failed = results.findIndex((r) => r.results.length === 0);
+    if (failed !== -1) return checks[failed].message;
   }
-  if (checks.length === 0) return null;
-  const results = await db.batch(checks.map((c) => c.stmt));
-  const failed = results.findIndex((r) => r.results.length === 0);
-  return failed === -1 ? null : checks[failed].message;
+  return validatePeopleMembership(db, projectId, people, currentPeople);
 }
 
 declare const checkedIssueInput: unique symbol;
 /** The body of a new issue after `checkIssueInput` found that everything it names belongs to the project. */
 export type CheckedIssueInput = RequestBody & { readonly [checkedIssueInput]: true };
 
-/** Checks what the body of a new issue names against the project: status, type, category, milestone, assignee, and parent issue. */
+/** Checks what the body of a new issue names against the project: status, type, category, milestone, assignees, reviewers, ball holder, and parent issue. */
 export async function checkIssueInput(
   db: D1Database,
   projectId: number,
   body: RequestBody
 ): Promise<{ error: string; input: null } | { error: null; input: CheckedIssueInput }> {
-  const referenceError = await issueReferenceError(db, projectId, body, null);
+  const parsedPeople = parsePeopleInput(body);
+  if (parsedPeople.error !== null) return { error: parsedPeople.error, input: null };
+  const referenceError = await issueReferenceError(db, projectId, body, null, parsedPeople.value, null);
   if (referenceError) return { error: referenceError, input: null };
   if (body.parent_issue_id) {
     const parentError = await parentIssueError(db, projectId, Number(body.parent_issue_id), null);
@@ -179,14 +191,17 @@ export async function checkIssueInput(
   return { error: null, input: body as CheckedIssueInput };
 }
 
-async function resolveMentionUserIds(db: D1Database, text: string): Promise<number[]> {
-  const handles = extractMentions(text);
+async function resolveMentionHandles(db: D1Database, handles: string[]): Promise<number[]> {
   if (handles.length === 0) return [];
   const { results } = await db
     .prepare('SELECT id FROM users WHERE LOWER(user_id) IN (SELECT LOWER(value) FROM json_each(?))')
     .bind(JSON.stringify(handles))
     .all<Pick<UserRow, 'id'>>();
   return results.map((r) => r.id);
+}
+
+async function resolveMentionUserIds(db: D1Database, text: string): Promise<number[]> {
+  return resolveMentionHandles(db, extractMentions(text));
 }
 
 export async function getIssueByKeyOrId(db: D1Database, keyOrId: string | number): Promise<IssueRow | null> {
@@ -197,41 +212,106 @@ export async function getIssueByKeyOrId(db: D1Database, keyOrId: string | number
 }
 
 /**
- * Either a response to return as-is, or the signed-in user and the issue named by `:key`.
- * Destructure it so that returning `denied` narrows `user` and `issue` to non-null.
+ * Either a response to return as-is, or the signed-in user, the issue named by `:key`, and the user's project role.
+ * Destructure it so that returning `denied` narrows `user`, `issue`, and `role` to non-null.
  */
-export type IssueGuard = { denied: Response; user: null; issue: null } | { denied: null; user: AuthUser; issue: IssueRow };
+export type IssueGuard =
+  { denied: Response; user: null; issue: null; role: null } | { denied: null; user: AuthUser; issue: IssueRow; role: UserRole };
 
 /** The checks every `/api/issues/:key(/...)` request passes first: sign-in, the issue lookup, then membership of its project. */
 export async function requireIssue(c: CloudContext): Promise<IssueGuard> {
   const { env } = apiContext(c);
   const { denied, user } = requireAuth(c.get('currentUser'));
-  if (denied) return { denied, user: null, issue: null };
+  if (denied) return { denied, user: null, issue: null, role: null };
 
   const issue = await getIssueByKeyOrId(env.DB, decodeURIComponent(rawParam(c, 'key')));
-  if (!issue || !(await projectRole(env.DB, user, issue.project_id))) {
-    return { denied: error('課題が見つかりません', 404, 'NOT_FOUND'), user: null, issue: null };
+  const role = issue ? await projectRole(env.DB, user, issue.project_id) : null;
+  if (!issue || !role) {
+    return { denied: error('課題が見つかりません', 404, 'NOT_FOUND'), user: null, issue: null, role: null };
   }
-  return { denied: null, user, issue };
+  return { denied: null, user, issue, role };
+}
+
+export type IssueConflictSnapshot = IssueRow & {
+  custom_fields: CustomFieldValues;
+  status_name: string | null;
+  issue_type_name: string | null;
+  assignee_name: string | null;
+  updated_by_name: string | null;
+};
+
+async function loadIssueConflictSnapshot(db: D1Database, issueId: number, fallback: IssueRow): Promise<IssueConflictSnapshot> {
+  const row = await db
+    .prepare(
+      `SELECT i.*,
+              st.name as status_name,
+              it.name as issue_type_name,
+              u.name as assignee_name,
+              uu.name as updated_by_name
+       FROM issues i
+       LEFT JOIN statuses st ON st.id = i.status_id
+       LEFT JOIN issue_types it ON it.id = i.issue_type_id
+       LEFT JOIN users u ON u.id = i.assignee_id
+       LEFT JOIN users uu ON uu.id = i.updated_by
+       WHERE i.id = ?`
+    )
+    .bind(issueId)
+    .first<
+      IssueRow & {
+        status_name: string | null;
+        issue_type_name: string | null;
+        assignee_name: string | null;
+        updated_by_name: string | null;
+      }
+    >();
+  const base = row ?? { ...fallback, status_name: null, issue_type_name: null, assignee_name: null, updated_by_name: null };
+  return {
+    ...base,
+    custom_fields: safeJsonParse(base.custom_fields_json, {}),
+  };
 }
 
 /** PATCH /api/issues/:keyOrId, also reached from POST /api/issues/:keyOrId/comments with a rebuilt request. */
-export async function updateIssue(request: Request, env: Env, ctx: BackgroundContext, user: AuthUser, issue: IssueRow): Promise<Response> {
-  const result = await applyIssueUpdate(env, ctx, user, issue, await parseBody(request), new URL(request.url).origin);
-  if (result.error !== null) return error(result.error, 400);
+export async function updateIssue(
+  request: Request,
+  env: Env,
+  ctx: BackgroundContext,
+  user: AuthUser,
+  issue: IssueRow,
+  role?: UserRole
+): Promise<Response> {
+  const result = await applyIssueUpdate(env, ctx, user, issue, await parseBody(request), new URL(request.url).origin, role);
+  if (result.conflict) return conflict(result.current, result.error);
+  if (result.error !== null) return error(result.error, result.status ?? 400, result.code ?? 'ERROR');
   return json({ issue: result.issue, changeLog: result.changeLog, commentId: result.commentId });
 }
 
 export type IssueUpdateResult =
-  | { error: string; issue: null; changeLog: null; commentId: null }
-  | { error: null; issue: IssueRow; changeLog: ChangeLogEntry[]; commentId: number | null };
+  | { error: string; status?: number; code?: string; conflict?: false; current?: undefined; issue: null; changeLog: null; commentId: null }
+  | {
+      error: string;
+      status?: number;
+      code?: string;
+      conflict: true;
+      current: IssueConflictSnapshot;
+      issue: null;
+      changeLog: null;
+      commentId: null;
+    }
+  | {
+      error: null;
+      conflict?: false;
+      current?: undefined;
+      issue: HydratedIssue<IssueRow>;
+      changeLog: ChangeLogEntry[];
+      commentId: number | null;
+    };
 
 type LookupTable = 'statuses' | 'issue_types' | 'users' | 'categories' | 'milestones';
 
 const FK_FIELD_SPECS: { field: keyof IssueRow; label: string; table?: LookupTable }[] = [
   { field: 'status_id', label: '状態', table: 'statuses' },
   { field: 'issue_type_id', label: '種別', table: 'issue_types' },
-  { field: 'assignee_id', label: '担当者', table: 'users' },
   { field: 'category_id', label: 'カテゴリー', table: 'categories' },
   { field: 'milestone_id', label: 'マイルストーン', table: 'milestones' },
   { field: 'parent_issue_id', label: '親課題' },
@@ -261,9 +341,35 @@ export async function applyIssueUpdate(
   issue: IssueRow,
   body: RequestBody,
   /** The site origin that links in notification mail point to. */
-  origin: string
+  origin: string,
+  role?: UserRole
 ): Promise<IssueUpdateResult> {
-  const referenceError = await issueReferenceError(env.DB, issue.project_id, body, issue);
+  const isInternal = parseBoolFlag(body.is_internal);
+  if (isInternal) {
+    const guest = role ? isGuestRole(user, role) : await isProjectGuest(env.DB, user, issue.project_id);
+    if (guest) {
+      return {
+        error: 'ゲストユーザーは社内メモを投稿できません',
+        status: 403,
+        code: 'FORBIDDEN',
+        issue: null,
+        changeLog: null,
+        commentId: null,
+      };
+    }
+  }
+  const expectedUpdatedAt =
+    typeof body.expected_updated_at === 'string' && body.expected_updated_at.length > 0 ? body.expected_updated_at : null;
+  if (expectedUpdatedAt !== null && issue.updated_at !== expectedUpdatedAt) {
+    const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
+    return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
+  }
+  const parsedPeople = parsePeopleInput(body);
+  if (parsedPeople.error !== null) return { error: parsedPeople.error, issue: null, changeLog: null, commentId: null };
+  const people = parsedPeople.value;
+  const currentPeople = await readCurrentIssuePeople(env.DB, issue);
+
+  const referenceError = await issueReferenceError(env.DB, issue.project_id, body, issue, people, currentPeople);
   if (referenceError) return { error: referenceError, issue: null, changeLog: null, commentId: null };
   if (body.parent_issue_id && Number(body.parent_issue_id) !== issue.parent_issue_id) {
     const parentError = await parentIssueError(env.DB, issue.project_id, Number(body.parent_issue_id), issue.id);
@@ -319,6 +425,18 @@ export async function applyIssueUpdate(
     }
   }
 
+  const nextAssigneeIds = people.assigneeIds ?? currentPeople.assigneeIds;
+  const nextReviewerIds = people.reviewerIds ?? currentPeople.reviewerIds;
+  const nextBallHolderId = people.ballHolderId !== undefined ? people.ballHolderId : currentPeople.ballHolderId;
+  const assigneesChanged = people.assigneeIds !== undefined && !sameIdList(currentPeople.assigneeIds, people.assigneeIds);
+  const reviewersChanged = people.reviewerIds !== undefined && !sameIdList(currentPeople.reviewerIds, people.reviewerIds);
+  const ballChanged = people.ballHolderId !== undefined && currentPeople.ballHolderId !== people.ballHolderId;
+  const nextPrimaryAssigneeId = nextAssigneeIds[0] ?? null;
+  if (people.assigneeIds !== undefined && nextPrimaryAssigneeId !== issue.assignee_id) {
+    updates.push('assignee_id = ?');
+    vals.push(nextPrimaryAssigneeId);
+  }
+
   const extraCustomLogs: ChangeLogEntry[] = [];
   if (body.custom_fields !== undefined) {
     const current: CustomFieldValues = safeJsonParse(issue.custom_fields_json, {});
@@ -337,8 +455,9 @@ export async function applyIssueUpdate(
     }
   }
 
+  const peopleChanged = assigneesChanged || reviewersChanged || ballChanged;
   const commentText = String(body.comment || '').trim();
-  const hasActivity = pendingChanges.length > 0 || extraCustomLogs.length > 0 || Boolean(commentText);
+  const hasActivity = pendingChanges.length > 0 || peopleChanged || extraCustomLogs.length > 0 || Boolean(commentText);
   const statusIdForWebhook = body.status_id ?? issue.status_id;
   const needWebhookStatus = hasActivity && !pendingChanges.some((c) => c.field === 'status_id') && Boolean(statusIdForWebhook);
 
@@ -364,6 +483,39 @@ export async function applyIssueUpdate(
     });
   }
 
+  const peopleUserIds: (number | null)[] = [];
+  if (assigneesChanged) peopleUserIds.push(...currentPeople.assigneeIds, ...nextAssigneeIds);
+  if (reviewersChanged) peopleUserIds.push(...currentPeople.reviewerIds, ...nextReviewerIds);
+  if (ballChanged) peopleUserIds.push(currentPeople.ballHolderId, nextBallHolderId);
+  const userNames = await loadUserNameMap(env.DB, peopleUserIds);
+
+  const peopleChangeLogs: ChangeLogEntry[] = [];
+  if (assigneesChanged) {
+    peopleChangeLogs.push({
+      field: 'assignee_id',
+      label: '担当者',
+      old: formatUserNames(currentPeople.assigneeIds, userNames),
+      new: formatUserNames(nextAssigneeIds, userNames),
+    });
+  }
+  if (reviewersChanged) {
+    peopleChangeLogs.push({
+      field: 'reviewer_ids',
+      label: '確認者',
+      old: formatUserNames(currentPeople.reviewerIds, userNames),
+      new: formatUserNames(nextReviewerIds, userNames),
+    });
+  }
+  if (ballChanged) {
+    peopleChangeLogs.push({
+      field: 'ball_holder_id',
+      label: 'ボール持ち',
+      old:
+        currentPeople.ballHolderId !== null ? (userNames.get(currentPeople.ballHolderId) ?? String(currentPeople.ballHolderId)) : '未設定',
+      new: nextBallHolderId !== null ? (userNames.get(nextBallHolderId) ?? String(nextBallHolderId)) : '未設定',
+    });
+  }
+
   const resolveFk = (table: LookupTable, v: unknown) => (v ? (nameMap.get(`${table}:${String(v)}`) ?? String(v)) : '未設定');
   const changeLog: ChangeLogEntry[] = [
     ...pendingChanges.map((ch) => ({
@@ -372,17 +524,36 @@ export async function applyIssueUpdate(
       old: ch.table ? resolveFk(ch.table, ch.oldVal) : ch.format ? ch.format(ch.oldVal) : (ch.oldVal ?? '未設定'),
       new: ch.table ? resolveFk(ch.table, ch.newVal) : ch.format ? ch.format(ch.newVal) : (ch.newVal ?? '未設定'),
     })),
+    ...peopleChangeLogs,
     ...extraCustomLogs,
   ];
 
-  const now = nowSql();
+  const now = nextUpdatedAt(issue.updated_at);
   let updated: IssueRow = issue;
-  if (updates.length > 0) {
+  if (updates.length > 0 || peopleChanged) {
     updates.push('updated_by = ?', 'updated_at = ?');
     vals.push(user.id, now, issue.id);
-    updated = (await env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} WHERE id = ? RETURNING *`)
+    const whereClause = expectedUpdatedAt !== null ? 'WHERE id = ? AND updated_at = ?' : 'WHERE id = ?';
+    if (expectedUpdatedAt !== null) vals.push(expectedUpdatedAt);
+    const saved = await env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} ${whereClause} RETURNING *`)
       .bind(...vals)
-      .first<IssueRow>())!;
+      .first<IssueRow>();
+    if (!saved) {
+      const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
+      return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
+    }
+    updated = saved;
+    const peopleStmts = buildPeopleSyncStatements(
+      env.DB,
+      issue.id,
+      {
+        assigneeIds: assigneesChanged ? nextAssigneeIds : undefined,
+        reviewerIds: reviewersChanged ? nextReviewerIds : undefined,
+        ballHolderId: ballChanged ? nextBallHolderId : undefined,
+      },
+      now
+    );
+    if (peopleStmts.length > 0) await env.DB.batch(peopleStmts);
   }
   if (body.description !== undefined) {
     await claimInlineAttachments(env.DB, {
@@ -395,36 +566,54 @@ export async function applyIssueUpdate(
 
   let commentId: number | null = null;
   if (changeLog.length > 0 || commentText) {
+    const storeInternal = isInternal ? 1 : 0;
     const cmRes = await env.DB.prepare(
-      'INSERT INTO issue_comments (issue_id, content, change_log_json, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+      'INSERT INTO issue_comments (issue_id, content, change_log_json, is_internal, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
     )
-      .bind(issue.id, commentText, JSON.stringify(changeLog), user.id, now, now)
+      .bind(issue.id, commentText, JSON.stringify(changeLog), storeInternal, user.id, now, now)
       .run();
     commentId = cmRes.meta.last_row_id;
+
+    const activityContent: Record<string, unknown> = {
+      issue_key: issue.issue_key,
+      summary: body.summary || issue.summary,
+      comment: commentText.slice(0, 140),
+      change_log: changeLog,
+    };
+    if (isInternal) activityContent.is_internal = 1;
 
     const activityId = await recordActivity(env.DB, {
       projectId: issue.project_id,
       type: changeLog.length > 0 ? 2 : 3,
       issueId: issue.id,
       commentId,
-      content: {
-        issue_key: issue.issue_key,
-        summary: body.summary || issue.summary,
-        comment: commentText.slice(0, 140),
-        change_log: changeLog,
-      },
+      content: activityContent,
       userId: user.id,
     });
 
-    const watcherRows = await env.DB.prepare('SELECT user_id FROM issue_watchers WHERE issue_id = ?')
-      .bind(issue.id)
-      .all<Pick<IssueWatcherRow, 'user_id'>>();
-    const notifyIds = watcherRows.results.map((w) => w.user_id);
-    if (body.assignee_id) notifyIds.push(Number(body.assignee_id));
-    else if (issue.assignee_id) notifyIds.push(issue.assignee_id);
-    if (Array.isArray(body.notify_user_ids)) notifyIds.push(...body.notify_user_ids.map(Number));
-    const mentioned = await resolveMentionUserIds(env.DB, commentText);
-    notifyIds.push(...mentioned);
+    const descChanged = changeLog.some((c) => c.field === 'description');
+    const prevDescHandles = descChanged ? new Set(extractMentions(issue.description).map((h) => h.toLowerCase())) : null;
+    const newDescHandles = descChanged
+      ? extractMentions(String(body.description || '')).filter((h) => !prevDescHandles!.has(h.toLowerCase()))
+      : [];
+    const mentionHandles = [...new Set([...extractMentions(commentText), ...newDescHandles])];
+    const mentioned = await resolveMentionHandles(env.DB, mentionHandles);
+    const notifyIds = await gatherIssueParticipants(env.DB, {
+      issueId: issue.id,
+      createdBy: issue.created_by,
+      assigneeIds: [
+        ...nextAssigneeIds,
+        ...nextReviewerIds,
+        ...(nextBallHolderId !== null ? [nextBallHolderId] : []),
+        updated.assignee_id,
+        issue.assignee_id,
+      ],
+      explicitNotifyIds: Array.isArray(body.notify_user_ids) ? body.notify_user_ids.map(Number) : [],
+      mentionedIds: mentioned,
+    });
+
+    const newlyAssignedIds = assigneesChanged ? nextAssigneeIds.filter((id) => !currentPeople.assigneeIds.includes(id)) : [];
+    const newlyReviewedIds = reviewersChanged ? nextReviewerIds.filter((id) => !currentPeople.reviewerIds.includes(id)) : [];
 
     await notifyUsersAndEmail(env, ctx, {
       userIds: notifyIds,
@@ -440,32 +629,45 @@ export async function applyIssueUpdate(
       activityId,
       reason: commentText ? 'comment' : 'update',
       mentionedIds: mentioned,
-      assigneeId: changeLog.some((c) => c.field === 'assignee_id') ? Number(body.assignee_id) || null : null,
+      assignedIds: newlyAssignedIds,
+      reviewerIds: newlyReviewedIds,
+      ballHolderId: ballChanged ? nextBallHolderId : null,
+      excludeGuests: isInternal,
     });
 
-    const statusName =
-      changeLog.find((c) => c.field === 'status_id')?.new || (statusIdForWebhook ? resolveFk('statuses', statusIdForWebhook) : '未設定');
-    dispatchProjectWebhooks(env, ctx, {
-      projectId: issue.project_id,
-      event: commentText && changeLog.length === 0 ? 'issue.commented' : 'issue.updated',
-      actor: user,
-      payload: {
-        issue_id: issue.id,
-        issue_key: issue.issue_key,
-        summary: body.summary || issue.summary,
-        status_name: statusName,
-        comment: commentText,
-        change_log: changeLog,
-      },
-    });
+    if (!isInternal) {
+      const statusName =
+        changeLog.find((c) => c.field === 'status_id')?.new || (statusIdForWebhook ? resolveFk('statuses', statusIdForWebhook) : '未設定');
+      dispatchProjectWebhooks(env, ctx, {
+        projectId: issue.project_id,
+        event: commentText && changeLog.length === 0 ? 'issue.commented' : 'issue.updated',
+        actor: user,
+        payload: {
+          issue_id: issue.id,
+          issue_key: issue.issue_key,
+          summary: body.summary || issue.summary,
+          status_name: statusName,
+          comment: commentText,
+          change_log: changeLog,
+        },
+      });
+    }
   }
 
-  return { error: null, issue: updated, changeLog, commentId };
+  const textChanged = body.summary !== undefined || body.description !== undefined || Boolean(commentText);
+  if (textChanged) {
+    await reindexIssue(env.DB, issue.id);
+  } else if (updates.length > 0) {
+    await touchIssueSearchUpdatedAt(env.DB, issue.id, now);
+  }
+
+  const [hydrated] = await hydrateIssuesWithPeople(env.DB, [updated]);
+  return { error: null, issue: hydrated, changeLog, commentId };
 }
 
 /**
- * Adds an issue to `project` with the next key, then records its activity, notifies the assignee,
- * the chosen users and those mentioned in the description, and sends the `issue.created` webhook.
+ * Adds an issue to `project` with the next key, then records its activity, notifies the assignees, reviewers,
+ * ball holder, chosen users and those mentioned in the description, and sends the `issue.created` webhook.
  * `customFields` must already be checked with `mergeCustomFields`.
  */
 export async function createIssue(
@@ -477,10 +679,16 @@ export async function createIssue(
   /** The site origin that links in notification mail point to. */
   origin: string,
   customFields: CustomFieldValues = {}
-): Promise<IssueRow> {
+): Promise<HydratedIssue<IssueRow>> {
   const summary = String(body.summary || '').trim();
   const description = String(body.description || '');
   const now = nowSql();
+  const parsedPeople = parsePeopleInput(body);
+  const assigneeIds = parsedPeople.value?.assigneeIds ?? [];
+  const reviewerIds = parsedPeople.value?.reviewerIds ?? [];
+  const ballHolderId = parsedPeople.value?.ballHolderId ?? null;
+  const primaryAssigneeId = assigneeIds[0] ?? null;
+
   let issueTypeId = body.issue_type_id ? Number(body.issue_type_id) : null;
   let statusId = body.status_id ? Number(body.status_id) : null;
   const initStmts: D1PreparedStatement[] = [
@@ -520,7 +728,7 @@ export async function createIssue(
       description,
       statusId,
       body.priority_id ? Number(body.priority_id) : 3,
-      body.assignee_id ? Number(body.assignee_id) : null,
+      primaryAssigneeId,
       body.category_id ? Number(body.category_id) : null,
       body.milestone_id ? Number(body.milestone_id) : null,
       String(body.start_date || ''),
@@ -536,6 +744,27 @@ export async function createIssue(
     .first<IssueRow>())!;
 
   const issueId = created.id;
+  const syncStmts = buildPeopleSyncStatements(
+    env.DB,
+    issueId,
+    {
+      assigneeIds: assigneeIds.length > 0 ? assigneeIds : undefined,
+      reviewerIds: reviewerIds.length > 0 ? reviewerIds : undefined,
+      ballHolderId: ballHolderId !== null ? ballHolderId : undefined,
+    },
+    now
+  );
+  if (syncStmts.length > 0) await env.DB.batch(syncStmts);
+
+  await upsertSearchIndex(env.DB, {
+    entityType: 'issue',
+    entityId: issueId,
+    projectId: project.id,
+    entityKey: issueKey,
+    title: summary,
+    body: description,
+    updatedAt: created.updated_at,
+  });
   await claimInlineAttachments(env.DB, { projectId: project.id, userId: user.id, text: description, issueId });
   const activityId = await recordActivity(env.DB, {
     projectId: project.id,
@@ -545,10 +774,11 @@ export async function createIssue(
     userId: user.id,
   });
 
-  const notifyList: number[] = [];
-  if (body.assignee_id) notifyList.push(Number(body.assignee_id));
+  const notifyList: number[] = [...assigneeIds, ...reviewerIds];
+  if (ballHolderId !== null) notifyList.push(ballHolderId);
+  if (created.created_by) notifyList.push(created.created_by);
   if (Array.isArray(body.notify_user_ids)) notifyList.push(...body.notify_user_ids.map(Number));
-  const mentioned = await resolveMentionUserIds(env.DB, description);
+  const mentioned = await resolveMentionUserIds(env.DB, `${summary}\n${description}`);
   notifyList.push(...mentioned);
   await notifyUsersAndEmail(env, ctx, {
     userIds: notifyList,
@@ -562,7 +792,9 @@ export async function createIssue(
     activityId,
     reason: 'create',
     mentionedIds: mentioned,
-    assigneeId: body.assignee_id ? Number(body.assignee_id) : null,
+    assignedIds: assigneeIds,
+    reviewerIds,
+    ballHolderId,
   });
 
   dispatchProjectWebhooks(env, ctx, {
@@ -572,5 +804,6 @@ export async function createIssue(
     payload: { issue_id: issueId, issue_key: issueKey, summary, description: description.slice(0, 500) },
   });
 
-  return created;
+  const [hydrated] = await hydrateIssuesWithPeople(env.DB, [created]);
+  return hydrated;
 }

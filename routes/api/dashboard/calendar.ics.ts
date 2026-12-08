@@ -17,10 +17,11 @@ export const GET = defineHandler(async (c) => {
        FROM issues i
        JOIN projects p ON p.id = i.project_id
        LEFT JOIN statuses st ON st.id = i.status_id
-       WHERE i.assignee_id = ? AND COALESCE(st.is_closed, 0) = 0 AND i.due_date != '' AND ${visible.sql}
+       WHERE (i.assignee_id = ? OR EXISTS (SELECT 1 FROM issue_assignees ia WHERE ia.issue_id = i.id AND ia.role = 'assignee' AND ia.user_id = ?))
+         AND COALESCE(st.is_closed, 0) = 0 AND i.due_date != '' AND ${visible.sql}
        ORDER BY i.due_date ASC LIMIT 100`
   )
-    .bind(user.id, ...visible.params)
+    .bind(user.id, user.id, ...visible.params)
     .all<CalendarIssue>();
   const lines = [
     'BEGIN:VCALENDAR',

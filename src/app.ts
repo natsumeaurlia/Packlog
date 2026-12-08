@@ -1,3 +1,4 @@
+import './css/notifications.css';
 import {
   api,
   state,
@@ -13,6 +14,8 @@ import {
   isOverdue,
   flameIconHtml,
   formatDateShort,
+  formatDateTime,
+  formatRelativeTimeJa,
   isSpaceAdmin,
   canManageProject,
   forbiddenHtml,
@@ -21,6 +24,8 @@ import {
   type ApiData,
   type ApiError,
 } from './api.ts';
+import { commandShortcutLabel, openCommandPalette } from './command-palette.ts';
+import { attachImeGuard, isImeComposing } from './ime.ts';
 
 const appEl = document.getElementById('app')!;
 let openDropdownId: string | null = null;
@@ -463,6 +468,7 @@ function openHelpShortcutsModal() {
           <h3 style="margin:0 0 8px;font-size:13px;">キーボードショートカット</h3>
           <table class="data-table">
             <tbody>
+              <tr><td><code>${esc(commandShortcutLabel())}</code></td><td>クイック検索パレットを開く</td></tr>
               <tr><td><code>/</code></td><td>全体からキーワード検索</td></tr>
               <tr><td><code>p</code></td><td>プロジェクト一覧を開く</td></tr>
               <tr><td><code>c</code></td><td>現在のプロジェクトに課題を追加</td></tr>
@@ -550,6 +556,10 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
         </div>
 
         <div class="topbar-right">
+          <button type="button" class="cmd-palette-trigger" id="nav-cmd-palette-btn" title="クイック検索 (${esc(commandShortcutLabel())})" aria-label="クイック検索">
+            ${ICONS.search}
+            <kbd class="cmd-palette-kbd">${esc(commandShortcutLabel())}</kbd>
+          </button>
           <form class="global-search" id="global-search-form">
             <span class="search-icon">${ICONS.search}</span>
             <input id="global-search-input" placeholder="全体からキーワード検索" aria-label="全体からキーワード検索" />
@@ -691,6 +701,9 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
 
   // Help modal
   appEl.querySelector<HTMLElement>('#nav-help-btn')!.onclick = () => openHelpShortcutsModal();
+
+  // Command palette trigger
+  appEl.querySelector<HTMLElement>('#nav-cmd-palette-btn')!.onclick = () => openCommandPalette();
 
   // Global search
   appEl.querySelector<HTMLFormElement>('#global-search-form')!.onsubmit = (e: SubmitEvent) => {
@@ -1012,6 +1025,32 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
   };
 
   // Dropdown: Notifications
+  const syncNotifBadge = () => {
+    const btn = appEl.querySelector<HTMLElement>('#nav-notif-btn');
+    if (!btn) return;
+    const existing = btn.querySelector('.badge-dot');
+    if (state.unreadNotifications > 0) {
+      if (existing) {
+        existing.textContent = String(state.unreadNotifications);
+      } else {
+        const dot = document.createElement('span');
+        dot.className = 'badge-dot';
+        dot.textContent = String(state.unreadNotifications);
+        btn.appendChild(dot);
+      }
+    } else if (existing) {
+      existing.remove();
+    }
+  };
+
+  const notifReasonLabel = (reason: string): string => {
+    if (reason === 'mention') return 'メンション';
+    if (reason === 'assign') return '担当';
+    if (reason === 'comment') return 'コメント';
+    if (reason === 'create') return '新規作成';
+    return '更新';
+  };
+
   appEl.querySelector<HTMLElement>('#nav-notif-btn')!.onclick = async (e: MouseEvent) => {
     e.stopPropagation();
     const anchor = (e.currentTarget as HTMLElement).parentElement!;
@@ -1019,54 +1058,245 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
       closeDropdowns();
       return;
     }
-    mountDropdown('notif', anchor, '<div class="dropdown-empty">読み込み中...</div>', true);
-    try {
-      const data = await api('/api/notifications');
-      state.unreadNotifications = data.unreadCount || 0;
-      const list = data.notifications || [];
-      const html = `
-        <div class="dropdown-header">
-          <span>お知らせ (${state.unreadNotifications}件未読)</span>
-          <button type="button" class="btn btn-xs" id="notif-read-all">すべて既読</button>
+
+    let activeTab: 'active' | 'mentions' | 'snoozed' = 'active';
+    let currentMode: 'all' | 'mentions_only' = 'all';
+    let openSnoozeId: number | null = null;
+    let latestData: ApiData = { notifications: [], unreadCount: state.unreadNotifications, snoozedCount: 0, mode: currentMode };
+
+    const menu = mountDropdown('notif', anchor, '<div class="dropdown-empty">読み込み中...</div>', true);
+    menu.classList.add('notif-dropdown');
+
+    const renderPanel = () => {
+      const list: ApiData[] = latestData.notifications || [];
+      const unreadCount = Number(latestData.unreadCount || 0);
+      const snoozedCount = Number(latestData.snoozedCount || 0);
+      const emptyLabel =
+        activeTab === 'snoozed'
+          ? 'スヌーズ中のお知らせはありません'
+          : activeTab === 'mentions'
+            ? 'メンションされたお知らせはありません'
+            : 'お知らせはありません';
+
+      menu.innerHTML = `
+        <div class="notif-panel-header">
+          <div class="notif-header-top">
+            <span class="notif-title">
+              お知らせ
+              ${unreadCount > 0 ? `<span class="notif-count-pill">${unreadCount}件未読</span>` : ''}
+            </span>
+            <button type="button" class="btn btn-xs" id="notif-read-all" ${unreadCount === 0 ? 'disabled' : ''}>すべて既読</button>
+          </div>
+          <div class="notif-mode-bar">
+            <span class="notif-mode-label">通知モード</span>
+            <div class="notif-mode-toggle" role="group" aria-label="通知モード">
+              <button type="button" class="notif-mode-btn ${currentMode === 'all' ? 'active' : ''}" data-notif-mode="all">すべて通知</button>
+              <button type="button" class="notif-mode-btn ${currentMode === 'mentions_only' ? 'active' : ''}" data-notif-mode="mentions_only">メンションのみ</button>
+            </div>
+          </div>
+          <div class="notif-tabs" role="tablist">
+            <button type="button" role="tab" class="notif-tab ${activeTab === 'active' ? 'active' : ''}" data-notif-tab="active">
+              受信${unreadCount > 0 ? `<span class="notif-tab-badge">${unreadCount}</span>` : ''}
+            </button>
+            <button type="button" role="tab" class="notif-tab ${activeTab === 'mentions' ? 'active' : ''}" data-notif-tab="mentions">
+              メンション
+            </button>
+            <button type="button" role="tab" class="notif-tab ${activeTab === 'snoozed' ? 'active' : ''}" data-notif-tab="snoozed">
+              スヌーズ中${snoozedCount > 0 ? `<span class="notif-tab-badge">${snoozedCount}</span>` : ''}
+            </button>
+          </div>
         </div>
-        ${
-          list.length
-            ? list
-                .map(
-                  (n: ApiData) => `
-                <a href="${n.issue_key ? `/view/${esc(n.issue_key)}` : '/'}" data-nav="${n.issue_key ? `/view/${esc(n.issue_key)}` : '/'}" ${n.is_read ? '' : `data-unread-notif="${n.id}"`} class="dropdown-item" style="${n.is_read ? '' : 'background:#fffde7;'}">
-                  ${avatarHtml(n.sender_name || 'S', n.sender_color || '#4655C4', 'avatar-sm')}
-                  <div style="min-width:0;flex:1;">
-                    <div class="text-sm"><strong>${esc(n.sender_name || 'System')}</strong> → ${esc(n.issue_key || '')}</div>
-                    <div class="text-xs text-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(n.issue_summary || n.reason)}</div>
-                  </div>
-                </a>
-              `
-                )
-                .join('')
-            : '<div class="dropdown-empty">お知らせはありません</div>'
-        }
+        <div class="notif-list">
+          ${
+            list.length
+              ? list
+                  .map((n: ApiData) => {
+                    const href = n.issue_key ? `/view/${encodeURIComponent(n.issue_key)}` : '/';
+                    const snoozeOpen = openSnoozeId === n.id;
+                    const reasonCls = n.reason === 'mention' ? 'reason-mention' : n.reason === 'assign' ? 'reason-assign' : '';
+                    return `
+                      <div class="notif-item ${n.is_read ? '' : 'unread'}">
+                        <a href="${href}" data-nav="${href}" ${n.is_read ? '' : `data-unread-notif="${n.id}"`} class="notif-item-link">
+                          ${avatarHtml(n.sender_name || 'S', n.sender_color || '#4655C4', 'avatar-sm')}
+                          <div class="notif-item-body">
+                            <div class="notif-item-meta">
+                              <span class="notif-sender">${esc(n.sender_name || 'System')}</span>
+                              <span class="notif-reason-badge ${reasonCls}">${esc(notifReasonLabel(String(n.reason || 'update')))}</span>
+                              <span class="notif-time">${esc(formatRelativeTimeJa(n.created_at))}</span>
+                            </div>
+                            <div class="notif-issue-line">
+                              ${n.issue_key ? `<span class="notif-issue-key">${esc(n.issue_key)}</span>` : ''}
+                              <span>${esc(n.issue_summary || n.reason)}</span>
+                            </div>
+                            ${
+                              n.is_snoozed && n.snoozed_until
+                                ? `<div class="notif-snooze-note">${icon('clock', 12)} 再通知: ${esc(formatDateTime(n.snoozed_until))}</div>`
+                                : ''
+                            }
+                          </div>
+                        </a>
+                        <div class="notif-item-actions">
+                          ${
+                            activeTab === 'snoozed' || n.is_snoozed
+                              ? `<button type="button" class="notif-action-btn" data-notif-unsnooze="${n.id}">${icon('clock', 12)} スヌーズ解除</button>`
+                              : snoozeOpen
+                                ? `<div class="notif-snooze-presets">
+                                     <button type="button" class="notif-snooze-preset" data-notif-snooze="${n.id}" data-preset="1h">1時間後</button>
+                                     <button type="button" class="notif-snooze-preset" data-notif-snooze="${n.id}" data-preset="3h">3時間後</button>
+                                     <button type="button" class="notif-snooze-preset" data-notif-snooze="${n.id}" data-preset="tomorrow">明朝9時</button>
+                                     <button type="button" class="notif-action-btn" data-notif-snooze-cancel="${n.id}">戻る</button>
+                                   </div>`
+                                : `<button type="button" class="notif-action-btn" data-notif-snooze-toggle="${n.id}">${icon('clock', 12)} あとで読む</button>`
+                          }
+                          ${
+                            n.issue_key
+                              ? `<button type="button" class="notif-action-btn ${n.is_issue_muted ? 'is-muted' : ''}" data-notif-mute-key="${esc(n.issue_key)}" data-muted="${n.is_issue_muted ? '1' : '0'}">${icon('bellOff', 12)} ${n.is_issue_muted ? 'ミュート解除' : 'この課題をミュート'}</button>`
+                              : ''
+                          }
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')
+              : `<div class="dropdown-empty">${esc(emptyLabel)}</div>`
+          }
+        </div>
       `;
-      const menu = mountDropdown('notif', anchor, html, true);
+
       menu.querySelectorAll<HTMLElement>('[data-unread-notif]').forEach((item) => {
         item.addEventListener('click', () => {
           api(`/api/notifications/${item.dataset.unreadNotif}/read`, { method: 'POST' }).catch((err: ApiError) =>
             toast(err.message, 'error')
           );
           state.unreadNotifications = Math.max(0, state.unreadNotifications - 1);
+          syncNotifBadge();
         });
       });
-      menu.querySelector<HTMLElement>('#notif-read-all')!.onclick = async (ev: MouseEvent) => {
-        ev.stopPropagation();
-        await api('/api/notifications/read-all', { method: 'POST' });
-        state.unreadNotifications = 0;
-        const dot = appEl.querySelector('#nav-notif-btn .badge-dot');
-        if (dot) dot.remove();
-        closeDropdowns();
-      };
-    } catch (err) {
-      toast((err as ApiError).message, 'error');
-    }
+
+      const readAllBtn = menu.querySelector<HTMLButtonElement>('#notif-read-all');
+      if (readAllBtn) {
+        readAllBtn.onclick = async (ev: MouseEvent) => {
+          ev.stopPropagation();
+          try {
+            await api('/api/notifications/read-all', { method: 'POST' });
+            toast('すべて既読にしました');
+            await fetchTab(activeTab);
+          } catch (err) {
+            toast((err as ApiError).message, 'error');
+          }
+        };
+      }
+
+      menu.querySelectorAll<HTMLButtonElement>('[data-notif-mode]').forEach((btn) => {
+        btn.onclick = async (ev: MouseEvent) => {
+          ev.stopPropagation();
+          const nextMode = btn.dataset.notifMode as 'all' | 'mentions_only';
+          if (nextMode === currentMode) return;
+          try {
+            const res = await api('/api/notifications/preferences', { method: 'PATCH', body: { mode: nextMode } });
+            currentMode = res.mode === 'mentions_only' ? 'mentions_only' : 'all';
+            latestData.mode = currentMode;
+            toast(currentMode === 'mentions_only' ? '通知モードを「メンションのみ」にしました' : '通知モードを「すべて通知」にしました');
+            renderPanel();
+          } catch (err) {
+            toast((err as ApiError).message, 'error');
+          }
+        };
+      });
+
+      menu.querySelectorAll<HTMLButtonElement>('[data-notif-tab]').forEach((btn) => {
+        btn.onclick = async (ev: MouseEvent) => {
+          ev.stopPropagation();
+          const nextTab = btn.dataset.notifTab as 'active' | 'mentions' | 'snoozed';
+          openSnoozeId = null;
+          await fetchTab(nextTab);
+        };
+      });
+
+      menu.querySelectorAll<HTMLButtonElement>('[data-notif-snooze-toggle]').forEach((btn) => {
+        btn.onclick = (ev: MouseEvent) => {
+          ev.stopPropagation();
+          openSnoozeId = Number(btn.dataset.notifSnoozeToggle);
+          renderPanel();
+        };
+      });
+
+      menu.querySelectorAll<HTMLButtonElement>('[data-notif-snooze-cancel]').forEach((btn) => {
+        btn.onclick = (ev: MouseEvent) => {
+          ev.stopPropagation();
+          openSnoozeId = null;
+          renderPanel();
+        };
+      });
+
+      menu.querySelectorAll<HTMLButtonElement>('[data-notif-snooze]').forEach((btn) => {
+        btn.onclick = async (ev: MouseEvent) => {
+          ev.stopPropagation();
+          const notifId = btn.dataset.notifSnooze;
+          const preset = btn.dataset.preset as '1h' | '3h' | 'tomorrow';
+          try {
+            await api(`/api/notifications/${notifId}/snooze`, {
+              method: 'POST',
+              body: { preset, tz: new Date().getTimezoneOffset() },
+            });
+            openSnoozeId = null;
+            const label = preset === '1h' ? '1時間後' : preset === '3h' ? '3時間後' : '明朝9時';
+            toast(`${label}に再表示します`);
+            await fetchTab(activeTab);
+          } catch (err) {
+            toast((err as ApiError).message, 'error');
+          }
+        };
+      });
+
+      menu.querySelectorAll<HTMLButtonElement>('[data-notif-unsnooze]').forEach((btn) => {
+        btn.onclick = async (ev: MouseEvent) => {
+          ev.stopPropagation();
+          try {
+            await api(`/api/notifications/${btn.dataset.notifUnsnooze}/snooze`, {
+              method: 'POST',
+              body: { preset: 'clear' },
+            });
+            toast('スヌーズを解除しました');
+            await fetchTab(activeTab);
+          } catch (err) {
+            toast((err as ApiError).message, 'error');
+          }
+        };
+      });
+
+      menu.querySelectorAll<HTMLButtonElement>('[data-notif-mute-key]').forEach((btn) => {
+        btn.onclick = async (ev: MouseEvent) => {
+          ev.stopPropagation();
+          const key = btn.dataset.notifMuteKey!;
+          const muted = btn.dataset.muted === '1';
+          try {
+            await api(`/api/issues/${encodeURIComponent(key)}/mute`, { method: muted ? 'DELETE' : 'POST' });
+            toast(muted ? `${key} のミュートを解除しました` : `${key} の通知をミュートしました（@メンションのみ届きます）`);
+            await fetchTab(activeTab);
+          } catch (err) {
+            toast((err as ApiError).message, 'error');
+          }
+        };
+      });
+    };
+
+    const fetchTab = async (tab: 'active' | 'mentions' | 'snoozed') => {
+      activeTab = tab;
+      try {
+        const data = await api(`/api/notifications?tab=${encodeURIComponent(tab)}`);
+        if (openDropdownId !== 'notif' || !menu.isConnected) return;
+        latestData = data;
+        currentMode = data.mode === 'mentions_only' ? 'mentions_only' : 'all';
+        state.unreadNotifications = Number(data.unreadCount || 0);
+        syncNotifBadge();
+        renderPanel();
+      } catch (err) {
+        toast((err as ApiError).message, 'error');
+      }
+    };
+
+    await fetchTab('active');
   };
 
   // Dropdown: User Menu
@@ -1139,9 +1369,27 @@ const PROJECT_LOADERS: Record<string, (content: HTMLElement, projKey: string, ex
   git: async (c, k) => (await import('./views/git.ts')).renderGit(c, k),
 };
 
+function parsePublicShareToken(): string | null {
+  const hash = location.hash || '';
+  const match = hash.match(/^#\/share\/([^/?#]+)/);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 async function route() {
   const seq = ++navSeq;
   closeDropdowns();
+  const shareToken = parsePublicShareToken();
+  if (shareToken) {
+    const { renderPublicShare } = await import('./views/public-share.ts');
+    if (seq !== navSeq) return;
+    await renderPublicShare(appEl, shareToken);
+    return;
+  }
   if (location.pathname === '/invite') {
     await renderInviteScreen();
     return;
@@ -1316,6 +1564,10 @@ async function route() {
 }
 
 async function bootstrap() {
+  if (parsePublicShareToken()) {
+    await route();
+    return;
+  }
   try {
     const me = await api('/api/bootstrap');
     state.space = me.space;
@@ -1377,9 +1629,17 @@ document.addEventListener('click', (e: MouseEvent) => {
   }
 });
 
-// Keyboard Shortcuts (/, p, c, ?)
+// Global IME composition guard prevents Safari post-compositionend Enter from submitting forms prematurely.
+attachImeGuard(document);
+
+// Keyboard Shortcuts (Cmd/Ctrl+K, /, p, c, ?)
 document.addEventListener('keydown', (e: KeyboardEvent) => {
-  if (!state.user) return;
+  if (!state.user || parsePublicShareToken() || isImeComposing(e)) return;
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    openCommandPalette();
+    return;
+  }
   const tag = ((e.target as HTMLElement).tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target as HTMLElement).isContentEditable) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -1400,6 +1660,7 @@ document.addEventListener('keydown', (e: KeyboardEvent) => {
 });
 
 window.addEventListener('popstate', route);
+window.addEventListener('hashchange', route);
 window.addEventListener('tasklog:navigate', route);
 
 bootstrap();

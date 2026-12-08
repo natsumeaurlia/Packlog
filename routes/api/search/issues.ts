@@ -1,9 +1,11 @@
 import { defineHandler } from 'void';
+import { hydrateIssuesWithPeople } from '#server/assignees.ts';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { csvEscape, error, json } from '#server/http.ts';
 import { PRIORITY_MAP, RESOLUTION_MAP } from '#server/issues.ts';
-import { visibleProjects } from '#server/projects.ts';
+import { buildFtsQuery, containsLikePattern, ensureSearchIndexBackfilled } from '#server/jp-search.ts';
+import { visibleInternalSql, visibleProjects } from '#server/projects.ts';
 import type { AuthUser, IssueRow } from '#server/types.ts';
 
 type SqlValue = string | number;
@@ -68,7 +70,6 @@ const ID_PARAMS: { param: string; column: string; allowsNone: boolean }[] = [
   { param: 'categoryId', column: 'i.category_id', allowsNone: true },
   { param: 'milestoneId', column: 'i.milestone_id', allowsNone: true },
   { param: 'priorityId', column: 'i.priority_id', allowsNone: false },
-  { param: 'assigneeId', column: 'i.assignee_id', allowsNone: true },
   { param: 'createdUserId', column: 'i.created_by', allowsNone: false },
   { param: 'resolutionId', column: 'i.resolution_id', allowsNone: true },
   { param: 'parentIssueId', column: 'i.parent_issue_id', allowsNone: false },
@@ -171,6 +172,7 @@ interface SearchFilter {
   where: string;
   params: SqlValue[];
   hasStatusFilter: boolean;
+  needsSearchIndex: boolean;
 }
 
 function nextDayYmd(ymd: string): string {
@@ -193,11 +195,6 @@ function parseDate(raw: string): string | null {
   return date.toISOString().slice(0, 10) === iso ? iso : null;
 }
 
-/** LIKE pattern that matches `text` literally anywhere, for use with `ESCAPE '\'`. */
-function containsPattern(text: string): string {
-  return `%${text.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
-}
-
 /** Reads the search conditions of `sp` and narrows them to the projects `user` may see. */
 function parseFilter(sp: URLSearchParams, user: AuthUser): ParseResult<SearchFilter> {
   const visible = visibleProjects(user, 'i.project_id');
@@ -215,6 +212,56 @@ function parseFilter(sp: URLSearchParams, user: AuthUser): ParseResult<SearchFil
     if (ids.length < values.length) terms.push(`${column} IS NULL`);
     where.push(`(${terms.join(' OR ')})`);
     if (ids.length) params.push(JSON.stringify(ids.map(Number)));
+  }
+
+  const assigneeValues = sp.getAll('assigneeId');
+  if (assigneeValues.length > 0) {
+    const ids = assigneeValues.filter((v) => v !== NONE);
+    if (ids.some((v) => !/^\d+$/.test(v))) {
+      return { value: null, problem: 'assigneeId には数値か none を指定してください' };
+    }
+    const terms: string[] = [];
+    if (ids.length) {
+      const jsonIds = JSON.stringify(ids.map(Number));
+      terms.push(
+        `i.assignee_id ${IN_JSON_LIST} OR EXISTS (SELECT 1 FROM issue_assignees ia WHERE ia.issue_id = i.id AND ia.role = 'assignee' AND ia.user_id ${IN_JSON_LIST})`
+      );
+      params.push(jsonIds, jsonIds);
+    }
+    if (ids.length < assigneeValues.length) {
+      terms.push(
+        "(i.assignee_id IS NULL AND NOT EXISTS (SELECT 1 FROM issue_assignees ia WHERE ia.issue_id = i.id AND ia.role = 'assignee'))"
+      );
+    }
+    where.push(`(${terms.join(' OR ')})`);
+  }
+
+  const reviewerValues = sp.getAll('reviewerId');
+  if (reviewerValues.length > 0) {
+    if (reviewerValues.some((v) => !/^\d+$/.test(v))) {
+      return { value: null, problem: 'reviewerId には数値を指定してください' };
+    }
+    where.push(
+      `EXISTS (SELECT 1 FROM issue_assignees ia WHERE ia.issue_id = i.id AND ia.role = 'reviewer' AND ia.user_id ${IN_JSON_LIST})`
+    );
+    params.push(JSON.stringify(reviewerValues.map(Number)));
+  }
+
+  const ballValues = sp.getAll('ballHolderId');
+  if (ballValues.length > 0) {
+    const ids = ballValues.filter((v) => v !== NONE);
+    if (ids.some((v) => !/^\d+$/.test(v))) {
+      return { value: null, problem: 'ballHolderId には数値か none を指定してください' };
+    }
+    const terms: string[] = [];
+    if (ids.length) {
+      terms.push(`EXISTS (SELECT 1 FROM issue_ball_holders ib WHERE ib.issue_id = i.id AND ib.user_id ${IN_JSON_LIST})`);
+      params.push(JSON.stringify(ids.map(Number)));
+    }
+    if (ids.length < ballValues.length) {
+      terms.push('NOT EXISTS (SELECT 1 FROM issue_ball_holders ib WHERE ib.issue_id = i.id AND ib.user_id IS NOT NULL)');
+    }
+    where.push(`(${terms.join(' OR ')})`);
   }
 
   const statuses = sp.getAll('status').filter((s) => s !== '');
@@ -260,16 +307,32 @@ function parseFilter(sp: URLSearchParams, user: AuthUser): ParseResult<SearchFil
   }
 
   const keyword = (sp.get('keyword') || '').trim();
+  let needsSearchIndex = false;
   if (keyword) {
-    const pattern = containsPattern(keyword);
-    where.push(
-      `(i.issue_key LIKE ? ESCAPE '\\' OR i.summary LIKE ? ESCAPE '\\' OR i.description LIKE ? ESCAPE '\\'
-        OR EXISTS (SELECT 1 FROM issue_comments kc WHERE kc.issue_id = i.id AND kc.content LIKE ? ESCAPE '\\'))`
-    );
-    params.push(pattern, pattern, pattern, pattern);
+    const ftsQuery = buildFtsQuery(keyword, { prefix: true, prefixPhrase: false });
+    if (ftsQuery !== null) {
+      needsSearchIndex = true;
+      where.push(
+        `i.id IN (
+          SELECT m.entity_id
+            FROM search_index_fts
+            JOIN search_index_meta m ON m.id = search_index_fts.rowid
+           WHERE search_index_fts MATCH ? AND m.entity_type = 'issue'
+        )`
+      );
+      params.push(ftsQuery);
+    } else {
+      const pattern = containsLikePattern(keyword);
+      const commentVis = visibleInternalSql(user, 'i.project_id', 'kc.is_internal');
+      where.push(
+        `(i.issue_key LIKE ? ESCAPE '\\' OR i.summary LIKE ? ESCAPE '\\' OR i.description LIKE ? ESCAPE '\\'
+          OR EXISTS (SELECT 1 FROM issue_comments kc WHERE kc.issue_id = i.id AND ${commentVis.sql} AND kc.content LIKE ? ESCAPE '\\'))`
+      );
+      params.push(pattern, pattern, pattern, ...commentVis.params, pattern);
+    }
   }
 
-  return { value: { where: where.join(' AND '), params, hasStatusFilter: statuses.length > 0 }, problem: null };
+  return { value: { where: where.join(' AND '), params, hasStatusFilter: statuses.length > 0, needsSearchIndex }, problem: null };
 }
 
 function parseOrder(sp: URLSearchParams): ParseResult<SearchOrder> {
@@ -310,7 +373,13 @@ function csvDate(value: string | null): string {
 }
 
 /** Every matching issue as CSV, with one column per comment when `withComments` is set. */
-async function csvResponse(db: D1Database, filter: SearchFilter, order: SearchOrder, withComments: boolean): Promise<Response> {
+async function csvResponse(
+  db: D1Database,
+  user: AuthUser,
+  filter: SearchFilter,
+  order: SearchOrder,
+  withComments: boolean
+): Promise<Response> {
   const attSortJoin =
     order.sort === 'attachment'
       ? 'LEFT JOIN (SELECT issue_id, COUNT(*) AS attachment_count FROM attachments WHERE issue_id IS NOT NULL GROUP BY issue_id) att ON att.issue_id = i.id'
@@ -323,6 +392,7 @@ async function csvResponse(db: D1Database, filter: SearchFilter, order: SearchOr
       .bind(...filter.params),
   ];
   if (withComments) {
+    const commentVis = visibleInternalSql(user, 'i.project_id', 'cm.is_internal');
     // Joined through the same conditions: an id list of every hit would pass D1's limit on bound parameters.
     stmts.push(
       db
@@ -333,10 +403,10 @@ async function csvResponse(db: D1Database, filter: SearchFilter, order: SearchOr
              JOIN projects p ON p.id = i.project_id
              LEFT JOIN statuses st ON st.id = i.status_id
              LEFT JOIN users cmu ON cmu.id = cm.created_by
-             WHERE ${filter.where} AND cm.content != ''
+             WHERE ${filter.where} AND ${commentVis.sql} AND cm.content != ''
              ORDER BY cm.created_at ASC, cm.id ASC`
         )
-        .bind(...filter.params)
+        .bind(...filter.params, ...commentVis.params)
     );
   }
   const batchRes = await db.batch(stmts);
@@ -424,9 +494,10 @@ export const GET = defineHandler(async (c) => {
   if (filter.problem !== null) return error(filter.problem, 400, 'INVALID_PARAMETER');
   const order = parseOrder(sp);
   if (order.problem !== null) return error(order.problem, 400, 'INVALID_PARAMETER');
-  const { where, params, hasStatusFilter } = filter.value;
+  const { where, params, hasStatusFilter, needsSearchIndex } = filter.value;
+  if (needsSearchIndex) await ensureSearchIndexBackfilled(env.DB);
 
-  if (sp.get('format') === 'csv') return csvResponse(env.DB, filter.value, order.value, sp.get('comments') === 'true');
+  if (sp.get('format') === 'csv') return csvResponse(env.DB, user, filter.value, order.value, sp.get('comments') === 'true');
 
   const countFrom = hasStatusFilter ? FROM : 'FROM issues i JOIN projects p ON p.id = i.project_id';
   const extraPageJoins = pageSortJoins(filter.value, order.value.sort);
@@ -458,8 +529,9 @@ export const GET = defineHandler(async (c) => {
   ]);
 
   const totalRow = totalRes.results[0] as { total: number } | undefined;
+  const issues = await hydrateIssuesWithPeople(env.DB, issuesRes.results as SearchHit[]);
   return json({
-    issues: issuesRes.results as SearchHit[],
+    issues,
     total: totalRow?.total ?? 0,
     offset: order.value.offset,
     count: order.value.count,

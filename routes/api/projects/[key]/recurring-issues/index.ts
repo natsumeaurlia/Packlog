@@ -1,0 +1,79 @@
+import { defineHandler } from 'void';
+import { apiContext } from '#server/context.ts';
+import { error, json, parseBody } from '#server/http.ts';
+import { requireProject } from '#server/projects.ts';
+import {
+  checkRecurringReferences,
+  computeNextRunAt,
+  formatSqlUtc,
+  getRecurringRuleById,
+  listRecurringRules,
+  parseRecurringInput,
+} from '#server/recurring.ts';
+
+export const GET = defineHandler(async (c) => {
+  const { env } = apiContext(c);
+  const { denied, project } = await requireProject(c);
+  if (denied) return denied;
+
+  const rules = await listRecurringRules(env.DB, project.id);
+  return json({ rules });
+});
+
+export const POST = defineHandler(async (c) => {
+  const { request, env } = apiContext(c);
+  const { denied, user, project, role } = await requireProject(c);
+  if (denied) return denied;
+  if (user.role === 'guest' || role === 'guest') {
+    return error('ゲストユーザーは繰り返しタスクを作成できません。', 403, 'FORBIDDEN');
+  }
+
+  const body = await parseBody(request);
+  const parsed = parseRecurringInput(body, null);
+  if (parsed.error !== null) return error(parsed.error, 400);
+
+  const refError = await checkRecurringReferences(env.DB, project.id, parsed.input, null);
+  if (refError) return error(refError, 400);
+
+  const now = new Date();
+  const nowStr = formatSqlUtc(now);
+  const nextRunAt = computeNextRunAt(parsed.input, now);
+  const v = parsed.input;
+
+  const inserted = await env.DB.prepare(
+    `INSERT INTO recurring_issues (
+      project_id, name, summary_template, description_template,
+      issue_type_id, priority_id, assignee_id, category_id, milestone_id,
+      frequency, interval_value, day_of_week, day_of_month, run_hour, timezone,
+      due_offset_days, active, next_run_at, created_by, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    RETURNING id`
+  )
+    .bind(
+      project.id,
+      v.name,
+      v.summary_template,
+      v.description_template,
+      v.issue_type_id,
+      v.priority_id,
+      v.assignee_id,
+      v.category_id,
+      v.milestone_id,
+      v.frequency,
+      v.interval_value,
+      v.day_of_week,
+      v.day_of_month,
+      v.run_hour,
+      v.timezone,
+      v.due_offset_days,
+      v.active,
+      nextRunAt,
+      user.id,
+      nowStr,
+      nowStr
+    )
+    .first<{ id: number }>();
+
+  const rule = await getRecurringRuleById(env.DB, project.id, inserted!.id);
+  return json({ rule }, 201);
+});

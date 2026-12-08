@@ -4,6 +4,7 @@ import type { ApiContext } from './context.ts';
 import { PRIORITIES, RESOLUTIONS } from './db.ts';
 import { resolveMailTransport } from './email.ts';
 import { json } from './http.ts';
+import { visibleProjects } from './projects.ts';
 import { ssoReady } from './sso.ts';
 import { DEFAULT_THEME } from './themes.ts';
 import type { AuthUser, OrgSettingsRow, SpaceSettingsRow, UserRow } from './types.ts';
@@ -37,8 +38,17 @@ export async function bootstrapResponse({
     env.DB.prepare('SELECT * FROM org_settings WHERE id = 1'),
   ];
   if (user) {
+    const visible = visibleProjects(user, 'n.project_id');
     stmts.push(
-      env.DB.prepare('SELECT COUNT(*) as cnt FROM notifications WHERE user_id = ? AND is_read = 0').bind(user.id),
+      env.DB.prepare(
+        `SELECT COUNT(*) as cnt
+         FROM notifications n
+         LEFT JOIN notification_snoozes ns ON ns.notification_id = n.id AND ns.user_id = n.user_id
+         WHERE n.user_id = ?
+           AND n.is_read = 0
+           AND (n.project_id IS NULL OR ${visible.sql})
+           AND (ns.snoozed_until IS NULL OR ns.snoozed_until <= datetime('now'))`
+      ).bind(user.id, ...visible.params),
       env.DB.prepare('SELECT email_notifications FROM users WHERE id = ?').bind(user.id)
     );
     if (user.role === 'admin') {

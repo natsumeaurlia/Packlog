@@ -238,6 +238,8 @@ export interface NotificationEmailInput {
 const ACTION_LABELS: Record<string, string> = {
   mention: 'あなたにメンションしました',
   assign: 'あなたを担当者に設定しました',
+  review: 'あなたを確認者に設定しました',
+  ball: 'あなたにボールを渡しました',
   create: '課題を追加しました',
   comment: 'コメントを追加しました',
   test: 'テストメールを送信しました',

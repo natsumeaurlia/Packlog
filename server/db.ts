@@ -1,6 +1,8 @@
 import { nowSql } from './http.ts';
 import { sendNotificationEmail } from './email.ts';
 import type { EmailSendResult, MailChange } from './email.ts';
+import { upsertSearchIndex } from './jp-search.ts';
+import { filterNotifiableUsers } from './notification-prefs.ts';
 import type { Env, ProjectRow, UserRow } from './types.ts';
 
 export interface ActivityInput {
@@ -23,6 +25,8 @@ export interface NotifyInput {
   /** What happened, for everyone `reasonFor` does not name otherwise: create, update or comment. */
   reason?: string;
   reasonFor?: (userId: number) => string | undefined;
+  /** Exclude space guests and project-level guests (used for internal-only notes). */
+  excludeGuests?: boolean;
 }
 
 export interface NotifyAndEmailInput extends Omit<NotifyInput, 'senderId' | 'reasonFor'> {
@@ -38,6 +42,12 @@ export interface NotifyAndEmailInput extends Omit<NotifyInput, 'senderId' | 'rea
   mentionedIds?: number[];
   /** The user just made assignee is told so. */
   assigneeId?: number | null;
+  /** Users newly added as assignees are told so. */
+  assignedIds?: number[];
+  /** Users newly added as reviewers are told so. */
+  reviewerIds?: number[];
+  /** The user newly given the ball is told so. */
+  ballHolderId?: number | null;
 }
 
 export type NotificationEmailOutcome = { userId: number } & EmailSendResult;
@@ -130,6 +140,15 @@ Wikiを利用することで複数のユーザーでドキュメントを編集�
       .prepare('INSERT INTO wiki_revisions (wiki_id, version, name, content, updated_by) VALUES (?, 1, ?, ?, ?)')
       .bind(wikiRes.meta.last_row_id, 'Home', welcomeContent, creatorId || null)
       .run();
+    await upsertSearchIndex(db, {
+      entityType: 'wiki',
+      entityId: wikiRes.meta.last_row_id,
+      projectId,
+      entityKey: 'Home',
+      title: 'Home',
+      body: welcomeContent,
+      updatedAt: nowSql(),
+    });
   }
 }
 
@@ -165,22 +184,37 @@ async function notifyUsers(
     activityId = null,
     reason = 'mention',
     reasonFor,
+    excludeGuests = false,
   }: NotifyInput
 ): Promise<number[]> {
   const named = [...new Set(userIds.filter((id) => id && id !== senderId))] as number[];
+  if (named.length === 0) return [];
   // A notification shows the issue's key and summary, so someone who cannot open the project is not told.
-  const unique =
-    projectId === null
-      ? named
-      : (
+  // Internal notes additionally exclude guest users at both the space and project levels.
+  let accessible: number[];
+  if (projectId === null) {
+    accessible = excludeGuests
+      ? (
           await db
-            .prepare(
-              `SELECT u.id FROM users u WHERE u.id IN (SELECT value FROM json_each(?)) AND (u.role = 'admin'
-                 OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = ? AND pm.user_id = u.id))`
-            )
-            .bind(JSON.stringify(named), projectId)
+            .prepare("SELECT u.id FROM users u WHERE u.id IN (SELECT value FROM json_each(?)) AND u.role != 'guest'")
+            .bind(JSON.stringify(named))
             .all<{ id: number }>()
-        ).results.map((row) => row.id);
+        ).results.map((row) => row.id)
+      : named;
+  } else {
+    const guestClause = excludeGuests ? "AND u.role != 'guest'" : '';
+    const memberGuestClause = excludeGuests ? "AND pm.role != 'guest'" : '';
+    accessible = (
+      await db
+        .prepare(
+          `SELECT u.id FROM users u WHERE u.id IN (SELECT value FROM json_each(?)) ${guestClause} AND (u.role = 'admin'
+             OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = ? AND pm.user_id = u.id ${memberGuestClause}))`
+        )
+        .bind(JSON.stringify(named), projectId)
+        .all<{ id: number }>()
+    ).results.map((row) => row.id);
+  }
+  const unique = await filterNotifiableUsers(db, { userIds: accessible, issueId, reason, reasonFor });
   if (unique.length > 0) {
     const now = nowSql();
     await db.batch(
@@ -220,9 +254,22 @@ export async function notifyUsersAndEmail(
     reason = 'update',
     mentionedIds = [],
     assigneeId = null,
+    excludeGuests = false,
+    assignedIds = [],
+    reviewerIds = [],
+    ballHolderId = null,
   }: NotifyAndEmailInput
 ): Promise<NotificationEmailOutcome[]> {
-  const reasonFor = (uid: number) => (mentionedIds.includes(uid) ? 'mention' : uid === assigneeId ? 'assign' : undefined);
+  const reasonFor = (uid: number) =>
+    mentionedIds.includes(uid)
+      ? 'mention'
+      : uid === ballHolderId
+        ? 'ball'
+        : uid === assigneeId || assignedIds.includes(uid)
+          ? 'assign'
+          : reviewerIds.includes(uid)
+            ? 'review'
+            : undefined;
   const recipients = await notifyUsers(env.DB, {
     userIds,
     senderId: sender?.id || null,
@@ -232,6 +279,7 @@ export async function notifyUsersAndEmail(
     activityId,
     reason,
     reasonFor,
+    excludeGuests,
   });
   if (recipients.length === 0) return [];
 

@@ -4,7 +4,7 @@ import { recordAuditLog } from '#server/audit.ts';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
-import { projectRole } from '#server/projects.ts';
+import { isGuestRole, projectRole } from '#server/projects.ts';
 import type { IssueCommentRow, IssueRow, OrgSettingsRow } from '#server/types.ts';
 
 type SummarizedIssue = IssueRow & {
@@ -34,13 +34,15 @@ export const POST = defineHandler(async (c) => {
   )
     .bind(issueKey)
     .first<SummarizedIssue>();
-  if (!issue || !(await projectRole(env.DB, user, issue.project_id))) return error('課題が見つかりません', 404);
+  const role = issue ? await projectRole(env.DB, user, issue.project_id) : null;
+  if (!issue || !role) return error('課題が見つかりません', 404);
+  const commentFilter = isGuestRole(user, role) ? 'AND cm.is_internal = 0' : '';
 
   const [commentsRes, orgRes] = await env.DB.batch([
     env.DB.prepare(
-      `SELECT cm.content, cm.created_at, u.name as user_name
+      `SELECT cm.content, cm.created_at, COALESCE(NULLIF(cm.guest_author_name, ''), u.name) as user_name
          FROM issue_comments cm LEFT JOIN users u ON u.id = cm.created_by
-         WHERE cm.issue_id = ? ORDER BY cm.created_at ASC`
+         WHERE cm.issue_id = ? ${commentFilter} ORDER BY cm.created_at ASC`
     ).bind(issue.id),
     env.DB.prepare('SELECT * FROM org_settings WHERE id = 1'),
   ]);

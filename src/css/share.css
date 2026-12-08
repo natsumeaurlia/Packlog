@@ -1,0 +1,413 @@
+/* Internal notes, external share modal, and login-less client share portal. */
+
+.comment-item-internal {
+  background: #fffbeb;
+  border-left: 3px solid #d97706;
+  border-top: 1px solid #fde68a;
+  border-bottom: 1px solid #fde68a;
+}
+
+.internal-note-badge,
+.wiki-internal-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fef3c7;
+  border: 1px solid #f59e0b;
+  color: #92400e;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.client-author-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ccfbf1;
+  border: 1px solid #5eead4;
+  color: #115e59;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.comment-vis-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.comment-vis-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  gap: 2px;
+}
+
+.comment-vis-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.comment-vis-btn.active-public {
+  background: #ffffff;
+  color: #1e293b;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.comment-vis-btn.active-internal {
+  background: #fef3c7;
+  color: #92400e;
+  box-shadow: inset 0 0 0 1px #f59e0b;
+}
+
+.dock-internal-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border-radius: 6px;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dock-internal-mode .md-editor-box {
+  border-color: #f59e0b;
+  background: #fffdf5;
+}
+
+.dock-internal-mode textarea {
+  background: #fffdf5;
+}
+
+.btn-internal-submit {
+  background: #b45309;
+  border-color: #b45309;
+  color: #ffffff;
+}
+
+.btn-internal-submit:hover {
+  background: #92400e;
+  border-color: #92400e;
+}
+
+/* Issue detail external share button and modal */
+
+.share-approval-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  margin-left: 4px;
+}
+
+.share-approval-chip.is-approved {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.share-approval-chip.is-changes {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.share-approval-chip.is-pending {
+  background: #e0e7ff;
+  color: #3730a3;
+}
+
+.share-approval-chip.is-paused {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.share-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 440px;
+  max-width: 560px;
+}
+
+.share-status-box {
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.share-status-box.is-approved {
+  background: #f0fdf4;
+  border-color: #86efac;
+}
+
+.share-status-box.is-changes {
+  background: #fef2f2;
+  border-color: #fca5a5;
+}
+
+.share-url-box {
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.share-url-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.share-url-row input {
+  flex: 1;
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 12px;
+}
+
+.share-toggle-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.share-toggle-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #1e293b;
+  cursor: pointer;
+}
+
+.share-modal-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.share-btn-danger {
+  color: #b91c1c;
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+
+.share-btn-danger:hover {
+  background: #fee2e2;
+}
+
+/* Standalone client share portal (#/share/<token>) */
+
+.share-portal-page {
+  min-height: 100vh;
+  background: #f4f6f9;
+  color: #1e293b;
+}
+
+.share-portal-header {
+  background: #ffffff;
+  border-bottom: 1px solid #e2e8f0;
+  padding: 12px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.share-portal-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.share-portal-logo {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: #4655c4;
+  color: #ffffff;
+  font-weight: 800;
+  font-size: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.share-portal-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #eef2ff;
+  color: #3730a3;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.share-portal-main {
+  max-width: 840px;
+  margin: 0 auto;
+  padding: 24px 16px 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.share-portal-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 22px 24px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.share-portal-issue-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.share-portal-title {
+  margin: 0 0 14px;
+  font-size: 20px;
+  line-height: 1.4;
+  color: #0f172a;
+}
+
+.share-portal-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 10px 12px;
+  margin-bottom: 18px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  font-size: 12px;
+  color: #475569;
+}
+
+.share-portal-meta strong {
+  color: #0f172a;
+}
+
+.share-review-banner {
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  margin-bottom: 14px;
+}
+
+.share-review-banner.is-approved {
+  background: #f0fdf4;
+  border-color: #86efac;
+  color: #14532d;
+}
+
+.share-review-banner.is-changes {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #7f1d1d;
+}
+
+.share-review-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.share-btn-approve {
+  background: #15803d;
+  border-color: #15803d;
+  color: #ffffff;
+}
+
+.share-btn-approve:hover {
+  background: #166534;
+  border-color: #166534;
+}
+
+.share-btn-changes {
+  background: #ffffff;
+  border-color: #dc2626;
+  color: #b91c1c;
+}
+
+.share-btn-changes:hover {
+  background: #fef2f2;
+}
+
+.share-comments-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.share-comment-item {
+  padding: 14px 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.share-comment-item.is-client {
+  border-color: #99f6e4;
+  background: #f0fdfa;
+}
+
+.share-portal-empty {
+  text-align: center;
+  padding: 36px 20px;
+  color: #64748b;
+  font-size: 14px;
+}
+
+@media (max-width: 600px) {
+  .share-modal-body {
+    min-width: auto;
+  }
+  .share-portal-card {
+    padding: 16px;
+  }
+}

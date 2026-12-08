@@ -2,7 +2,7 @@ import type { CloudContext } from 'void';
 import { requireAuth } from './auth.ts';
 import { apiContext, apiNotFound, digitsParam } from './context.ts';
 import { error } from './http.ts';
-import { featureDisabled, projectRole } from './projects.ts';
+import { featureDisabled, isGuestRole, projectRole } from './projects.ts';
 import type { AttachmentRow, Env, ProjectRow } from './types.ts';
 
 /** The attachment named by `:id`, when the signed-in user belongs to its project and, for a shared file, the project shares files. */
@@ -13,7 +13,12 @@ export async function requireAttachment(c: CloudContext): Promise<{ denied: Resp
   const { denied, user } = requireAuth(c.get('currentUser'));
   if (denied) return { denied, att: null };
   const att = await env.DB.prepare('SELECT * FROM attachments WHERE id = ?').bind(Number(id)).first<AttachmentRow>();
-  if (!att || !(await projectRole(env.DB, user, att.project_id))) return { denied: error('ファイルが見つかりません', 404), att: null };
+  const role = att ? await projectRole(env.DB, user, att.project_id) : null;
+  if (!att || !role) return { denied: error('ファイルが見つかりません', 404), att: null };
+  if (att.wiki_id && isGuestRole(user, role)) {
+    const wiki = await env.DB.prepare('SELECT is_internal FROM wikis WHERE id = ?').bind(att.wiki_id).first<{ is_internal: number }>();
+    if (wiki?.is_internal === 1) return { denied: error('ファイルが見つかりません', 404), att: null };
+  }
   if (att.is_shared_file) {
     const project = await env.DB.prepare('SELECT * FROM projects WHERE id = ?').bind(att.project_id).first<ProjectRow>();
     const off = featureDisabled(project!, 'files');

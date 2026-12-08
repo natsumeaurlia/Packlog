@@ -1,4 +1,5 @@
 import { api, state, esc, toast, openModal, copyText, ICONS, type ApiData, type ApiError } from '../api.ts';
+import { isImeComposing } from '../ime.ts';
 import { renderMarkdown } from '../markdown.ts';
 
 interface ChatMessage {
@@ -202,6 +203,7 @@ async function renderAiDrawerContent(drawer: HTMLElement, presetMessage: string 
     sendMessage(drawer.querySelector<HTMLTextAreaElement>('#ai-chat-input')!.value);
   };
   drawer.querySelector<HTMLElement>('#ai-chat-input')!.onkeydown = (e: KeyboardEvent) => {
+    if (isImeComposing(e)) return;
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
       sendMessage((e.target as HTMLTextAreaElement).value);

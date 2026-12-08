@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.2.0](https://github.com/natsumeaurlia/Tasklog/compare/v2.1.0...v2.2.0) (2026-12-08)
+
+
+### Features
+
+* **documents:** add Zenn-style preview toggle switch in editor header ([#22](https://github.com/natsumeaurlia/Tasklog/issues/22)) ([65e8100](https://github.com/natsumeaurlia/Tasklog/commit/65e8100be87b5e6027a0ac41af67a7711552213a))
+* inline video preview in Markdown and HTTP Range for attachment downloads ([#25](https://github.com/natsumeaurlia/Tasklog/issues/25)) ([c84f3cf](https://github.com/natsumeaurlia/Tasklog/commit/c84f3cf0c2131e4884ebd9dc4584e8b735207b0e))
+
+
+### Bug Fixes
+
+* **csp:** remove remaining inline onclick handlers and adopt split-sidepanel-host in issues view ([#26](https://github.com/natsumeaurlia/Tasklog/issues/26)) ([902d626](https://github.com/natsumeaurlia/Tasklog/commit/902d626ef44648c905a6d8d9ee1db3d2e47b0d2e))
+
 ## [2.1.0](https://github.com/natsumeaurlia/Tasklog/compare/v2.0.0...v2.1.0) (2026-12-08)
 
 

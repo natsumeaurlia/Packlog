@@ -3047,7 +3047,7 @@ textarea.form-control {
   flex-wrap: wrap;
 }
 
-/* Zenn-style Edit/Preview toggle switch */
+/* Edit/Preview toggle switch */
 .doc-preview-switch {
   display: inline-flex;
   align-items: center;

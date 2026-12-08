@@ -52,7 +52,7 @@ function docIconHtml(name: string, size = 15): string {
   return icon(DOC_ICONS.find((allowed) => allowed === name) ?? 'file', size);
 }
 
-/** Renders the Zenn-style Edit/Preview toggle switch button for the document editor header. */
+/** Renders the Edit/Preview toggle switch button for the document editor header. */
 export function renderDocumentPreviewSwitchHtml(): string {
   return `
     <button
@@ -130,7 +130,7 @@ export function isDocumentPreviewShortcut(
   return (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p';
 }
 
-/** Binds the Zenn-style preview switch and Cmd/Ctrl+Shift+P shortcut inside the document editor form. */
+/** Binds the preview switch and Cmd/Ctrl+Shift+P shortcut inside the document editor form. */
 export function bindDocumentPreviewSwitch(elements: DocumentPreviewElements): DocumentPreviewController {
   const { form, switchBtn, editPane, previewBox, textarea, titleInput, iconSelect } = elements;
   let previewMode = switchBtn.getAttribute('aria-checked') === 'true';

@@ -263,7 +263,7 @@ afterAll(() => {
   }
 });
 
-describe('document editor Zenn-style preview toggle switch', () => {
+describe('document editor preview toggle switch', () => {
   it('renders an accessible switch with role="switch", aria-checked="false", edit/preview icons, and clean markup', async () => {
     const { renderDocumentPreviewSwitchHtml, renderDocumentEditFormHtml } = await import(documentsModulePath);
     const switchHtml: string = renderDocumentPreviewSwitchHtml();

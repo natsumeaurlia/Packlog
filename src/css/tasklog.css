@@ -2212,6 +2212,13 @@ textarea.form-control {
   flex: 1;
   min-width: 0;
 }
+.split-sidepanel-host {
+  align-self: stretch;
+  flex-shrink: 0;
+}
+.split-sidepanel-host:empty {
+  display: none;
+}
 .issue-slideover {
   width: 430px;
   flex-shrink: 0;
@@ -2220,10 +2227,52 @@ textarea.form-control {
   border-radius: 4px;
   padding: 16px;
   position: sticky;
-  top: 112px;
-  max-height: calc(100vh - 130px);
+  top: calc(var(--global-header-h) + var(--subheader-h) + 14px);
+  max-height: calc(100vh - var(--global-header-h) - var(--subheader-h) - 28px);
   overflow-y: auto;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+}
+.issue-slideover--compact {
+  width: 380px;
+}
+.issue-slideover-key {
+  font-weight: 700;
+}
+.issue-slideover-title {
+  margin: 0 0 8px;
+  font-size: 15px;
+  line-height: 1.4;
+}
+.issue-slideover-desc {
+  padding: 10px;
+  background: #fafafa;
+  border-radius: 4px;
+  border: 1px solid #ececec;
+  margin-bottom: 12px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.issue-slideover-cta {
+  width: 100%;
+}
+@media (max-width: 1280px) {
+  .split-sidepanel-host {
+    position: fixed;
+    top: calc(var(--global-header-h) + var(--subheader-h) + 14px);
+    right: 16px;
+    z-index: 250;
+    max-width: calc(100vw - 32px);
+  }
+  .split-sidepanel-host .issue-slideover {
+    position: static;
+    top: auto;
+    width: min(430px, calc(100vw - 32px));
+    max-width: 100%;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+  }
+  .split-sidepanel-host .issue-slideover--compact {
+    width: min(380px, calc(100vw - 32px));
+  }
 }
 
 /* ==========================================================================
@@ -2570,6 +2619,8 @@ textarea.form-control {
    Gantt Chart
    ========================================================================== */
 .gantt-container {
+  flex: 1;
+  min-width: 0;
   display: flex;
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -2690,6 +2741,43 @@ textarea.form-control {
 }
 .gantt-row:hover {
   background: color-mix(in srgb, var(--brand-primary) 4%, #fff);
+}
+.gantt-left .gantt-row {
+  padding: 0 10px 0 12px;
+  gap: 8px;
+  cursor: pointer;
+}
+.gantt-left .gantt-row.is-child {
+  padding-left: 22px;
+}
+.gantt-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gantt-row-link {
+  font-weight: 500;
+}
+.gantt-row-link.is-parent {
+  font-weight: 700;
+}
+.gantt-row-assignee {
+  width: 28px;
+  flex-shrink: 0;
+  display: flex;
+  justify-content: center;
+}
+.gantt-row .pill-status.gantt-row-status {
+  min-width: 68px;
+  height: 20px;
+  font-size: 10px;
+}
+.gantt-row-overdue {
+  width: 16px;
+  flex-shrink: 0;
+  text-align: center;
 }
 .gantt-group-row {
   height: 34px;

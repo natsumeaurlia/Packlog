@@ -63,12 +63,14 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
   let milestoneId = '';
   let assigneeId = '';
   let sideIssueKey: string | null = null;
+  let sidePanelSeq = 0;
 
   const today = new Date();
   const todayUtc = new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()));
   let rangeStart = addDaysDate(todayUtc, -10);
 
   async function loadSidePanel(issueKey: string | null) {
+    const seq = ++sidePanelSeq;
     sideIssueKey = issueKey;
     const host = container.querySelector<HTMLElement>('#gantt-sidepanel-host');
     if (!host) return;
@@ -76,31 +78,35 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
       host.innerHTML = '';
       return;
     }
-    host.innerHTML = `<div class="issue-slideover"><div class="empty-state">読み込み中...</div></div>`;
+    host.innerHTML = `<div class="issue-slideover issue-slideover--compact"><div class="empty-state">読み込み中...</div></div>`;
     try {
       const [data, { renderMarkdown }] = await Promise.all([api(`/api/issues/${encodeURIComponent(issueKey)}`), import('../markdown.ts')]);
+      if (seq !== sidePanelSeq) return;
       const i = data.issue;
       host.innerHTML = `
-        <div class="issue-slideover" style="width:380px;">
+        <div class="issue-slideover issue-slideover--compact">
           <div class="flex justify-between items-center mb-2">
-            <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="font-weight:700;">${esc(i.issue_key)}</a>
+            <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" class="issue-slideover-key">${esc(i.issue_key)}</a>
             <button type="button" class="icon-btn" id="gantt-close-side" aria-label="閉じる">${ICONS.close}</button>
           </div>
-          <h3 style="margin:0 0 8px;font-size:15px;line-height:1.4;">${esc(i.summary)}</h3>
+          <h3 class="issue-slideover-title">${esc(i.summary)}</h3>
           <div class="flex gap-2 items-center mb-3">
             <span class="pill pill-status" style="--pill:${safeColor(i.status_color, '#E5484D')}">${esc(i.status_name || '')}</span>
             <span class="text-xs text-muted">担当: ${esc(i.assignee_name || '未設定')}</span>
           </div>
           <div class="text-xs text-muted mb-3">期間: <strong>${esc(formatDateShort(i.start_date) || '未設定')}</strong> 〜 <strong>${esc(formatDateShort(i.due_date) || '未設定')}</strong></div>
-          <div class="md-body" style="padding:10px;background:#fafafa;border-radius:4px;border:1px solid #ececec;margin-bottom:12px;max-height:220px;overflow-y:auto;">
+          <div class="md-body issue-slideover-desc">
             ${renderMarkdown(i.description || '（詳細なし）')}
           </div>
-          <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" class="btn btn-primary btn-sm" style="width:100%;">課題詳細ページを開く</a>
+          <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" class="btn btn-primary btn-sm issue-slideover-cta">課題詳細ページを開く</a>
         </div>
       `;
-      host.querySelector<HTMLElement>('#gantt-close-side')!.onclick = () => loadSidePanel(null);
+      const closeBtn = host.querySelector<HTMLElement>('#gantt-close-side');
+      if (closeBtn) closeBtn.onclick = () => loadSidePanel(null);
     } catch (err) {
+      if (seq !== sidePanelSeq) return;
       console.warn(`Issue ${issueKey} could not be loaded into the side panel:`, err);
+      sideIssueKey = null;
       host.innerHTML = '';
     }
   }
@@ -280,13 +286,13 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
         }
 
         leftRowsHtml += `
-          <div class="gantt-row ${isChild ? 'is-child' : ''}" data-row-key="${esc(iss.issue_key)}" style="padding:0 10px 0 ${isChild ? '22px' : '12px'};gap:8px;cursor:pointer;">
-            <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-              <a href="/view/${esc(iss.issue_key)}" data-nav="/view/${esc(iss.issue_key)}" style="color:var(--link);font-weight:${isParent ? '700' : '500'};" onclick="event.stopPropagation()">${esc(iss.summary)}</a>
+          <div class="gantt-row ${isChild ? 'is-child' : ''}" data-row-key="${esc(iss.issue_key)}">
+            <span class="gantt-row-title">
+              <a href="/view/${esc(iss.issue_key)}" data-nav="/view/${esc(iss.issue_key)}" class="gantt-row-link ${isParent ? 'is-parent' : ''}">${esc(iss.summary)}</a>
             </span>
-            <span style="width:28px;flex-shrink:0;display:flex;justify-content:center;">${iss.assignee_name ? avatarHtml(iss.assignee_name, iss.assignee_color, 'avatar-sm') : ''}</span>
-            <span class="pill pill-status" style="min-width:68px;height:20px;font-size:10px;--pill:${safeColor(iss.status_color, '#E5484D')}">${esc(iss.status_name || '')}</span>
-            <span style="width:16px;flex-shrink:0;text-align:center;">${overdue ? flameIconHtml() : ''}</span>
+            <span class="gantt-row-assignee">${iss.assignee_name ? avatarHtml(iss.assignee_name, iss.assignee_color, 'avatar-sm') : ''}</span>
+            <span class="pill pill-status gantt-row-status" style="--pill:${safeColor(iss.status_color, '#E5484D')}">${esc(iss.status_name || '')}</span>
+            <span class="gantt-row-overdue">${overdue ? flameIconHtml() : ''}</span>
           </div>
         `;
 
@@ -395,7 +401,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
               </ul>
             </div>`
           : `<div class="issues-split-wrap">
-              <div class="gantt-container" style="flex:1;min-width:0;">
+              <div class="gantt-container">
                 <div class="gantt-left ${hideLeft ? 'hidden' : ''}">
                   <div class="gantt-top-bar">
                     <button type="button" id="g-toggle-left" style="background:none;border:none;color:#555;font-size:12px;font-weight:600;cursor:pointer;">⇤ 隠す</button>
@@ -426,7 +432,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
                   </div>
                 </div>
               </div>
-              <div id="gantt-sidepanel-host"></div>
+              <div id="gantt-sidepanel-host" class="split-sidepanel-host"></div>
             </div>`
       }
     `;
@@ -521,7 +527,10 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
     });
 
     container.querySelectorAll<HTMLElement>('.gantt-row[data-row-key]').forEach((row) => {
-      row.onclick = () => loadSidePanel(row.dataset.rowKey!);
+      row.onclick = (e: MouseEvent) => {
+        if ((e.target as HTMLElement | null)?.closest('a')) return;
+        loadSidePanel(row.dataset.rowKey!);
+      };
     });
 
     // Interactive Drag-to-Move & Edge-Resize on Gantt Bars!

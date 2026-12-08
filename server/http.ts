@@ -13,8 +13,8 @@ export function json(data: unknown, status = 200, extraHeaders: Record<string, s
 
 export const CONFLICT_MESSAGE = '他のメンバーによって更新されています。最新の内容を確認してください。';
 
-export function error(message: string, status = 400, code = 'ERROR'): Response {
-  return json({ error: { code, message } }, status);
+export function error(message: string, status = 400, code = 'ERROR', extraHeaders: Record<string, string> = {}): Response {
+  return json({ error: { code, message } }, status, extraHeaders);
 }
 
 export function conflict(current: unknown, message = CONFLICT_MESSAGE): Response {

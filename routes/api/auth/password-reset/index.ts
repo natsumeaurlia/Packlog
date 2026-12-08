@@ -4,6 +4,7 @@ import { accountPolicy, passwordSignInBlocked, randomHex, sha256Hex, sqlTime } f
 import { apiContext } from '#server/context.ts';
 import { readMailSettings, resolveMailTransport, sendMail } from '#server/email.ts';
 import { error, json, parseBody } from '#server/http.ts';
+import { clientRateKey, consumeRateLimit, rateLimitError } from '#server/rate-limit.ts';
 import type { Env, UserRow } from '#server/types.ts';
 
 const TOKEN_TTL_MS = 60 * 60 * 1000;
@@ -62,6 +63,8 @@ export const POST = defineHandler(async (c) => {
     .trim()
     .toLowerCase();
   if (!email) return error('メールアドレスを入力してください', 400);
+  const rl = await consumeRateLimit(env.DB, { key: `pwreset:ip:${clientRateKey(request)}`, limit: 15, windowSec: 900 });
+  if (!rl.allowed) return rateLimitError(rl.retryAfterSec);
   const transport = await resolveMailTransport(env, await readMailSettings(env.DB));
   if (!transport.ready) {
     return error(

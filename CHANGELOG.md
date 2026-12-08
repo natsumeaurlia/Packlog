@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0](https://github.com/natsumeaurlia/Tasklog/compare/v2.0.0...v2.1.0) (2026-12-08)
+
+
+### Features
+
+* add client share, multi-assignees, notification controls, drafts, recurring cron, JP search, and built-in security defense ([#9](https://github.com/natsumeaurlia/Tasklog/issues/9)) ([1d95ae2](https://github.com/natsumeaurlia/Tasklog/commit/1d95ae23af01d4e19655c6a77867478310e0a4ef))
+
 ## 2.0.0 (2026-12-08)
 
 

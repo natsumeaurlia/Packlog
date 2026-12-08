@@ -1,6 +1,6 @@
 {
   "name": "tasklog-cli",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Command-line client and MCP server for Tasklog.",
   "private": true,
   "type": "module",

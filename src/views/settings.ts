@@ -1,5 +1,6 @@
 import {
   api,
+  bindSelectOnClick,
   state,
   esc,
   safeColor,
@@ -1114,7 +1115,7 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
           </ul>
           <label class="form-label">Claude Code に MCP サーバーとして登録するコマンド</label>
           <div class="flex gap-2">
-            <input class="form-control" id="mcp-command-in" readonly value="${esc(mcpCommand)}" onclick="this.select()" style="font-family:ui-monospace,Menlo,monospace;font-size:12px;" />
+            <input class="form-control" id="mcp-command-in" readonly value="${esc(mcpCommand)}" data-select-on-click style="font-family:ui-monospace,Menlo,monospace;font-size:12px;" />
             <button type="button" class="btn" id="copy-mcp-command">コピー</button>
           </div>
           <div class="text-xs text-muted mt-2">実行する前に、環境変数 <code>TASKLOG_API_KEY</code> に上のAPIキーを設定してください。</div>
@@ -1263,6 +1264,7 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
       };
     });
 
+    bindSelectOnClick(container);
     const copyMcp = container.querySelector<HTMLElement>('#copy-mcp-command');
     if (copyMcp) {
       copyMcp.onclick = () => {

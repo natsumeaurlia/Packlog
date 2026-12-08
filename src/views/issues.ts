@@ -413,12 +413,12 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         <tr class="${selectedIds.has(i.id) ? 'row-selected' : ''} ${isChildRow ? 'child-expanded-row' : ''}" data-row-key="${esc(i.issue_key)}">
           ${
             bulkMode
-              ? `<td style="width:30px;text-align:center;" onclick="event.stopPropagation()">
+              ? `<td style="width:30px;text-align:center;" data-stop-row-click>
                   <input type="checkbox" class="issue-chk" data-chk-id="${i.id}" ${selectedIds.has(i.id) ? 'checked' : ''} />
                  </td>`
               : ''
           }
-          <td style="width:24px;padding-right:0;text-align:center;" onclick="event.stopPropagation()">
+          <td style="width:24px;padding-right:0;text-align:center;" data-stop-row-click>
             ${
               hasChildren && !isChildRow
                 ? `<button type="button" class="icon-btn" style="width:22px;height:22px;font-size:12px;" data-expand-parent="${i.id}" data-parent-key="${esc(i.issue_key)}" title="子課題を展開">${isExpanded ? '⌄' : '›'}</button>`
@@ -429,11 +429,11 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           </td>
           <td style="width:88px;"><span class="pill pill-type" style="--pill:${safeColor(i.issue_type_color, '#1C7ED6')}">${esc(i.issue_type_name || 'タスク')}</span></td>
           <td style="width:128px;white-space:nowrap;">
-            <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="font-weight:600;" onclick="event.stopPropagation()">${esc(i.issue_key)}</a>
+            <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="font-weight:600;">${esc(i.issue_key)}</a>
           </td>
           <td style="min-width:240px;">
             <div>
-              <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="color:#222;" onclick="event.stopPropagation()">${esc(i.summary)}</a>
+              <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="color:#222;">${esc(i.summary)}</a>
             </div>
             ${
               hasChildren || i.ball_holder_id || (i.reviewers && i.reviewers.length > 0)
@@ -616,7 +616,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
             </table>
           </div>
         </div>
-        <div id="issue-slideover-host"></div>
+        <div id="issue-slideover-host" class="split-sidepanel-host"></div>
       </div>
 
       ${toolbarHtml('bottom')}
@@ -843,7 +843,10 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
     // Row click -> quick slideover
     container.querySelectorAll<HTMLElement>('tbody tr[data-row-key]').forEach((tr) => {
       tr.style.cursor = 'pointer';
-      tr.onclick = () => loadSlideover(tr.dataset.rowKey!);
+      tr.onclick = (e: MouseEvent) => {
+        if ((e.target as Element | null)?.closest('a, input, button, label, [data-stop-row-click]')) return;
+        loadSlideover(tr.dataset.rowKey!);
+      };
     });
 
     if (activeIssueKey) loadSlideover(activeIssueKey);

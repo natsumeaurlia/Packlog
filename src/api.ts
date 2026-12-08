@@ -402,6 +402,12 @@ export function toggleAnchoredMenu(e: MouseEvent, html: string, minWidth = '180p
   return menu;
 }
 
+export function bindSelectOnClick(root: ParentNode): void {
+  root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-select-on-click]').forEach((el) => {
+    el.onclick = () => el.select();
+  });
+}
+
 export function bindStarButtons(root: ParentNode): void {
   root.querySelectorAll<HTMLElement>('[data-star-type]').forEach((btn) => {
     btn.onclick = async (e: MouseEvent) => {

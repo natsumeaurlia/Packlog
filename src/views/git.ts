@@ -1,4 +1,4 @@
-import { api, esc, safeHttpUrl, toast, openModal, formatDateTime, ICONS } from '../api.ts';
+import { api, bindSelectOnClick, esc, safeHttpUrl, toast, openModal, formatDateTime, ICONS } from '../api.ts';
 import type { ApiData } from '../api.ts';
 
 export async function renderGit(container: HTMLElement, projectKey: string) {
@@ -139,7 +139,7 @@ export async function renderGit(container: HTMLElement, projectKey: string) {
             <p>GitHubリポジトリの <strong>Settings → Webhooks → Add webhook</strong> に以下を設定すると、Push・Pull Request時にTasklogの課題へ自動コメント＆自動完了が行われます。</p>
             <div class="form-group">
               <label class="form-label">Payload URL</label>
-              <input class="form-control" readonly value="${esc(webhookUrl)}" onclick="this.select()" />
+              <input class="form-control" readonly value="${esc(webhookUrl)}" data-select-on-click />
             </div>
             <div class="form-group">
               <label class="form-label">Content type</label>
@@ -155,6 +155,7 @@ export async function renderGit(container: HTMLElement, projectKey: string) {
           </div>
         </div>
       `;
+      bindSelectOnClick(bodyEl);
       return;
     }
 

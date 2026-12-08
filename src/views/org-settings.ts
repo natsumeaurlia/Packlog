@@ -1,4 +1,4 @@
-import { api, state, esc, toast, navigate, formatDateTime, ICONS } from '../api.ts';
+import { api, bindSelectOnClick, state, esc, toast, navigate, formatDateTime, ICONS } from '../api.ts';
 import type { ApiData } from '../api.ts';
 import '../css/email.css';
 import '../css/org.css';
@@ -275,7 +275,7 @@ export async function renderOrgSettings(container: HTMLElement, initialSection =
               </div>
               <div class="form-group mt-3">
                 <label class="form-label">SCIM ベースURL</label>
-                <input class="form-control" readonly value="${esc(scimUrl)}" onclick="this.select()" style="font-family:monospace;" />
+                <input class="form-control" readonly value="${esc(scimUrl)}" data-select-on-click style="font-family:monospace;" />
               </div>
               <div class="form-group">
                 <label class="form-label">SCIM Bearer トークン</label>
@@ -550,6 +550,7 @@ export async function renderOrgSettings(container: HTMLElement, initialSection =
 
     const scimForm = container.querySelector<HTMLFormElement>('#org-scim-form');
     if (scimForm) {
+      bindSelectOnClick(scimForm);
       scimForm.onsubmit = async (e: SubmitEvent) => {
         e.preventDefault();
         if (await saveOrgPatch({ scim_enabled: scimForm.scim_enabled.checked })) load();

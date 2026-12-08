@@ -5,10 +5,7 @@
       "release-type": "node",
       "initial-version": "2.0.0",
       "include-component-in-tag": false,
-      "extra-files": [
-        { "type": "json", "path": "cli/package.json", "jsonpath": "$.version" },
-        { "type": "json", "path": "chrome-extension/manifest.json", "jsonpath": "$.version" }
-      ]
+      "extra-files": [{ "type": "json", "path": "cli/package.json", "jsonpath": "$.version" }]
     }
   }
 }

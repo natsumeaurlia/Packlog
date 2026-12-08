@@ -249,7 +249,7 @@ bun run build:cli  # packlog CLI を 1 ファイルにビルド（開発中は b
 
 - main のコミットメッセージ（`feat:`・`fix:`・`perf:` などの Conventional Commits）から、次の版番号と `CHANGELOG.md` を書いたリリース用プルリクエストを作り、更新し続けます。`feat:` は 2 つ目、`fix:` と `perf:` は 3 つ目の数字を上げ、`feat!:` のような破壊的変更は 1 つ目の数字を上げます。
 - リリース用プルリクエストをマージすると、タグ `vX.Y.Z` と GitHub のリリースができます。リリースには Chrome 拡張機能の zip と CLI の `packlog.mjs` を添付します。
-- 版番号は `package.json`・`cli/package.json`・`chrome-extension/manifest.json` で揃えます。
+- 版番号は `package.json` と `cli/package.json` で揃えます。Chrome 拡張機能の版番号は、拡張機能を変えたときに `manifest.json` で上げます。
 - main へのマージは squash だけなので、プルリクエストのタイトルがそのまま main のコミットメッセージになります。タイトルは Conventional Commits の形式で書きます。
 - リリース用プルリクエストは GitHub Actions の標準の権限で作られるため、GitHub は CI を起動しません。変更は `CHANGELOG.md` と版番号だけなので、リポジトリ管理者が必須チェックを回避してマージします。
 

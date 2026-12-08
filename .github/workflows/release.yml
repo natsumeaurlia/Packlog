@@ -19,6 +19,8 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
+      id-token: write
+      attestations: write
     steps:
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         id: release
@@ -27,12 +29,37 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: steps.release.outputs.release_created == 'true'
         uses: ./.github/actions/setup
-      - if: steps.release.outputs.release_created == 'true'
+      - name: Build release artifacts
+        if: steps.release.outputs.release_created == 'true'
+        env:
+          TAG: ${{ steps.release.outputs.tag_name }}
+        run: |
+          bun run build
+          bun run build:extension
+          bun run build:cli
+          mkdir -p release-assets
+          (cd chrome-extension && zip -r "../release-assets/tasklog-chrome-extension-$TAG.zip" manifest.json popup.html popup.css icons dist)
+          cp cli/dist/tasklog.mjs release-assets/tasklog.mjs
+          tar -czf "release-assets/tasklog-dist-$TAG.tar.gz" -C dist client ssr
+          (cd release-assets && sha256sum "tasklog-chrome-extension-$TAG.zip" tasklog.mjs "tasklog-dist-$TAG.tar.gz" > SHA256SUMS.txt)
+      - name: Attest build provenance
+        if: steps.release.outputs.release_created == 'true'
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: |
+            release-assets/tasklog-chrome-extension-${{ steps.release.outputs.tag_name }}.zip
+            release-assets/tasklog.mjs
+            release-assets/tasklog-dist-${{ steps.release.outputs.tag_name }}.tar.gz
+            release-assets/SHA256SUMS.txt
+      - name: Upload release artifacts
+        if: steps.release.outputs.release_created == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.release.outputs.tag_name }}
         run: |
-          bun run build:extension
-          bun run build:cli
-          (cd chrome-extension && zip -r "../tasklog-chrome-extension-$TAG.zip" manifest.json popup.html popup.css icons dist)
-          gh release upload "$TAG" "tasklog-chrome-extension-$TAG.zip" cli/dist/tasklog.mjs --clobber
+          gh release upload "$TAG" \
+            "release-assets/tasklog-chrome-extension-$TAG.zip" \
+            release-assets/tasklog.mjs \
+            "release-assets/tasklog-dist-$TAG.tar.gz" \
+            release-assets/SHA256SUMS.txt \
+            --clobber

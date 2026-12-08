@@ -61,6 +61,7 @@ Cloudflare Workers + D1 + R2 のみで完結する軽量構成を採用し、**�
   - パスワード最小文字数、セッション有効期間、メールでのパスワード再設定、ログイン履歴
   - 新規登録の承認制、インポートしたユーザーの招待リンク
   - ゲストは、参加プロジェクトの中では一般メンバーとして扱います。プロジェクト管理者にはなれません
+  - 既定の防御（Hono の `secureHeaders` / CSP / CSRF 検証 / `bodyLimit`、スキャナー探索遮断、認証・公開共有リンクの D1 レート制限）
 - **組織管理**:
   - OpenID Connect SSO（認可コードフロー、PKCE、nonce）と SSO の強制、SCIM 2.0 ユーザープロビジョニング、IP 制限（IPv4・IPv6・CIDR）、容量使用状況
   - チーム（プロジェクトの参加ユーザーへ、チームのメンバーをまとめて追加）
@@ -245,31 +246,42 @@ bun run build:cli  # tasklog CLI を 1 ファイルにビルド（開発中は b
 - テストは 2 シャードに分かれ、main で記録したファイルごとの実行時間が均等になるように振り分けます。
 - プルリクエストでは、変更が import の追跡だけで影響を判定できるファイル（`tests/unit/`、`scripts/`、`chrome-extension/`、ドキュメント、`.oxlintrc.json`）に収まるときに限り、`bun test --changed` で影響するテストだけを実行します。それ以外の変更では全テストを実行します。
 - `tests/api` と `tests/build` は、テストプロセスごとに開発サーバーと本番ビルドを 1 回だけ用意して共有します（`tests/helpers/server.ts`）。
+- セキュリティ自動監査として、CodeQL（`.github/workflows/codeql.yml`）、Dependency Review（`.github/workflows/dependency-review.yml`）、OpenSSF Scorecard（`.github/workflows/scorecard.yml`）、および Dependabot（`.github/dependabot.yml`）を実行します。
 
 ### リリース
 
 `.github/workflows/release.yml` が main への push ごとに [Release Please](https://github.com/googleapis/release-please) を実行します。
 
 - main のコミットメッセージ（`feat:`・`fix:`・`perf:` などの Conventional Commits）から、次の版番号と `CHANGELOG.md` を書いたリリース用プルリクエストを作り、更新し続けます。`feat:` は 2 つ目、`fix:` と `perf:` は 3 つ目の数字を上げ、`feat!:` のような破壊的変更は 1 つ目の数字を上げます。
-- リリース用プルリクエストをマージすると、タグ `vX.Y.Z` と GitHub のリリースができます。リリースには Chrome 拡張機能の zip と CLI の `tasklog.mjs` を添付します。
+- リリース用プルリクエストをマージすると、タグ `vX.Y.Z` と GitHub のリリースができます。リリースには Chrome 拡張機能の zip、CLI の `tasklog.mjs`、本番ビルドアーカイブ `tasklog-dist-vX.Y.Z.tar.gz`、および `SHA256SUMS.txt` を添付し、`actions/attest-build-provenance` でビルド来歴証明（GitHub Artifact Attestations）を付与します。
 - 版番号は `package.json` と `cli/package.json` で揃えます。Chrome 拡張機能の版番号は、拡張機能を変えたときに `manifest.json` で上げます。
 - main へのマージは squash だけなので、プルリクエストのタイトルがそのまま main のコミットメッセージになります。タイトルは Conventional Commits の形式で書きます。
 - リリース用プルリクエストは GitHub Actions の標準の権限で作られるため、GitHub は CI を起動しません。変更は `CHANGELOG.md` と版番号だけなので、リポジトリ管理者が必須チェックを回避してマージします。
 
+リリースから取得した成果物は `gh attestation verify` と `SHA256SUMS.txt` で出所と完全性を検証できます。
+
+```bash
+gh attestation verify tasklog.mjs --repo natsumeaurlia/Tasklog
+gh attestation verify tasklog-chrome-extension-vX.Y.Z.zip --repo natsumeaurlia/Tasklog
+sha256sum -c SHA256SUMS.txt
+```
+
 ### ディレクトリ構成
 
-| パス                           | 役割                                                                                  |
-| ------------------------------ | ------------------------------------------------------------------------------------- |
-| `routes/api/**`                | API エンドポイント（ファイルパスが URL に対応する Void のファイルベースルーティング） |
-| `middleware/01.api.ts`         | API 共通処理（CORS・IP 制限・認証・2段階認証の必須化・監査ログ・エラー整形）          |
-| `server/`                      | ルートから使う共通ロジックと型                                                        |
-| `spec/`                        | API 定義（OpenAPI・API リファレンス・CLI・MCP ツールの元になるカタログ）              |
-| `cli/`                         | `tasklog` CLI（標準入出力の MCP サーバーを含む）                                      |
-| `skills/`                      | AI エージェント向けの Agent Skill                                                     |
-| `email/`                       | 受信メールからの課題登録・コメント追記（`issues+<KEY>@…` 宛て）                       |
-| `db/migrations/`, `db/seed.ts` | D1 マイグレーションとサンプルデータ                                                   |
-| `index.html`, `src/`           | フロントエンド（SPA）                                                                 |
-| `env.ts`, `void.config.ts`     | 環境変数の定義、Worker・Cloudflare の設定                                             |
+| パス                           | 役割                                                                                   |
+| ------------------------------ | -------------------------------------------------------------------------------------- |
+| `routes/api/**`                | API エンドポイント（ファイルパスが URL に対応する Void のファイルベースルーティング）  |
+| `middleware/00.security.ts`    | 共通エッジ防御（Hono `secureHeaders` / CSP / CSRF / `bodyLimit` / スキャナー探索遮断） |
+| `middleware/01.api.ts`         | API 共通処理（CORS・IP 制限・認証・2段階認証の必須化・監査ログ・エラー整形）           |
+| `server/`                      | ルートから使う共通ロジックと型                                                         |
+| `spec/`                        | API 定義（OpenAPI・API リファレンス・CLI・MCP ツールの元になるカタログ）               |
+| `cli/`                         | `tasklog` CLI（標準入出力の MCP サーバーを含む）                                       |
+| `skills/`                      | AI エージェント向けの Agent Skill                                                      |
+| `email/`                       | 受信メールからの課題登録・コメント追記（`issues+<KEY>@…` 宛て）                        |
+| `crons/`                       | Cloudflare Cron Triggers で動く定期ジョブ（繰り返しタスクの自動起票など）              |
+| `db/migrations/`, `db/seed.ts` | D1 マイグレーションとサンプルデータ                                                    |
+| `index.html`, `src/`           | フロントエンド（SPA）                                                                  |
+| `env.ts`, `void.config.ts`     | 環境変数の定義、Worker・Cloudflare の設定                                              |
 
 ### 環境変数
 
@@ -323,6 +335,7 @@ Void がリソース ID を記録した `void.lock.json` が生成された場�
 git fetch --tags
 git merge vX.Y.Z
 bun install
+bun run deploy:dry-run
 bun run deploy
 ```
 
@@ -370,6 +383,17 @@ cloudflare: {
 
 `issues+<プロジェクトキー>@<受信ドメイン>` 宛てのメールは、そのプロジェクトの課題になります。件名に同じプロジェクトの課題キー（`TASK-12`）があれば、その課題のコメントになります。受け付けるのは、差出人のアドレスがそのプロジェクトのメンバー（またはスペース管理者）の登録アドレスと一致するメールだけです。
 
+### セキュリティ多層防御と自動監査
+
+1. **Worker 内蔵防御（設定不要・`workers.dev` と Free プランで常時有効）**
+   - Hono 標準の `secureHeaders`（`script-src 'self'` の厳格 CSP・`X-Frame-Options: DENY`・`nosniff`・`Permissions-Policy`・HTTPS 時 HSTS）、`csrf`（クロスサイト送信の拒否）、`bodyLimit`（通常 API 2MB / アップロード・移行 50MB）
+   - `/.env`・`/.git`・`/wp-*`・パストラバーサル等のスキャナー探索を D1 に触れず 404 で即遮断
+   - ログイン失敗（15分あたり IP 30回・アカウント 10回）、新規登録、パスワード再設定、公開共有リンクへのアクセスを D1 でレート制限（期限切れレコードは毎時 Cron で自動掃除）
+2. **Cloudflare WAF（独自ドメイン運用向け・任意）**
+   - 独自ドメインで運用する場合は、Cloudflare ダッシュボードから Free プランの WAF Custom Rules / Rate Limiting Rules を追加すると Worker 到達前にエッジ遮断できます（外部トークンを渡す独自スクリプトは同梱していません）。
+3. **GitHub 自動セキュリティ監査**
+   - 独自 oxlint セキュリティルール（`require-route-auth` / `use-route-guard` / `no-silent-catch`）、CodeQL、Dependency Review、OpenSSF Scorecard、Dependabot、リリース成果物の GitHub Artifact Attestations を常時実行しています。
+
 ### Cloudflare 運用コスト目安
 
 | サービス                | Free プラン            | Workers Paid ($5/月)                      |
@@ -403,7 +427,7 @@ Secret を省略できるのは、`GITHUB_WEBHOOK_SECRET` を設定した環境�
 
 ## 既知の制限
 
-- **パスワードログインの試行回数を制限していません。** 2段階認証の確認コードは、誤りが続くと 15 分止まります。パスワードの総当たりは、Cloudflare の Rate Limiting ルールで `/api/auth/login` を制限して防いでください。
+- **レート制限は D1 ベースで標準動作します。** 2段階認証の確認コードは誤りが続くと 15 分止まり、パスワードログイン・新規登録・パスワード再設定・公開共有リンクも D1 で試行回数を制限しています。独自ドメイン運用で Worker 到達前にエッジ遮断したい場合は、Cloudflare ダッシュボードの WAF / Rate Limiting ルールを併用できます。
 - **SAML には対応していません。** SSO は OpenID Connect だけです。ID トークンは、トークンエンドポイントから TLS で直接受け取ったものだけを使い、iss・aud・nonce・有効期限・`email_verified` を検証します。署名は検証しません（OpenID Connect Core 3.1.3.7 が認める方法です）。
 - **SSO はユーザーを作りません。** IdP が確認したメールアドレスと同じアドレスの、有効なアカウントだけがログインできます。ユーザーは管理者が追加するか、SCIM で作成します。
 - **受信メールは、差出人アドレスをメール基盤の検証結果のまま信用します。** 差出人を偽装できる経路で受信ドメインを運用しないでください。

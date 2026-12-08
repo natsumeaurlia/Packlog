@@ -17,6 +17,7 @@ import {
   toggleAnchoredMenu,
 } from '../api.ts';
 import type { ApiData } from '../api.ts';
+import { makeSearchable } from '../searchable-select.ts';
 
 interface IssueFilter {
   [key: string]: string | number;
@@ -327,13 +328,42 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
     const startNum = total === 0 ? 0 : (filter.page - 1) * pageSize + 1;
     const endNum = Math.min(total, filter.page * pageSize);
 
+    // At most 9 page numbers, centred on the current page, with ... where more pages lie beyond them.
+    const firstPage = Math.max(1, Math.min(filter.page - 4, totalPages - 8));
+    const lastPage = Math.min(totalPages, firstPage + 8);
     const pageButtons: string[] = [];
-    for (let p = 1; p <= Math.min(totalPages, 9); p++) {
+    if (filter.page > 1) {
+      pageButtons.push(`<button type="button" class="page-dot-btn" data-page="${filter.page - 1}">‹ 前へ</button>`);
+    }
+    if (firstPage > 1) pageButtons.push('<span class="page-ellipsis">...</span>');
+    for (let p = firstPage; p <= lastPage; p++) {
       pageButtons.push(`<button type="button" class="page-dot-btn ${p === filter.page ? 'active' : ''}" data-page="${p}">${p}</button>`);
     }
+    if (lastPage < totalPages) pageButtons.push('<span class="page-ellipsis">...</span>');
     if (filter.page < totalPages) {
       pageButtons.push(`<button type="button" class="page-dot-btn" data-page="${filter.page + 1}">次へ ›</button>`);
     }
+
+    // Backlog shows the same bar above and below the table.
+    const toolbarHtml = (placement: 'top' | 'bottom') => `
+      <div class="issues-toolbar-row issues-toolbar-${placement}">
+        <div class="flex items-center gap-3" style="flex-wrap:wrap;">
+          <span class="text-sm">全 <strong>${total}</strong> 件中 ${startNum} 件 〜 ${endNum} 件を表示</span>
+          <div class="pagination-bar">${pageButtons.join('')}</div>
+          ${
+            bulkMode && selectedIds.size > 0
+              ? `<button type="button" class="btn btn-primary btn-xs" data-issues-action="bulk-edit">${ICONS.edit} 選択中 (${selectedIds.size}件) を編集</button>`
+              : ''
+          }
+        </div>
+        <div class="flex items-center gap-2" style="position:relative;">
+          <button type="button" class="btn-pill ${bulkMode ? 'active' : ''}" data-issues-action="toggle-bulk">${ICONS.bulk} まとめて操作</button>
+          <button type="button" class="btn-pill" data-issues-action="batch-create">${ICONS.upload} 一括登録</button>
+          <button type="button" class="btn-pill" data-issues-action="columns">${ICONS.sliders} 表示設定</button>
+          <button type="button" class="btn-circle" data-issues-action="more" title="エクスポート・その他">${ICONS.dots}</button>
+        </div>
+      </div>
+    `;
 
     const renderIssueRow = (i: ApiData, isChildRow = false) => {
       const overdue = isOverdue(i.due_date, i.is_closed);
@@ -448,7 +478,11 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
             </div>
             <div class="filter-field">
               <label for="f-cat">カテゴリー</label>
-              <select class="form-control" id="f-cat"><option value=""></option>${optionsHtml(meta.categories, filter.categoryId)}</select>
+              <select class="form-control" id="f-cat">
+                <option value=""></option>
+                <option value="none" ${filter.categoryId === 'none' ? 'selected' : ''}>未設定</option>
+                ${optionsHtml(meta.categories, filter.categoryId)}
+              </select>
             </div>
             <div class="filter-field">
               <label for="f-ms">マイルストーン</label>
@@ -499,24 +533,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         </div>
       </div>
 
-      <!-- Pagination & Actions Bar (Exact Match to 04-issues-list.png!) -->
-      <div class="issues-toolbar-row">
-        <div class="flex items-center gap-3" style="flex-wrap:wrap;">
-          <span class="text-sm">全 <strong>${total}</strong> 件中 ${startNum} 件 〜 ${endNum} 件を表示</span>
-          <div class="pagination-bar">${pageButtons.join('')}</div>
-          ${
-            bulkMode && selectedIds.size > 0
-              ? `<button type="button" class="btn btn-primary btn-xs" id="open-bulk-btn">${ICONS.edit} 選択中 (${selectedIds.size}件) を編集</button>`
-              : ''
-          }
-        </div>
-        <div class="flex items-center gap-2" style="position:relative;">
-          <button type="button" class="btn-pill ${bulkMode ? 'active' : ''}" id="toggle-bulk-mode">${ICONS.bulk} まとめて操作</button>
-          <button type="button" class="btn-pill" id="open-batch-create">${ICONS.upload} 一括登録</button>
-          <button type="button" class="btn-pill" id="open-col-settings">${ICONS.sliders} 表示設定</button>
-          <button type="button" class="btn-circle" id="open-issues-more" title="エクスポート・その他">${ICONS.dots}</button>
-        </div>
-      </div>
+      ${toolbarHtml('top')}
 
       <div class="issues-split-wrap">
         <div class="issues-main-col card">
@@ -546,6 +563,8 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         </div>
         <div id="issue-slideover-host"></div>
       </div>
+
+      ${toolbarHtml('bottom')}
     `;
 
     // Bind filter controls
@@ -583,6 +602,13 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           load();
         };
     };
+    const searchable = (sel: string, avatarColors?: Map<string, string>) => {
+      const el = container.querySelector<HTMLSelectElement>(sel);
+      if (el) makeSearchable(el, avatarColors);
+    };
+    searchable('#f-ms');
+    searchable('#f-assignee', new Map(meta.members.map((m: ApiData) => [String(m.id), m.avatar_color])));
+
     bindSel('#f-type', 'issueTypeId');
     bindSel('#f-cat', 'categoryId');
     bindSel('#f-ms', 'milestoneId');
@@ -641,24 +667,28 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
 
     // Pagination
     container.querySelectorAll<HTMLElement>('[data-page]').forEach((b) => {
-      b.onclick = () => {
+      const fromBottom = !!b.closest('.issues-toolbar-bottom');
+      b.onclick = async () => {
         filter.page = Number(b.dataset.page);
-        load();
+        await load();
+        // The next page is read from its first row, as after Backlog's page load, not from the bar below the table.
+        if (fromBottom) window.scrollTo({ top: 0 });
       };
     });
 
-    // Toolbar actions
-    container.querySelector<HTMLElement>('#toggle-bulk-mode')!.onclick = () => {
+    // Toolbar actions, the same in the bar above and below the table
+    const onAction = (action: string, handler: (e: MouseEvent) => void) =>
+      container.querySelectorAll<HTMLElement>(`[data-issues-action="${action}"]`).forEach((b) => (b.onclick = handler));
+    onAction('toggle-bulk', () => {
       bulkMode = !bulkMode;
       if (!bulkMode) selectedIds.clear();
       load();
-    };
-    const bulkBtn = container.querySelector<HTMLElement>('#open-bulk-btn');
-    if (bulkBtn) bulkBtn.onclick = openBulkModal;
-    container.querySelector<HTMLElement>('#open-batch-create')!.onclick = openBatchCreateModal;
+    });
+    onAction('bulk-edit', openBulkModal);
+    onAction('batch-create', openBatchCreateModal);
 
     // Column display settings dropdown
-    container.querySelector<HTMLElement>('#open-col-settings')!.onclick = (e: MouseEvent) => {
+    onAction('columns', (e: MouseEvent) => {
       const colNames = {
         category: 'カテゴリー',
         priority: '優先度',
@@ -691,10 +721,10 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           load();
         };
       });
-    };
+    });
 
     // More menu (CSV Export / JSON Export)
-    container.querySelector<HTMLElement>('#open-issues-more')!.onclick = (e: MouseEvent) => {
+    onAction('more', (e: MouseEvent) => {
       toggleAnchoredMenu(
         e,
         `<div class="dropdown-header"><span>出力・エクスポート</span></div>
@@ -702,7 +732,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         <a href="/api/projects/${encodeURIComponent(projectKey)}/export/json" class="dropdown-item"><span class="dd-icon">${ICONS.package}</span>プロジェクトJSON出力</a>`,
         '210px'
       );
-    };
+    });
 
     // Sort buttons
     container.querySelectorAll<HTMLElement>('th button[data-sort]').forEach((btn) => {

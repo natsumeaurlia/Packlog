@@ -57,10 +57,14 @@ export const GET = defineHandler(async (c) => {
     if (v === 'unassigned' && col === 'i.assignee_id') {
       where.push('i.assignee_id IS NULL');
     } else if (v) {
-      const nums = v.split(',').map(Number).filter(Boolean);
-      if (nums.length) {
-        where.push(`${col} IN (SELECT value FROM json_each(?))`);
-        params.push(JSON.stringify(nums));
+      const tokens = v.split(',');
+      const nums = tokens.map(Number).filter(Boolean);
+      // `none` stands for 未設定, as in the cross-project search.
+      const terms = nums.length ? [`${col} IN (SELECT value FROM json_each(?))`] : [];
+      if (col === 'i.category_id' && tokens.includes('none')) terms.push(`${col} IS NULL`);
+      if (terms.length) {
+        where.push(`(${terms.join(' OR ')})`);
+        if (nums.length) params.push(JSON.stringify(nums));
       }
     }
   }

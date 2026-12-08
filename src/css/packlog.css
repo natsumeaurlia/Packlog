@@ -1945,6 +1945,135 @@ textarea.form-control {
   border-color: var(--selected-bg);
   color: #fff;
 }
+.page-ellipsis {
+  padding: 0 2px;
+  color: #888;
+  font-size: 12px;
+}
+.issues-toolbar-row.issues-toolbar-bottom {
+  margin: 10px 0 0;
+}
+/* Menus of the bar below the table open upward, toward the table. */
+.issues-toolbar-bottom .dropdown-menu {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+/* Searchable select: a box like a select that opens a panel with a search field over the choices. */
+.ss {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.ss-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 32px;
+  text-align: left;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='7'%3E%3Cpath d='M0 0h12L6 7z' fill='%23707070'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+  background-size: 12px 7px;
+}
+.ss-trigger[aria-expanded='true'] {
+  border-color: #4caf93;
+  box-shadow: 0 0 0 2px rgba(76, 175, 147, 0.16);
+}
+.ss-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.ss-value .avatar-sm {
+  width: 20px;
+  height: 20px;
+  font-size: 10px;
+}
+.ss-value-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ss-clear {
+  display: inline-flex;
+  color: #888;
+  border-radius: 50%;
+}
+.ss-clear:hover {
+  color: #333;
+  background: #eee;
+}
+.ss-clear svg {
+  width: 13px;
+  height: 13px;
+}
+.dropdown-menu.ss-panel {
+  top: calc(100% + 4px);
+  width: 100%;
+  min-width: 240px;
+  max-height: none;
+  overflow: hidden;
+  padding: 0;
+}
+.ss-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px;
+  padding: 0 8px;
+  border: 1px solid var(--border-input);
+  border-radius: 4px;
+  color: #777;
+}
+.ss-search:focus-within {
+  border-color: #4caf93;
+}
+.ss-search input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  border: 0;
+  outline: none;
+  font-size: 13px;
+  background: transparent;
+}
+.ss-options {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 6px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+.ss-options li[role='option'] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 6px;
+  padding: 7px 8px;
+  border-radius: 4px;
+  font-size: 13px;
+  cursor: pointer;
+}
+/* `display: flex` above would otherwise show the options the search filtered out. */
+.ss-options li[hidden] {
+  display: none;
+}
+.ss-options li[role='option'].active {
+  background: #edf4f0;
+}
+.ss-options li[role='option'][aria-selected='true'] {
+  font-weight: 700;
+}
+.ss-empty {
+  padding: 14px;
+  text-align: center;
+  color: var(--text-subtle);
+  font-size: 12px;
+}
 
 .table-scroll-region {
   overflow-x: auto;

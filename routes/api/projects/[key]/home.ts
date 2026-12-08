@@ -12,6 +12,7 @@ type MilestoneStat = Pick<MilestoneRow, 'id' | 'name' | 'start_date' | 'release_
   closed_count: number | null;
 };
 type CategoryStat = Pick<CategoryRow, 'id' | 'name'> & { total_count: number; closed_count: number | null };
+type Counts = { total_count: number; closed_count: number };
 type HomeMember = Pick<UserRow, 'id' | 'name' | 'avatar_color'> & Pick<ProjectMemberRow, 'role'>;
 type Burndown = {
   milestone: MilestoneStat;
@@ -153,6 +154,7 @@ export const GET = defineHandler(async (c) => {
   const statusTotals = new Map<number, number>();
   const milestoneTotals = new Map<number, { total: number; closed: number }>();
   const categoryTotals = new Map<number, { total: number; closed: number }>();
+  const uncategorized: Counts = { total_count: 0, closed_count: 0 };
 
   for (const row of issueAggRes.results as IssueStatAggRow[]) {
     const cnt = Number(row.cnt) || 0;
@@ -169,6 +171,9 @@ export const GET = defineHandler(async (c) => {
       cur.total += cnt;
       if (isClosed) cur.closed += cnt;
       categoryTotals.set(row.category_id, cur);
+    } else {
+      uncategorized.total_count += cnt;
+      if (isClosed) uncategorized.closed_count += cnt;
     }
   }
 
@@ -191,6 +196,7 @@ export const GET = defineHandler(async (c) => {
     statusStats,
     milestoneStats: msList,
     categoryStats,
+    uncategorized,
     members: membersRes.results as HomeMember[],
     burndown,
     activities: (activitiesRes.results as ActivityFeedRow[]).map((a) => ({

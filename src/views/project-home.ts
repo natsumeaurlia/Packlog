@@ -92,18 +92,17 @@ export async function renderProjectHome(container: HTMLElement, projectKey: stri
           .join('')
       : '<div style="padding:16px;" class="text-sm text-muted">マイルストーンは未登録です</div>';
 
-    const catList = data.categoryStats.length
-      ? data.categoryStats
-          .map(
-            (c: ApiData) => `
-            <div class="flex justify-between items-center" style="padding:9px 16px;border-bottom:1px solid #ececec;">
-              <a href="/projects/${esc(projectKey)}/issues?categoryId=${c.id}" data-nav="/projects/${esc(projectKey)}/issues?categoryId=${c.id}" style="font-weight:600;">${esc(c.name)}</a>
-              <span class="text-xs text-muted">${c.closed_count || 0} / ${c.total_count || 0} 完了</span>
-            </div>
-          `
-          )
-          .join('')
-      : '<div style="padding:16px;" class="text-sm text-muted">カテゴリーは未登録です</div>';
+    const catRow = (categoryId: string | number, name: string, closed: number, total: number) => `
+      <div class="flex justify-between items-center" style="padding:9px 16px;border-bottom:1px solid #ececec;">
+        <a href="/projects/${esc(projectKey)}/issues?categoryId=${categoryId}" data-nav="/projects/${esc(projectKey)}/issues?categoryId=${categoryId}" style="font-weight:600;">${esc(name)}</a>
+        <span class="text-xs text-muted">${closed || 0} / ${total || 0} 完了</span>
+      </div>
+    `;
+    const catList =
+      (data.categoryStats.length
+        ? data.categoryStats.map((c: ApiData) => catRow(c.id, c.name, c.closed_count, c.total_count)).join('')
+        : '<div style="padding:16px;" class="text-sm text-muted">カテゴリーは未登録です</div>') +
+      (data.uncategorized.total_count > 0 ? catRow('none', '未設定', data.uncategorized.closed_count, data.uncategorized.total_count) : '');
 
     container.innerHTML = `
       <div class="project-home-grid">

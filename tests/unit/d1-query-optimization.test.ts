@@ -259,7 +259,19 @@ describe('D1 query optimization & index plans', () => {
     assert.deepEqual({ total: m1.total_count, closed: m1.closed_count }, { total: 3, closed: 1 });
     assert.deepEqual({ total: mEmpty.total_count, closed: mEmpty.closed_count }, { total: 0, closed: 0 });
     assert.equal(home.data.categoryStats.find((c: { name: string }) => c.name === 'CatEmpty').total_count, 0);
+    assert.deepEqual(home.data.uncategorized, { total_count: 1, closed_count: 0 });
     assert.equal(home.data.burndown.remaining, 2);
+
+    // The 未設定 row of the home links to `categoryId=none`, alone or with category ids.
+    const listKeys = async (query: string) =>
+      (
+        await app.request(`/api/projects/HOM/issues?statusId=&${query}`, { headers: { Cookie: `packlog_session=${adminToken}` } })
+      ).data.issues
+        .map((i: { issue_key: string }) => i.issue_key)
+        .sort();
+    assert.deepEqual(await listKeys('categoryId=none'), ['HOM-3']);
+    assert.deepEqual(await listKeys('categoryId=1,none'), ['HOM-1', 'HOM-2', 'HOM-3']);
+    assert.deepEqual(await listKeys('categoryId=2'), []);
 
     // 2. Search sargable date ranges + nullable sort + API key middleware path
     const searchDated = await app.request('/api/search/issues?createdSince=2026/12/06&createdUntil=2026/12/06&sort=assignee&order=asc', {

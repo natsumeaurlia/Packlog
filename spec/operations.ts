@@ -493,7 +493,9 @@ const SECTIONS = [
         keyword: str('キー・件名・詳細に含まれる文字列'),
         statusId: lk('string', '状態。カンマ区切りで複数指定可。not_closed で完了以外', 'status', 'status', { keep: ['not_closed'] }),
         issueTypeId: lk('string', '種別。カンマ区切りで複数指定可', 'issueType', 'issue_type'),
-        categoryId: lk('string', 'カテゴリー。カンマ区切りで複数指定可', 'category', 'category'),
+        categoryId: lk('string', 'カテゴリー。カンマ区切りで複数指定可。none でカテゴリー未設定', 'category', 'category', {
+          keep: ['none'],
+        }),
         milestoneId: lk('string', 'マイルストーン。カンマ区切りで複数指定可', 'milestone', 'milestone'),
         assigneeId: lk('string', '担当者。カンマ区切りで複数指定可。unassigned で担当者なし', 'user', 'assignee', { keep: ['unassigned'] }),
         priorityId: lk('string', '優先度。カンマ区切りで複数指定可', 'priority', 'priority'),

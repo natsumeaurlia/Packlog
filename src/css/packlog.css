@@ -2058,6 +2058,10 @@ textarea.form-control {
   font-size: 13px;
   cursor: pointer;
 }
+/* `display: flex` above would otherwise show the options the search filtered out. */
+.ss-options li[hidden] {
+  display: none;
+}
 .ss-options li[role='option'].active {
   background: #edf4f0;
 }

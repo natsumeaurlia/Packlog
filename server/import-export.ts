@@ -1,11 +1,8 @@
 import { DEFAULT_ISSUE_TYPES, DEFAULT_STATUSES } from './db.ts';
 import { isValidHexColor, nowSql, sanitizeProjectKey } from './http.ts';
 import type { AuthUser, RequestBody, UserRole, UserRow } from './types.ts';
-import { DEFAULT_THEME } from './themes.ts';
+import { DEFAULT_THEME, isThemeId } from './themes.ts';
 import { AVATAR_COLORS, validEmail } from './users.ts';
-
-/** Backlog API v2 payloads; only the fields read by the importer are relied on. */
-export type BacklogJson = any;
 
 export interface ImportedProject {
   project: { id: number; project_key: string; name: string };
@@ -26,16 +23,6 @@ export interface BundleUser {
 export interface UserLinks {
   byRef: Map<string, number>;
   invited: number;
-}
-
-/** A Backlog API v2 user as a bundle user. Backlog's guest roles (5 and 6) become Tasklog guests. */
-export function backlogBundleUser(u: BacklogJson): BundleUser {
-  return {
-    ref: String(u.id),
-    name: u.name || u.userId || String(u.id),
-    email: String(u.mailAddress || '').toLowerCase(),
-    role: u.roleType === 5 || u.roleType === 6 ? 'guest' : 'member',
-  };
 }
 
 /** Reads the `users` of one project bundle. Entries without a ref are dropped. */
@@ -174,25 +161,6 @@ async function usersByUniqueName(db: D1Database): Promise<Map<string, number>> {
   return byName;
 }
 
-export function normalizeBacklogDomain(raw: unknown): string {
-  let d = String(raw || '')
-    .trim()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '');
-  if (!d) return '';
-  return d;
-}
-
-export async function backlogGet(domain: string, path: string, apiKey: string): Promise<BacklogJson> {
-  const sep = path.includes('?') ? '&' : '?';
-  const url = `https://${domain}/api/v2${path}${sep}apiKey=${encodeURIComponent(apiKey)}`;
-  const res = await fetch(url, { headers: { 'User-Agent': 'Tasklog-Migrator/1.0' } });
-  if (!res.ok) {
-    throw new Error(`Backlog API Error (${res.status}): ${(await res.text()).slice(0, 200)}`);
-  }
-  return res.json();
-}
-
 export async function importTasklogBundle(
   db: D1Database,
   importer: AuthUser,
@@ -235,7 +203,7 @@ export async function importTasklogBundle(
       projName,
       String(p.description || ''),
       /^#[0-9a-fA-F]{6}$/.test(String(p.icon_color)) ? p.icon_color : '#4655C4',
-      typeof p.theme === 'string' && p.theme ? p.theme : DEFAULT_THEME,
+      isThemeId(p.theme) ? p.theme : DEFAULT_THEME,
       flag(p.chart_enabled),
       flag(p.subtasking_enabled),
       flag(p.wiki_enabled),
@@ -478,7 +446,7 @@ export async function importTasklogBundle(
         .prepare(
           "INSERT OR IGNORE INTO wikis (project_id, name, content, tags_json, version, created_by, updated_by) VALUES (?, 'Home', ?, '[]', 1, ?, ?)"
         )
-        .bind(projectId, `# ${projName}\n\nBacklogから移行されたプロジェクトです。`, userId, userId)
+        .bind(projectId, `# ${projName}\n\nインポートされたプロジェクトです。`, userId, userId)
     );
   }
   await db.batch(followUpStmts);

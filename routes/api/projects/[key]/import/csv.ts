@@ -51,7 +51,7 @@ function parseCsvRows(text: string): string[][] {
   return rows;
 }
 
-/** The header names each issue column is read from: Tasklog's own CSV export and Backlog's. */
+/** Accepted header names for each issue column (Japanese and English). */
 const COLUMNS = {
   key: ['キー', 'Key', 'key', 'issue_key'],
   summary: ['件名', 'Summary', 'summary'],
@@ -76,7 +76,7 @@ function csvDate(text: string): string | null {
   return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : null;
 }
 
-// Import a CSV of issues (Tasklog's CSV export or Backlog's) into an existing project
+// Import a CSV of issues into an existing project
 export const POST = defineHandler(async (c) => {
   const { request, env } = apiContext(c);
   const { denied, user, project } = await requireProject(c);
@@ -138,7 +138,7 @@ export const POST = defineHandler(async (c) => {
   const lookup = (r: string[], at: number, ids: Map<string, number>, label: string) => {
     const value = pick(r, at);
     if (!value) return null;
-    // A Backlog cell may list several categories; the first one this project knows is used.
+    // A cell may list several comma-separated categories; the first one this project knows is used.
     const id =
       value
         .split(/\s*,\s*/)

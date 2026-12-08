@@ -22,7 +22,7 @@ Cloudflare Workers + D1 + R2 のみで完結する軽量構成を採用し、**�
 ## 主な機能
 
 - **画面と操作**:
-  - 既定のインディゴほか全10色（フレッシュグリーン・クラシックグリーン・チャコール・ローズ・ネイビー・スカイブルー・フォレスト・ラベンダー・ウォームオレンジ）をプロジェクトごとに選べ、左上のロゴ・ボタン・リンク・サイドバーの選択項目に反映されます
+  - 既定のインディゴほか全10色（ティール・エメラルド・チャコール・ローズ・ネイビー・スカイブルー・フォレスト・ラベンダー・ウォームオレンジ）をプロジェクトごとに選べ、左上のロゴ・ボタン・リンク・サイドバーの選択項目に反映されます
   - 200px のサイドバーや画面下に固定されたコメント欄、スクロールしても残る課題の見出しで迷わず操作できます
   - 期限切れの印や種別・状態のラベルで状況を把握でき、/・p・c・? のキーボードショートカットにも対応します
 - **複数プロジェクト＆横断ビュー**:
@@ -72,44 +72,29 @@ Cloudflare Workers + D1 + R2 のみで完結する軽量構成を採用し、**�
 
 ---
 
-## Backlog からのデータ移行（4通りの方法）
+## データのインポート・エクスポート
 
-全プロジェクト・全課題・全コメント・全 Wiki をまとめて移せるように、Tasklog では **同梱の Chrome 拡張機能** を含む 4 通りの移行手段を提供しています。
+Tasklog は、プロジェクト全体の JSON 入出力、課題 CSV のインポート、および REST API / CLI による一括投入に対応しています。
 
-### 1. 同梱 Chrome 拡張機能（おすすめ・1クリック移行）
+### 1. プロジェクト JSON のエクスポート・インポート
 
-`bun run build:extension` でビルドした [`chrome-extension/`](chrome-extension/README.md) を Chrome / Edge / Brave に「パッケージ化されていない拡張機能を読み込む」で追加します。
+**プロジェクト設定 → インポート・エクスポート**（または `GET /api/projects/{project}/export/json`）から、プロジェクトのポータブル JSON（`tasklog-export-v1`）を書き出せます。設定、テーマ、機能スイッチ、カスタム属性、完了理由、課題とコメント、変更履歴、関連課題、Wiki、メンバーと権限を出力します。添付ファイルの中身、ドキュメント、共有ファイル、テンプレート、Webhook、Git 連携は含みません。
 
-- ログイン中の Backlog タブからドメイン・プロジェクトを自動検出（**完全読取専用**）
-- 複数プロジェクト一括エクスポート（課題・親子関係・全コメント・状態の変更履歴・種別・カテゴリー・マイルストーン・Wiki）。1 プロジェクト 20,000 件までで、取得できなかったものは警告に表示します
-- ローカル JSON 保存、または Tasklog API キー (`pk_...`) による **1クリック直接移行** に対応
+単体プロジェクト形式（`tasklog-export-v1`）および複数プロジェクト形式（`tasklog-space-export-v1`）の JSON は、同画面または `POST /api/migration/json/import` から取り込めます。
 
-### 2. Backlog API v2 直接インポート（Web UI から）
+- どのインポートでも、取り込んだ課題について Webhook は送りません。
+- 課題の登録者とコメントの投稿者を元のユーザーにできるのは、スペース管理者がインポートしたときだけです。スペース管理者でないユーザーがインポートすると、登録者と投稿者はインポートした本人になります。担当者と参加メンバーは、どちらの場合もユーザーの紐付けに従います。
 
-Tasklog の **プロジェクト設定 → Backlog移行・出力** からドメイン＋Backlog API キーを入力して直接移行。移すのは課題 500 件と Wiki 50 ページまでで、コメントと添付ファイルは移しません。省いたものは結果画面に表示します。全件を移すときは 1 か 3 を使ってください。
+### 2. 課題 CSV インポート
 
-### 3. CLI エクスポーター (`scripts/export-backlog.ts`)
+**プロジェクト設定 → インポート・エクスポート** または `POST /api/projects/{project}/import/csv` から、課題データを既存プロジェクトへ追加取り込みできます。Web UI で CSV ファイルを選択した場合は UTF-8 と Shift_JIS を自動判定して読み込み、API へ直接送る場合は JSON の `csv` フィールドに UTF-8 文字列を渡します。
 
-```bash
-BACKLOG_DOMAIN=example.backlog.com \
-BACKLOG_API_KEY=your_backlog_api_key \
-BACKLOG_PROJECT_KEY=PROJ \
-node scripts/export-backlog.ts proj-export.json
-```
+- 読む列: キー、件名（必須）、詳細、種別、状態、優先度、完了理由、担当者、カテゴリー、マイルストーン、開始日、期限日、予定時間、実績時間、親課題、カスタム属性（日本語・英語の列名に対応）
+- 使えなかった値と行、知らない列は結果画面に表示します。
 
-出力された JSON を **プロジェクト設定 → Backlog移行・出力** からインポート。課題 10,000 件までと、その全コメント、Wiki を出力します。取得できなかったものは、実行の最後に一覧で表示します。
+### 3. REST API / `tasklog` CLI を用いた投入
 
-### 4. Backlog CSV インポート
-
-Backlog 課題一覧から出力した CSV をプロジェクトに追加取り込み可能。読む列は、キー、件名、詳細、種別、状態、優先度、完了理由、担当者、カテゴリー、マイルストーン、開始日、期限日、予定時間、実績時間、親課題、カスタム属性です。使えなかった値と行、知らない列は結果画面に表示します。
-
-### Tasklog 同士の移行（JSON エクスポート）
-
-**プロジェクト設定 → Backlog移行・出力** の JSON エクスポートは、設定、テーマ、機能スイッチ、カスタム属性、完了理由、課題とコメント、変更履歴、関連課題、Wiki、メンバーと権限を出力します。添付ファイルの中身、ドキュメント、共有ファイル、テンプレート、Webhook、Git 連携は含みません。
-
-どのインポートでも、取り込んだ課題について Webhook は送りません。
-
-課題の登録者とコメントの投稿者を元のユーザーにできるのは、スペース管理者がインポートしたときだけです。スペース管理者でないユーザーがインポートすると、登録者と投稿者はインポートした本人になります。担当者と参加メンバーは、どちらの場合もユーザーの紐付けに従います。
+外部ツールや独自スクリプトからの一括登録には、[REST API](#rest-api) または [`tasklog` CLI](#tasklog-cli) を利用できます。
 
 ---
 
@@ -217,7 +202,7 @@ bun run dev:seed
 
 ```bash
 bun test           # API・ビルド成果物・メール・シード・リントルールのテスト（開発サーバーを一時DBで自動起動）
-bun check          # サーバー / フロントエンド / Chrome 拡張機能の型チェック
+bun check          # サーバー / フロントエンドの型チェック
 bun lint           # oxlint（型情報を使うルールと lint/ の独自ルール）
 bun fmt            # 整形（確認だけなら bun fmt --check）
 bun run build      # 本番ビルド（bun run preview でビルド結果を確認）
@@ -244,7 +229,7 @@ bun run build:cli  # tasklog CLI を 1 ファイルにビルド（開発中は b
 `.github/workflows/ci.yml` が、プルリクエストと main への push で `bun lint`・`bun fmt --check`・`bun check`・ビルド・`bun test` を並列に実行します。
 
 - テストは 2 シャードに分かれ、main で記録したファイルごとの実行時間が均等になるように振り分けます。
-- プルリクエストでは、変更が import の追跡だけで影響を判定できるファイル（`tests/unit/`、`scripts/`、`chrome-extension/`、ドキュメント、`.oxlintrc.json`）に収まるときに限り、`bun test --changed` で影響するテストだけを実行します。それ以外の変更では全テストを実行します。
+- プルリクエストでは、変更が import の追跡だけで影響を判定できるファイル（`tests/unit/`、`scripts/`、ドキュメント、`.oxlintrc.json`）に収まるときに限り、`bun test --changed` で影響するテストだけを実行します。それ以外の変更では全テストを実行します。
 - `tests/api` と `tests/build` は、テストプロセスごとに開発サーバーと本番ビルドを 1 回だけ用意して共有します（`tests/helpers/server.ts`）。
 - セキュリティ自動監査として、CodeQL（`.github/workflows/codeql.yml`）、Dependency Review（`.github/workflows/dependency-review.yml`）、OpenSSF Scorecard（`.github/workflows/scorecard.yml`）、および Dependabot（`.github/dependabot.yml`）を実行します。
 
@@ -253,8 +238,8 @@ bun run build:cli  # tasklog CLI を 1 ファイルにビルド（開発中は b
 `.github/workflows/release.yml` が main への push ごとに [Release Please](https://github.com/googleapis/release-please) を実行します。
 
 - main のコミットメッセージ（`feat:`・`fix:`・`perf:` などの Conventional Commits）から、次の版番号と `CHANGELOG.md` を書いたリリース用プルリクエストを作り、更新し続けます。`feat:` は 2 つ目、`fix:` と `perf:` は 3 つ目の数字を上げ、`feat!:` のような破壊的変更は 1 つ目の数字を上げます。
-- リリース用プルリクエストをマージすると、タグ `vX.Y.Z` と GitHub のリリースができます。リリースには Chrome 拡張機能の zip、CLI の `tasklog.mjs`、本番ビルドアーカイブ `tasklog-dist-vX.Y.Z.tar.gz`、および `SHA256SUMS.txt` を添付し、`actions/attest-build-provenance` でビルド来歴証明（GitHub Artifact Attestations）を付与します。
-- 版番号は `package.json` と `cli/package.json` で揃えます。Chrome 拡張機能の版番号は、拡張機能を変えたときに `manifest.json` で上げます。
+- リリース用プルリクエストをマージすると、タグ `vX.Y.Z` と GitHub のリリースができます。リリースには CLI の `tasklog.mjs`、本番ビルドアーカイブ `tasklog-dist-vX.Y.Z.tar.gz`、および `SHA256SUMS.txt` を添付し、`actions/attest-build-provenance` でビルド来歴証明（GitHub Artifact Attestations）を付与します。
+- 版番号は `package.json` と `cli/package.json` で揃えます。
 - main へのマージは squash だけなので、プルリクエストのタイトルがそのまま main のコミットメッセージになります。タイトルは Conventional Commits の形式で書きます。
 - リリース用プルリクエストは GitHub Actions の標準の権限で作られるため、GitHub は CI を起動しません。変更は `CHANGELOG.md` と版番号だけなので、リポジトリ管理者が必須チェックを回避してマージします。
 
@@ -262,7 +247,6 @@ bun run build:cli  # tasklog CLI を 1 ファイルにビルド（開発中は b
 
 ```bash
 gh attestation verify tasklog.mjs --repo natsumeaurlia/Tasklog
-gh attestation verify tasklog-chrome-extension-vX.Y.Z.zip --repo natsumeaurlia/Tasklog
 sha256sum -c SHA256SUMS.txt
 ```
 
@@ -272,7 +256,7 @@ sha256sum -c SHA256SUMS.txt
 | ------------------------------ | -------------------------------------------------------------------------------------- |
 | `routes/api/**`                | API エンドポイント（ファイルパスが URL に対応する Void のファイルベースルーティング）  |
 | `middleware/00.security.ts`    | 共通エッジ防御（Hono `secureHeaders` / CSP / CSRF / `bodyLimit` / スキャナー探索遮断） |
-| `middleware/01.api.ts`         | API 共通処理（CORS・IP 制限・認証・2段階認証の必須化・監査ログ・エラー整形）           |
+| `middleware/01.api.ts`         | API 共通処理（IP 制限・認証・2段階認証の必須化・監査ログ・エラー整形）                 |
 | `server/`                      | ルートから使う共通ロジックと型                                                         |
 | `spec/`                        | API 定義（OpenAPI・API リファレンス・CLI・MCP ツールの元になるカタログ）               |
 | `cli/`                         | `tasklog` CLI（標準入出力の MCP サーバーを含む）                                       |
@@ -432,12 +416,6 @@ Secret を省略できるのは、`GITHUB_WEBHOOK_SECRET` を設定した環境�
 - **受信メールは、差出人アドレスをメール基盤の検証結果のまま信用します。** 差出人を偽装できる経路で受信ドメインを運用しないでください。
 
 連携後の設定（表示名、デフォルトブランチ、トークン、Webhook Secret、自動完了の有効・無効）は、Git タブの **連携設定** から変更できます。CLI では `tasklog repo add -p TASK owner/repo` / `tasklog repo edit -p TASK <ID> --default-branch main`、API では `PATCH /api/projects/{project}/git/repos/{repo}` です。トークンと Secret は保存後に画面や API へ返されません。
-
----
-
-## Backlog からの移行と商標
-
-Backlog は株式会社ヌーラボの製品であり、Tasklog とその開発者は同社と関係ありません。Backlog のデータを移す機能として、Chrome 拡張機能・Backlog API・CSV によるインポートを用意しています。
 
 ---
 

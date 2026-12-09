@@ -46,15 +46,16 @@ const unsafeInteger = (value: number) => Number.isInteger(value) && !Number.isSa
 
 /**
  * Whether `json_extract` gives back what binding the row's values stores, as the import did before the chunks: it
- * does for null, a string and a number, but not for a string with a lone surrogate, an integer past 2^53, a number or
- * boolean in a column of text the bundle filled as it was (`text`), an array (bound as bytes) or an object (refused).
+ * does for null, a string and a finite number, but not for a string with a lone surrogate, an integer past 2^53, a
+ * number such as `1e400` that parses as Infinity (JSON writes it as null), a number or boolean in a column of text the
+ * bundle filled as it was (`text`), an array (bound as bytes) or an object (refused).
  * A row that names an issue by such a key id is bound as the issue is, so the two find each other.
  */
 function sameThroughJson(row: object, text: ReadonlySet<string>): boolean {
   for (const [field, value] of Object.entries(row)) {
     if (value === null || value === undefined) continue;
     if (typeof value === 'string' && !LONE_SURROGATE.test(value)) continue;
-    if (typeof value === 'number' && !text.has(field) && !unsafeInteger(value)) continue;
+    if (typeof value === 'number' && Number.isFinite(value) && !text.has(field) && !unsafeInteger(value)) continue;
     return false;
   }
   return true;

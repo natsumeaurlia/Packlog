@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { seedDemoDataIfEmpty } from '../../db/seed.ts';
 import * as jsonImportRoute from '../../routes/api/migration/json/import.ts';
 import * as exportJsonRoute from '../../routes/api/projects/[key]/export/json.ts';
-import { utf8Length } from '../../server/import-bundle.ts';
+import { jsonChunks, utf8Length } from '../../server/import-bundle.ts';
 import type { Env } from '../../server/types.ts';
 import { createMemoryDb, seededApiKey } from '../helpers/memory-db.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
@@ -891,6 +891,11 @@ describe('importing a Tasklog JSON bundle', () => {
     const memberIds = members.map((m) => (m as { user_id: number }).user_id);
     assert.equal(memberIds.includes(gone), false);
     assert.equal(memberIds.includes(staying), true);
+  });
+
+  it('leaves a row with a number past what JSON writes, such as 1e400, to be bound as before instead of chunked as null', () => {
+    const huge = JSON.parse('1e400');
+    assert.deepEqual(jsonChunks([{ eh: 1.5 }, { eh: huge }]), ['[{"eh":1.5}]', { eh: huge }]);
   });
 
   it('computes UTF-8 byte lengths identically to TextEncoder across ASCII, CJK, surrogate pairs, and lone surrogates', () => {

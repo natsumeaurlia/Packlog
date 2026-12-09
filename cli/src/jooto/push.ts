@@ -167,7 +167,10 @@ export async function decideProject(
     if (action !== null) return action;
   }
   if ((await projectAt(transport, askedKey)) !== null)
-    return { action: 'stop', reason: `プロジェクトキー ${askedKey} は既に使われています。--target-key で別のキーを指定してください` };
+    return {
+      action: 'stop',
+      reason: `プロジェクトキー ${askedKey} は既に使われています。--target-key で別のキーを指定してください（複数のときは --project-key）`,
+    };
   return { action: 'new' };
 }
 

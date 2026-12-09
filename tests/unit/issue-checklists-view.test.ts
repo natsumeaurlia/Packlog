@@ -1,0 +1,94 @@
+import { describe, it } from 'bun:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+
+// Computed path keeps the root type check out of the client code, which has its own tsconfig with the DOM types.
+const viewModulePath = '../../src/views/issue-checklists.ts';
+
+type Dom = JSDOM['window'];
+type Input = InstanceType<Dom['HTMLInputElement']>;
+type Form = InstanceType<Dom['HTMLFormElement']>;
+type Item = { id: number; content: string; checked: boolean; assignee_id: number | null; assignee_name: string | null; due_date: string };
+type Answer = { status: number; data: unknown };
+
+const item = (id: number, extra: Partial<Item> = {}): Item => ({
+  id,
+  content: `項目${id}`,
+  checked: false,
+  assignee_id: null,
+  assignee_name: null,
+  due_date: '',
+  ...extra,
+});
+
+/**
+ * Mounts the section of one checklist with `items` in a jsdom page, over a stand-in server that applies a change as it
+ * arrives and holds its answer until the test lets it through. `refuse` answers a request with an error instead.
+ */
+async function withSection(items: Item[], run: (page: Awaited<ReturnType<typeof mount>>) => Promise<void>, refuse?: () => Answer) {
+  const { window } = new JSDOM('');
+  const g = globalThis as Record<string, unknown>;
+  const saved = { window: g.window, document: g.document, fetch: g.fetch, FormData: g.FormData };
+  const held: (() => void)[] = [];
+  const sent: { method: string; path: string; body: Record<string, unknown> }[] = [];
+  const answer = (path: string, body: Record<string, unknown>): Answer => {
+    const target = items.find((it) => path.endsWith(`/checklist-items/${it.id}`));
+    if (target) Object.assign(target, body);
+    if (path.endsWith('/items')) items.push(item(items.length + 1, { content: String(body.content) }));
+    return { status: 200, data: { checklists: [{ id: 1, title: '準備', items: structuredClone(items) }] } };
+  };
+  Object.assign(globalThis, {
+    window,
+    document: window.document,
+    FormData: window.FormData,
+    fetch: (path: string, init: { method: string; body?: string }) => {
+      const body = init.body ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+      sent.push({ method: init.method, path, body });
+      const { status, data } = refuse?.() ?? answer(path, body);
+      return new Promise((resolve) => held.push(() => resolve(Response.json(data, { status }))));
+    },
+  });
+  try {
+    await run(await mount(window, items, held, sent));
+  } finally {
+    Object.assign(globalThis, saved);
+  }
+}
+
+async function mount(window: Dom, items: Item[], held: (() => void)[], sent: unknown[]) {
+  const { mountIssueChecklists } = await import(viewModulePath);
+  const [host, addHost] = [window.document.createElement('div'), window.document.createElement('div')];
+  window.document.body.append(host, addHost);
+  mountIssueChecklists(host, addHost, 'TASK-1', [{ id: 1, title: '準備', items: structuredClone(items) }], [{ id: 1, name: '管理者' }]);
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  return {
+    window,
+    host,
+    sent,
+    box: (id: number) => host.querySelector<Input>(`[data-cl-check="${id}"]`)!,
+    click: (selector: string) => host.querySelector<InstanceType<Dom['HTMLElement']>>(selector)!.click(),
+    check(id: number) {
+      const box = host.querySelector<Input>(`[data-cl-check="${id}"]`)!;
+      box.checked = !box.checked;
+      box.dispatchEvent(new window.Event('change', { bubbles: true }));
+    },
+    submit: (form: Form) => form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })),
+    /** Lets the answers through, the newest first, until none is held. */
+    async answerNewestFirst() {
+      await flush();
+      while (held.length) {
+        held.pop()!();
+        await flush();
+      }
+    },
+  };
+}
+
+describe('the checklist section of an issue', () => {
+  it('keeps an assignee who is not a member of the project selected in the edit form', async () => {
+    await withSection([item(1, { assignee_id: 9, assignee_name: 'スペース管理者' })], async (page) => {
+      page.click('[data-cl-item-edit="1"]');
+      assert.equal(page.host.querySelector<InstanceType<Dom['HTMLSelectElement']>>('select[name="assignee_id"]')!.value, '9');
+    });
+  });
+});

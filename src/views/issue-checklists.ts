@@ -17,10 +17,12 @@ const doneCount = (list: ApiData) => (list.items || []).filter((it: ApiData) => 
 
 function itemHtml({ editing, members }: Section, it: ApiData): string {
   if (editing?.kind === 'item' && editing.id === it.id) {
+    // An assignee outside the members, such as a space admin, stays an option, so saving the content keeps them.
+    const outside = it.assignee_id && !members.some((m) => m.id === it.assignee_id) ? [{ id: it.assignee_id, name: it.assignee_name }] : [];
     return `<form class="flex items-center gap-2" data-cl-item-edit-form="${it.id}" style="padding:6px 16px;flex-wrap:wrap;">
           <input class="form-control" name="content" value="${esc(it.content)}" maxlength="1000" required style="flex:1;min-width:180px;" aria-label="項目の内容" />
           <select class="form-control" name="assignee_id" style="width:auto;" aria-label="担当者">
-            <option value="">担当者なし</option>${optionsHtml(members, it.assignee_id ?? '')}
+            <option value="">担当者なし</option>${optionsHtml([...members, ...outside], it.assignee_id ?? '')}
           </select>
           <input class="form-control" type="date" name="due_date" value="${esc(it.due_date || '')}" style="width:auto;" aria-label="期限日" />
           <input class="form-control issue-time-input" type="time" name="due_time" value="${esc(it.due_time || '')}" aria-label="期限時刻" ${it.due_time ? '' : 'hidden'} />

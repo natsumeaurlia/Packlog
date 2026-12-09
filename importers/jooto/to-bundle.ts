@@ -3,7 +3,6 @@ import type {
   BundleChecklist,
   BundleComment,
   BundleCustomField,
-  BundleIssue,
   BundleStatus,
   BundleUser,
   BundleWiki,
@@ -12,7 +11,7 @@ import type {
 import { emptyCounts } from './estimate.ts';
 import type { ImportCounts } from './estimate.ts';
 import { statusName, utcSql } from './model.ts';
-import type { JBoard, JDate, JList, JSourceKind, JStatus, JTask, JUser, JootoSnapshot } from './model.ts';
+import type { JBoard, JComment, JDate, JList, JSourceKind, JStatus, JTask, JUser, JootoSnapshot } from './model.ts';
 
 /** Choices the person importing makes, and what the server said about the people. */
 export interface MappingOptions {
@@ -158,32 +157,24 @@ function projectUsers(
   includeViewers: boolean
 ): { users: BundleUser[]; refs: Set<string>; excluded: string[] } {
   const roles = new Map(board.members.map((member) => [member.user_key, member.role]));
-  const referenced = new Set<string>(board.members.map((member) => member.user_key));
-  for (const task of board.tasks) {
-    for (const key of task.assignee_keys) referenced.add(key);
-    for (const key of task.follower_keys) referenced.add(key);
-    if (task.creator_key !== null) referenced.add(task.creator_key);
-    for (const checklist of task.checklists) {
-      for (const item of checklist.items) {
-        for (const key of item.assignee_keys) referenced.add(key);
-      }
-    }
-    for (const comment of task.comments) {
-      if (comment.author_key !== null) referenced.add(comment.author_key);
-    }
-    for (const attachment of task.attachments) {
-      if (attachment.owner_key !== null) referenced.add(attachment.owner_key);
-    }
-  }
-
+  const referenced = new Set([
+    ...board.members.map((member) => member.user_key),
+    ...board.tasks.flatMap((task) => [
+      ...task.assignee_keys,
+      ...task.follower_keys,
+      task.creator_key,
+      ...task.checklists.flatMap((checklist) => checklist.items.flatMap((item) => item.assignee_keys)),
+      ...task.comments.map((comment) => comment.author_key),
+      ...task.attachments.map((attachment) => attachment.owner_key),
+    ]),
+  ]);
   const out: BundleUser[] = [];
   const excluded: string[] = [];
   for (const key of referenced) {
-    const user = byKey.get(key);
+    const user = key === null ? undefined : byKey.get(key);
     if (!user) continue;
-    const boardRole = roles.get(key);
-    const viewer = user.org_role === 'viewer' || boardRole === 'viewer';
-    if (viewer && !includeViewers) {
+    const boardRole = roles.get(user.key);
+    if ((user.org_role === 'viewer' || boardRole === 'viewer') && !includeViewers) {
       excluded.push(user.display_name || user.name);
       continue;
     }
@@ -198,192 +189,215 @@ function projectUsers(
   return { users: out, refs: new Set(out.map((user) => user.ref)), excluded };
 }
 
-/** Maps one Jooto project to the bundle that creates it in Tasklog, with the attachments to send after it. */
-export function boardToImport(snapshot: Pick<JootoSnapshot, 'source' | 'users'>, board: JBoard, options: MappingOptions): ProjectImport {
-  const warnings: string[] = [];
-  const userByKey = new Map(snapshot.users.map((user) => [user.key, user]));
-  const people = projectUsers(board, userByKey, options.includeViewers ?? false);
-  const nameOf = (key: string): string | undefined => {
-    const user = userByKey.get(key);
-    return user ? user.display_name || user.name : undefined;
-  };
-  const ref = (key: string | null): string | null => (key !== null && people.refs.has(key) ? key : null);
-  const refs = (keys: readonly string[]): string[] => keys.filter((key) => people.refs.has(key));
+/** `{ color }` in upper case when a colour is `#RRGGBB`, else nothing. */
+const colorOf = (color: string | null) => (color && /^#[0-9a-fA-F]{6}$/.test(color) ? { color: color.toUpperCase() } : {});
 
+/** One status per open list in list order, closed as decided, and one more for archived tasks when there are any. */
+function statusesOf(board: JBoard, options: MappingOptions) {
   const lists = [...board.lists].sort((a, b) => a.position - b.position);
   const openLists = lists.filter((list) => !list.archived);
-  const statusNames = uniqueNames(openLists.map((list) => list.name));
-  const statusOf = new Map(openLists.map((list, i) => [list.key, statusNames[i]]));
+  const names = uniqueNames(openLists.map((list) => list.name));
   const listByKey = new Map(lists.map((list) => [list.key, list]));
   const decisions = new Map(lists.map((list) => [list.key, closedDecision(board.title, list, options)]));
   const isArchived = (task: JTask): boolean => task.archived || (listByKey.get(task.list_key)?.archived ?? false);
-  const archiveStatus = board.tasks.some(isArchived) ? uniqueNames([ARCHIVE_STATUS], new Set(statusNames))[0] : null;
-  for (const task of board.tasks) {
-    if (!listByKey.has(task.list_key)) warnings.push(`タスク「${task.title}」のリストが見つからないため、先頭の状態に入れます`);
-  }
-
+  const archiveStatus = board.tasks.some(isArchived) ? uniqueNames([ARCHIVE_STATUS], new Set(names))[0] : null;
   const statuses: BundleStatus[] = openLists.map((list, i) => ({
-    name: statusNames[i],
-    ...(list.color && /^#[0-9a-fA-F]{6}$/.test(list.color) ? { color: list.color.toUpperCase() } : {}),
+    name: names[i],
+    ...colorOf(list.color),
     is_closed: decisions.get(list.key)?.closed ? 1 : 0,
     hidden_on_board: 0,
   }));
   if (archiveStatus !== null) statuses.push({ name: archiveStatus, color: ARCHIVE_COLOR, is_closed: 1, hidden_on_board: 1 });
+  const statusOf = new Map(openLists.map((list, i) => [list.key, names[i]]));
+  return { lists, listByKey, decisions, isArchived, statuses, statusOf, firstStatus: names.at(0) ?? '', archiveStatus };
+}
 
+/** One category per label, in label order. */
+function categoriesOf(board: JBoard) {
   const labels = [...board.labels].sort((a, b) => a.position - b.position);
-  const categoryNames = uniqueNames(labels.map((label) => label.name));
-  const categoryOf = new Map(labels.map((label, i) => [label.key, categoryNames[i]]));
-  const labelName = new Map(labels.map((label) => [label.key, label.name]));
-  const categories: BundleCategory[] = labels.map((label, i) => ({
-    name: categoryNames[i],
-    ...(label.color && /^#[0-9a-fA-F]{6}$/.test(label.color) ? { color: label.color.toUpperCase() } : {}),
-    display_order: i + 1,
-  }));
-
-  const hasStatus = board.tasks.some((task) => task.status !== null);
-  const customFields: BundleCustomField[] = [
-    ...(hasStatus ? [{ name: FIELD_STATUS, field_type: 'select' as const, options: STATUS_ORDER.map(statusName) }] : []),
-    ...(archiveStatus === null ? [] : [{ name: FIELD_ORIGINAL_LIST, field_type: 'text' as const, options: [] }]),
-  ];
-
-  const counts = emptyCounts();
-  const mismatches = { closed_status_in_open_list: 0, open_status_in_closed_list: 0 };
-  const listTasks = new Map<string, number>();
-  let maxNumber = 0;
-  for (const task of board.tasks) {
-    if (task.number !== null && task.number > maxNumber) maxNumber = task.number;
-  }
-  let commentClock = options.now.getTime();
-  const attachments: AttachmentToSend[] = [];
-
-  /** A comment, by its author when they link and an administrator imports, else with their name on top of the text. */
-  const commentOf = (comment: JTask['comments'][number], files: readonly string[]): BundleComment => {
-    const authorRef = ref(comment.author_key);
-    const name = comment.author_name || (comment.author_key === null ? '' : (nameOf(comment.author_key) ?? ''));
-    const keepsAuthor = authorRef !== null && options.authors?.isAdmin === true && options.authors.linked.has(authorRef);
-    // The files go to the issue, as the upload API knows no comments; the comment keeps their names.
-    const fileLines = files.map((file) => `添付: ${file}`).join('\n');
-    const text = comment.body || ATTACHMENT_ONLY_COMMENT;
-    const body = fileLines ? `${text}\n\n${fileLines}` : text;
-    commentClock += 1000;
-    return {
-      content: keepsAuthor || !name ? body : `**${name}**（Jooto での投稿者）\n\n${body}`,
-      author_ref: keepsAuthor ? authorRef : null,
-      author: keepsAuthor ? name : '',
-      created_at: comment.created_at ?? utcSql(new Date(commentClock)),
-    };
+  const names = uniqueNames(labels.map((label) => label.name));
+  return {
+    categories: labels.map((label, i): BundleCategory => ({ name: names[i], ...colorOf(label.color), display_order: i + 1 })),
+    categoryOf: new Map(labels.map((label, i) => [label.key, names[i]])),
+    labelName: new Map(labels.map((label) => [label.key, label.name])),
   };
+}
 
-  const issues: BundleIssue[] = board.tasks.map((task) => {
-    const archived = isArchived(task);
-    const list = listByKey.get(task.list_key);
-    listTasks.set(task.list_key, (listTasks.get(task.list_key) ?? 0) + 1);
-    if (!archived && task.status !== null) {
-      const listClosed = decisions.get(task.list_key)?.closed ?? false;
-      if (isClosedStatus(task.status) && !listClosed) mismatches.closed_status_in_open_list++;
-      if (!isClosedStatus(task.status) && listClosed) mismatches.open_status_in_closed_list++;
-    }
+/** What mapping reads about one project, and what it adds up task by task. */
+function projectOf(snapshot: Pick<JootoSnapshot, 'users'>, board: JBoard, options: MappingOptions) {
+  const userByKey = new Map(snapshot.users.map((user) => [user.key, user]));
+  const people = projectUsers(board, userByKey, options.includeViewers ?? false);
+  const statuses = statusesOf(board, options);
+  const customFields: BundleCustomField[] = [
+    ...(board.tasks.some((task) => task.status !== null)
+      ? [{ name: FIELD_STATUS, field_type: 'select' as const, options: STATUS_ORDER.map(statusName) }]
+      : []),
+    ...(statuses.archiveStatus === null ? [] : [{ name: FIELD_ORIGINAL_LIST, field_type: 'text' as const, options: [] }]),
+  ];
+  const attachments: AttachmentToSend[] = [];
+  return {
+    board,
+    options,
+    people,
+    nameOf: (key: string): string | undefined => {
+      const user = userByKey.get(key);
+      return user ? user.display_name || user.name : undefined;
+    },
+    ref: (key: string | null): string | null => (key !== null && people.refs.has(key) ? key : null),
+    refs: (keys: readonly string[]): string[] => keys.filter((key) => people.refs.has(key)),
+    ...statuses,
+    ...categoriesOf(board),
+    customFields,
+    warnings: board.tasks.flatMap((task) =>
+      statuses.listByKey.has(task.list_key) ? [] : [`タスク「${task.title}」のリストが見つからないため、先頭の状態に入れます`]
+    ),
+    attachments,
+    counts: emptyCounts(),
+    mismatches: { closed_status_in_open_list: 0, open_status_in_closed_list: 0 },
+    listTasks: new Map<string, number>(),
+    maxNumber: board.tasks.reduce((max, { number }) => (number !== null && number > max ? number : max), 0),
+    commentClock: options.now.getTime(),
+  };
+}
 
-    const categories: string[] = [];
-    let minRank = Infinity;
-    for (const key of task.label_keys) {
-      const name = categoryOf.get(key);
-      if (name !== undefined) categories.push(name);
-      const rank = PRIORITY_LABELS[labelName.get(key) ?? ''];
-      if (rank !== undefined && rank < minRank) minRank = rank;
-    }
-    const assignees = refs(task.assignee_keys);
-    const watchers = refs(task.follower_keys);
-    const customValues: Record<string, string> = {};
-    if (task.status !== null) customValues[FIELD_STATUS] = statusName(task.status);
-    if (archived && list) customValues[FIELD_ORIGINAL_LIST] = list.name;
+type Project = ReturnType<typeof projectOf>;
 
-    const checklists: BundleChecklist[] = task.checklists.map((checklist) => ({
-      title: checklist.title,
-      items: checklist.items.map((item) => {
-        const others = item.assignee_keys.slice(1).map((key) => nameOf(key) ?? key);
-        return {
-          content: `${item.content}${others.length > 0 ? `（ほかの担当: ${others.join('、')}）` : ''}`,
-          checked: item.checked ? 1 : 0,
-          assignee_ref: ref(item.assignee_keys.at(0) ?? null),
-          start_date: sqlDate(item.start),
-          due_date: sqlDate(item.deadline),
-          start_time: sqlTime(item.start),
-          due_time: sqlTime(item.deadline),
-        };
-      }),
-    }));
+/** The checklists of a task. An item keeps its first assignee; the names of the others follow its text. */
+function checklistsOf(project: Project, task: JTask): BundleChecklist[] {
+  return task.checklists.map((checklist) => ({
+    title: checklist.title,
+    items: checklist.items.map((item) => {
+      const others = item.assignee_keys.slice(1).map((key) => project.nameOf(key) ?? key);
+      return {
+        content: `${item.content}${others.length > 0 ? `（ほかの担当: ${others.join('、')}）` : ''}`,
+        checked: item.checked ? 1 : 0,
+        assignee_ref: project.ref(item.assignee_keys.at(0) ?? null),
+        start_date: sqlDate(item.start),
+        due_date: sqlDate(item.deadline),
+        start_time: sqlTime(item.start),
+        due_time: sqlTime(item.deadline),
+      };
+    }),
+  }));
+}
 
-    let keyId = task.number;
-    if (keyId === null) {
-      keyId = ++maxNumber;
-      warnings.push(`タスク「${task.title}」にタスク番号が無いため、${keyId} 番として取り込みます`);
-    }
-    if (!Number.isInteger(keyId) || keyId < 1 || keyId > MAX_KEY_ID)
-      throw new MappingError(
-        `${board.title}: タスク「${task.title}」のタスク番号 ${keyId} は取り込めません（1〜${MAX_KEY_ID.toLocaleString('en-US')} の整数のみ）`
-      );
-    let filesOf: Map<string, string[]> | null = null;
-    for (const attachment of task.attachments) {
-      if (attachment.comment_key !== null) {
-        filesOf ??= new Map();
-        let list = filesOf.get(attachment.comment_key);
-        if (!list) {
-          list = [];
-          filesOf.set(attachment.comment_key, list);
-        }
-        list.push(attachment.file_name);
-      }
-    }
-    const comments = options.withoutComments ? [] : task.comments.map((comment) => commentOf(comment, filesOf?.get(comment.key) ?? []));
-    for (const attachment of task.attachments) {
-      attachments.push({
-        source_key: attachment.key,
-        key_id: keyId,
-        filename: attachment.file_name,
-        content_type: attachment.content_type ?? 'application/octet-stream',
-        size: attachment.size,
-        locator: attachment.locator,
-      });
-      counts.attachmentBytes += attachment.size ?? 0;
-    }
+/** A comment, by its author when they link and an administrator imports, else with their name on top of the text. */
+function commentOf(project: Project, comment: JComment, files: readonly string[]): BundleComment {
+  const { authors } = project.options;
+  const authorRef = project.ref(comment.author_key);
+  const name = comment.author_name || (comment.author_key === null ? '' : (project.nameOf(comment.author_key) ?? ''));
+  const keepsAuthor = authorRef !== null && authors?.isAdmin === true && authors.linked.has(authorRef);
+  // The files go to the issue, as the upload API knows no comments; the comment keeps their names.
+  const fileLines = files.map((file) => `添付: ${file}`).join('\n');
+  const text = comment.body || ATTACHMENT_ONLY_COMMENT;
+  const body = fileLines ? `${text}\n\n${fileLines}` : text;
+  project.commentClock += 1000;
+  return {
+    content: keepsAuthor || !name ? body : `**${name}**（Jooto での投稿者）\n\n${body}`,
+    author_ref: keepsAuthor ? authorRef : null,
+    author: keepsAuthor ? name : '',
+    created_at: comment.created_at ?? utcSql(new Date(project.commentClock)),
+  };
+}
 
-    counts.issues++;
-    counts.comments += comments.length;
-    counts.checklists += checklists.length;
-    counts.items += checklists.reduce((sum, checklist) => sum + checklist.items.length, 0);
-    counts.labelLinks += categories.length;
-    counts.assigneeLinks += assignees.length;
-    counts.watchers += watchers.length;
-    counts.attachments += task.attachments.length;
+/** The comments of a task, each with the names of the files posted with it. */
+function commentsOf(project: Project, task: JTask): BundleComment[] {
+  if (project.options.withoutComments) return [];
+  const files = new Map<string, string[]>();
+  for (const { comment_key, file_name } of task.attachments)
+    if (comment_key !== null) files.set(comment_key, [...(files.get(comment_key) ?? []), file_name]);
+  return task.comments.map((comment) => commentOf(project, comment, files.get(comment.key) ?? []));
+}
 
-    return {
-      key_id: keyId,
-      summary: task.title,
-      description: task.description,
-      issue_type_name: ISSUE_TYPE,
-      status_name: archived && archiveStatus !== null ? archiveStatus : (statusOf.get(task.list_key) ?? statusNames.at(0) ?? ''),
-      priority_id: minRank === Infinity ? NORMAL_PRIORITY : minRank,
-      category_name: categories[0] ?? null,
-      category_names: categories,
-      assignee_ref: assignees[0] ?? null,
-      assignee_refs: assignees,
-      watcher_refs: watchers,
-      start_date: sqlDate(task.start),
-      due_date: sqlDate(task.deadline),
-      start_time: sqlTime(task.start),
-      due_time: sqlTime(task.deadline),
-      estimated_hours: task.effort,
-      actual_hours: task.actual,
-      custom_fields: customValues,
-      created_by_ref: ref(task.creator_key),
-      ...(task.created_at === null ? {} : { created_at: task.created_at }),
-      ...(task.updated_at === null ? {} : { updated_at: task.updated_at }),
-      checklists,
-      comments,
-    };
+/** The issue number: the task's, or the one after the largest when it has none. */
+function keyIdOf(project: Project, task: JTask): number {
+  let keyId = task.number;
+  if (keyId === null) {
+    keyId = ++project.maxNumber;
+    project.warnings.push(`タスク「${task.title}」にタスク番号が無いため、${keyId} 番として取り込みます`);
+  }
+  if (!Number.isInteger(keyId) || keyId < 1 || keyId > MAX_KEY_ID)
+    throw new MappingError(
+      `${project.board.title}: タスク「${task.title}」のタスク番号 ${keyId} は取り込めません（1〜${MAX_KEY_ID.toLocaleString('en-US')} の整数のみ）`
+    );
+  return keyId;
+}
+
+function issueOf(project: Project, task: JTask) {
+  const archived = project.isArchived(task);
+  const list = project.listByKey.get(task.list_key);
+  const categories = task.label_keys.flatMap((key) => project.categoryOf.get(key) ?? []);
+  const ranks = task.label_keys.flatMap((key) => PRIORITY_LABELS[project.labelName.get(key) ?? ''] ?? []);
+  const assignees = project.refs(task.assignee_keys);
+  const customValues: Record<string, string> = {};
+  if (task.status !== null) customValues[FIELD_STATUS] = statusName(task.status);
+  if (archived && list) customValues[FIELD_ORIGINAL_LIST] = list.name;
+  return {
+    key_id: keyIdOf(project, task),
+    summary: task.title,
+    description: task.description,
+    issue_type_name: ISSUE_TYPE,
+    status_name:
+      archived && project.archiveStatus !== null ? project.archiveStatus : (project.statusOf.get(task.list_key) ?? project.firstStatus),
+    priority_id: ranks.length > 0 ? Math.min(...ranks) : NORMAL_PRIORITY,
+    category_name: categories[0] ?? null,
+    category_names: categories,
+    assignee_ref: assignees[0] ?? null,
+    assignee_refs: assignees,
+    watcher_refs: project.refs(task.follower_keys),
+    start_date: sqlDate(task.start),
+    due_date: sqlDate(task.deadline),
+    start_time: sqlTime(task.start),
+    due_time: sqlTime(task.deadline),
+    estimated_hours: task.effort,
+    actual_hours: task.actual,
+    custom_fields: customValues,
+    created_by_ref: project.ref(task.creator_key),
+    ...(task.created_at === null ? {} : { created_at: task.created_at }),
+    ...(task.updated_at === null ? {} : { updated_at: task.updated_at }),
+    checklists: checklistsOf(project, task),
+    comments: commentsOf(project, task),
+  };
+}
+
+/** Adds an issue to the counts of its project and list, and its task's files to those sent after the project. */
+function count(project: Project, task: JTask, issue: ReturnType<typeof issueOf>): void {
+  const { counts, mismatches, listTasks } = project;
+  listTasks.set(task.list_key, (listTasks.get(task.list_key) ?? 0) + 1);
+  if (!project.isArchived(task) && task.status !== null) {
+    const listClosed = project.decisions.get(task.list_key)?.closed ?? false;
+    if (isClosedStatus(task.status) && !listClosed) mismatches.closed_status_in_open_list++;
+    if (!isClosedStatus(task.status) && listClosed) mismatches.open_status_in_closed_list++;
+  }
+  for (const attachment of task.attachments) {
+    project.attachments.push({
+      source_key: attachment.key,
+      key_id: issue.key_id,
+      filename: attachment.file_name,
+      content_type: attachment.content_type ?? 'application/octet-stream',
+      size: attachment.size,
+      locator: attachment.locator,
+    });
+    counts.attachmentBytes += attachment.size ?? 0;
+  }
+  counts.issues++;
+  counts.comments += issue.comments.length;
+  counts.checklists += issue.checklists.length;
+  counts.items += issue.checklists.reduce((sum, checklist) => sum + checklist.items.length, 0);
+  counts.labelLinks += issue.category_names.length;
+  counts.assigneeLinks += issue.assignee_refs.length;
+  counts.watchers += issue.watcher_refs.length;
+  counts.attachments += task.attachments.length;
+}
+
+/** Maps one Jooto project to the bundle that creates it in Tasklog, with the attachments to send after it. */
+export function boardToImport(snapshot: Pick<JootoSnapshot, 'source' | 'users'>, board: JBoard, options: MappingOptions): ProjectImport {
+  const project = projectOf(snapshot, board, options);
+  const issues = board.tasks.map((task) => {
+    const issue = issueOf(project, task);
+    count(project, task, issue);
+    return issue;
   });
-
   const projectKey = projectKeyFor(board.title, options.projectKeys?.get(board.title));
   return {
     fingerprint: snapshot.source.fingerprint,
@@ -391,29 +405,29 @@ export function boardToImport(snapshot: Pick<JootoSnapshot, 'source' | 'users'>,
     name: board.title,
     project_key: projectKey,
     archived: board.archived,
-    lists: lists.map((list) => ({
+    lists: project.lists.map((list) => ({
       name: list.name,
-      status_name: statusOf.get(list.key) ?? null,
-      closed: decisions.get(list.key)?.closed ?? false,
-      reason: decisions.get(list.key)?.reason ?? 'default',
+      status_name: project.statusOf.get(list.key) ?? null,
+      closed: project.decisions.get(list.key)?.closed ?? false,
+      reason: project.decisions.get(list.key)?.reason ?? 'default',
       archived: list.archived,
-      tasks: listTasks.get(list.key) ?? 0,
+      tasks: project.listTasks.get(list.key) ?? 0,
     })),
     bundle: {
       format: 'tasklog-export-v1',
       project: { project_key: projectKey, name: board.title, description: board.description, archived: board.archived ? 1 : 0 },
-      users: people.users,
+      users: project.people.users,
       issueTypes: [{ name: ISSUE_TYPE }],
-      statuses,
-      categories,
-      customFields,
+      statuses: project.statuses,
+      categories: project.categories,
+      customFields: project.customFields,
       issues,
     },
-    attachments,
-    counts,
-    mismatches,
-    excluded_viewers: people.excluded,
-    warnings,
+    attachments: project.attachments,
+    counts: project.counts,
+    mismatches: project.mismatches,
+    excluded_viewers: project.people.excluded,
+    warnings: project.warnings,
   };
 }
 

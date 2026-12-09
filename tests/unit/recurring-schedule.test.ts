@@ -98,6 +98,12 @@ describe('recurring issue schedule calculation', () => {
     // Spring-forward gap hour (02:00 does not exist on 2026-03-08 in NY): lands on 07:00 UTC (03:00 EDT)
     const ny2am: RecurringScheduleSpec = { ...nyDaily, run_hour: 2 };
     assert.equal(computeNextRunAt(ny2am, new Date('2026-03-08T06:30:00Z')), '2026-03-08 07:00:00');
+    // East of UTC the gap hour lands after the gap too (02:00 does not exist on 2026-03-29 in Berlin): 01:00 UTC (03:00 CEST)
+    const berlin2am: RecurringScheduleSpec = { ...ny2am, timezone: 'Europe/Berlin' };
+    assert.equal(computeNextRunAt(berlin2am, new Date('2026-03-28T23:30:00Z')), '2026-03-29 01:00:00');
+    // The gap day still runs once the hour before the gap has passed (2026-10-04 in Sydney): 16:00 UTC (03:00 AEDT)
+    const sydney2am: RecurringScheduleSpec = { ...ny2am, timezone: 'Australia/Sydney' };
+    assert.equal(computeNextRunAt(sydney2am, new Date('2026-10-03T15:30:00Z')), '2026-10-03 16:00:00');
   });
 
   it('preserves cadence in advanceNextRunAt when a tick runs slightly after the nominal slot', () => {

@@ -190,8 +190,8 @@ export function localToUtc(year: number, month: number, day: number, hour: numbe
   if (loc2.year === year && loc2.month === month && loc2.day === day && loc2.hour === hour) {
     return new Date(t2);
   }
-  // Spring-forward nonexistent local hour: land on the first valid instant right after the gap.
-  return new Date(t1);
+  // Spring-forward nonexistent local hour: `t1` and `t2` land on either side of the gap, so take the one after it.
+  return new Date(Math.max(t1, t2));
 }
 
 /**

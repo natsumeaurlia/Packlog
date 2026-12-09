@@ -336,12 +336,15 @@ function selectBoards(source: JootoSource, options: Options): BoardSummary[] {
   );
 }
 
-/** The keys asked for, with `_2`, `_3` added where two projects of the run ask for the same one. */
+/**
+ * The keys asked for, with `_2`, `_3` added where two projects of the run ask for the same one. The key is cut to make
+ * room for the number, so the key asked for is the one the server makes, which keeps 20 characters at most.
+ */
 function uniqueKeys(keys: readonly string[]): string[] {
   const used = new Set<string>();
   return keys.map((key) => {
     let unique = key;
-    for (let n = 2; used.has(unique); n++) unique = `${key}_${n}`;
+    for (let n = 2; used.has(unique); n++) unique = `${key.slice(0, 20 - `_${n}`.length)}_${n}`;
     used.add(unique);
     return unique;
   });

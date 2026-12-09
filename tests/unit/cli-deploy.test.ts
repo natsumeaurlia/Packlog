@@ -119,10 +119,18 @@ async function deploy(argv: string[], options: Options = {}): Promise<Deploy> {
 
 const STATUS_COMMAND = 'deployments status --name tasklog --json';
 const VIEW_COMMAND = 'versions view version-1 --name tasklog --json';
+/** The question that tells an install whose first deploy finished from one that stopped after its upload. */
+const MIGRATED_COMMAND =
+  "d1 execute DB --remote --json --command SELECT COUNT(*) AS migrated FROM sqlite_master WHERE type = 'table' AND name = 'd1_migrations'";
+const migrated = (count: number): Ran => ({ ...OK, stdout: JSON.stringify([{ results: [{ migrated: count }], success: true }]) });
 const MIGRATE = 'd1 migrations apply DB --remote';
 const UPLOAD = 'versions upload';
 const SWITCH = 'versions deploy version-2@100% --yes';
-const existing = (bindings: unknown[] = TASKLOG_BINDINGS) => ({ [STATUS_COMMAND]: STATUS, [VIEW_COMMAND]: view(bindings) });
+const existing = (bindings: unknown[] = TASKLOG_BINDINGS) => ({
+  [STATUS_COMMAND]: STATUS,
+  [VIEW_COMMAND]: view(bindings),
+  [MIGRATED_COMMAND]: migrated(1),
+});
 
 describe('tasklog deploy', () => {
   it('creates a new install: uploads first so wrangler makes the database, then migrates it', async () => {
@@ -159,7 +167,7 @@ describe('tasklog deploy', () => {
     // No `wrangler deploy` here: it would turn workers.dev back on for an install that turned it off.
     assert.deepEqual(
       run.calls.map((call) => call.command),
-      [STATUS_COMMAND, VIEW_COMMAND, MIGRATE, UPLOAD, SWITCH]
+      [STATUS_COMMAND, VIEW_COMMAND, MIGRATED_COMMAND, MIGRATE, UPLOAD, SWITCH]
     );
     for (const call of run.calls.slice(2)) {
       assert.deepEqual(call.config!.d1_databases, [
@@ -168,6 +176,30 @@ describe('tasklog deploy', () => {
       assert.deepEqual(call.config!.r2_buckets, [{ binding: 'STORAGE', bucket_name: 'bucket-in-use' }]);
     }
     assert.equal(run.out, `Tasklog ${VERSION} に更新しました。`);
+  });
+
+  it('finishes a first deploy that stopped after its upload, on the database that upload made', async () => {
+    const run = await deploy(['--yes'], { wrangler: { ...existing(), [MIGRATED_COMMAND]: migrated(0) } });
+
+    assert.equal(run.code, 0);
+    // An update here would leave the Worker without its address and its schedule: only `wrangler deploy` sets them.
+    assert.deepEqual(
+      run.calls.map((call) => call.command),
+      [STATUS_COMMAND, VIEW_COMMAND, MIGRATED_COMMAND, 'deploy', MIGRATE]
+    );
+    assert.deepEqual(run.calls[3].config!.d1_databases, [
+      { binding: 'DB', migrations_dir: path.join(server, 'migrations'), database_id: 'db-in-use' },
+    ]);
+    assert.deepEqual(run.calls[3].config!.r2_buckets, [{ binding: 'STORAGE', bucket_name: 'bucket-in-use' }]);
+    assert.match(run.out, /をデプロイしました。.*https:\/\/tasklog\.example\.workers\.dev/);
+  });
+
+  it('stops when it cannot tell whether the database was migrated', async () => {
+    const run = await deploy(['--yes'], { wrangler: { ...existing(), [MIGRATED_COMMAND]: { ...OK, stdout: '[]' } } });
+
+    assert.equal(run.code, 1);
+    assert.match(run.err, /データベースの状態を読み取れませんでした/);
+    assert.equal(run.calls.at(-1)!.command, MIGRATED_COMMAND);
   });
 
   it('deploys to the Worker named with --name', async () => {
@@ -214,7 +246,7 @@ describe('tasklog deploy', () => {
     assert.equal(run.code, 1);
     assert.deepEqual(
       run.calls.map((call) => call.command),
-      [STATUS_COMMAND, VIEW_COMMAND, MIGRATE]
+      [STATUS_COMMAND, VIEW_COMMAND, MIGRATED_COMMAND, MIGRATE]
     );
     assert.match(run.err, /デプロイを中止しました/);
   });
@@ -231,11 +263,11 @@ describe('tasklog deploy', () => {
     const declined = await deploy([], { wrangler: existing(), interactive: true, answer: 'n' });
     assert.equal(declined.code, 1);
     assert.equal(declined.err, '中止しました');
-    assert.equal(declined.calls.length, 2);
+    assert.equal(declined.calls.length, 3);
 
     const agreed = await deploy([], { wrangler: existing(), interactive: true, answer: 'y' });
     assert.equal(agreed.code, 0);
-    assert.equal(agreed.calls.length, 5);
+    assert.equal(agreed.calls.length, 6);
   });
 
   it('needs --yes away from a terminal', async () => {

@@ -55,6 +55,9 @@ interface Resources {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** Counts the table wrangler and Void both record applied migrations in: 1 once a database has been migrated, 0 before. */
+const MIGRATED_QUERY = "SELECT COUNT(*) AS migrated FROM sqlite_master WHERE type = 'table' AND name = 'd1_migrations'";
+
 /** Runs wrangler. With `report`, wrangler also appends what it did to that file, one JSON object per line. */
 function wrangler(io: Io, args: readonly string[], capture: boolean, report?: string): Ran {
   return io.run('npx', ['--yes', WRANGLER, ...args], capture, report ? { WRANGLER_OUTPUT_FILE_PATH: report } : undefined);
@@ -135,6 +138,15 @@ function resourcesOf(live: readonly Binding[], shipped: ReadonlySet<string>, nam
   return { databaseId, bucketName };
 }
 
+/** Whether the Worker's database was ever migrated. A first deploy that stopped after its upload never got that far. */
+function migrated(io: Io, config: string): boolean {
+  const answer = jsonOf(wrangler(io, ['d1', 'execute', 'DB', '--remote', '--json', '--command', MIGRATED_QUERY, '--config', config], true));
+  const statement = Array.isArray(answer) ? (answer as unknown[]).at(0) : undefined;
+  const row = isRecord(statement) && Array.isArray(statement.results) ? (statement.results as unknown[]).at(0) : undefined;
+  if (!isRecord(row) || typeof row.migrated !== 'number') throw new Stop('データベースの状態を読み取れませんでした');
+  return row.migrated > 0;
+}
+
 /** Writes the wrangler config for this deploy. Without `resources`, wrangler creates the database and the bucket. */
 function writeConfig(dir: string, server: string, shipped: Record<string, unknown>, name: string, resources: Resources | null): string {
   const config = {
@@ -182,21 +194,26 @@ export async function deploy(argv: readonly string[], io: Io): Promise<number> {
   try {
     const live = liveBindings(io, name);
     const resources = live && resourcesOf(live, bindingNames(shipped), name);
-    if (!flagOn(parsed, 'yes')) {
-      if (!io.interactive) throw new UsageError('デプロイするには --yes を付けてください');
-      const plan = resources
-        ? `Worker「${name}」を Tasklog ${VERSION} に更新します`
-        : `Worker「${name}」と D1・R2 を新しく作り、Tasklog ${VERSION} をデプロイします`;
-      const answer = await io.ask(`${plan}。実行しますか？ [y/N] `);
-      if (!/^y(es)?$/i.test(answer.trim())) {
-        io.err('中止しました');
-        return 1;
-      }
-    }
+    if (!flagOn(parsed, 'yes') && !io.interactive) throw new UsageError('デプロイするには --yes を付けてください');
 
     const dir = mkdtempSync(path.join(tmpdir(), 'tasklog-deploy-'));
     try {
       const config = writeConfig(dir, server, shipped, name, resources);
+      // A first deploy that stopped after its upload left a Worker with no address, no schedule and no tables.
+      // Running the first deploy again finishes it. An update would leave the address and the schedule unset.
+      const installing = !resources || !migrated(io, config);
+      if (!flagOn(parsed, 'yes')) {
+        const plan = !resources
+          ? `Worker「${name}」と D1・R2 を新しく作り、Tasklog ${VERSION} をデプロイします`
+          : installing
+            ? `Worker「${name}」は最初のデプロイが終わっていません。Tasklog ${VERSION} のデプロイをやり直します`
+            : `Worker「${name}」を Tasklog ${VERSION} に更新します`;
+        const answer = await io.ask(`${plan}。実行しますか？ [y/N] `);
+        if (!/^y(es)?$/i.test(answer.trim())) {
+          io.err('中止しました');
+          return 1;
+        }
+      }
       const report = path.join(dir, 'report.ndjson');
       const step = (...args: string[]) => {
         if (wrangler(io, [...args, '--config', config], false, report).status !== 0)
@@ -204,17 +221,7 @@ export async function deploy(argv: readonly string[], io: Io): Promise<number> {
       };
       const migrate = () => step('d1', 'migrations', 'apply', 'DB', '--remote');
 
-      if (resources) {
-        // An update migrates first, so the new code never meets the old schema.
-        migrate();
-        // `wrangler deploy` also resets how the Worker is reached: it turns workers.dev back on for someone who turned it
-        // off. Uploading a version and sending traffic to it leaves workers.dev, custom domains, routes and cron alone.
-        step('versions', 'upload');
-        const versionId = reported(report, 'version-upload').version_id;
-        if (typeof versionId !== 'string') throw new Stop('アップロードした版を読み取れませんでした。もう一度実行してください');
-        step('versions', 'deploy', `${versionId}@100%`, '--yes');
-        io.out(`Tasklog ${VERSION} に更新しました。`);
-      } else {
+      if (installing) {
         // A new install has no database until the first upload.
         step('deploy');
         migrate();
@@ -226,6 +233,16 @@ export async function deploy(argv: readonly string[], io: Io): Promise<number> {
         io.out(
           `Tasklog ${VERSION} をデプロイしました。最初に登録した人が管理者になります。すぐに${url ? ` ${url} ` : '上の URL '}を開いて、管理者を登録してください。`
         );
+      } else {
+        // An update migrates first, so the new code never meets the old schema.
+        migrate();
+        // `wrangler deploy` also resets how the Worker is reached: it turns workers.dev back on for someone who turned it
+        // off. Uploading a version and sending traffic to it leaves workers.dev, custom domains, routes and cron alone.
+        step('versions', 'upload');
+        const versionId = reported(report, 'version-upload').version_id;
+        if (typeof versionId !== 'string') throw new Stop('アップロードした版を読み取れませんでした。もう一度実行してください');
+        step('versions', 'deploy', `${versionId}@100%`, '--yes');
+        io.out(`Tasklog ${VERSION} に更新しました。`);
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });

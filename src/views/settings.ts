@@ -828,8 +828,10 @@ const ADMIN_SPACE_TABS = new Set(['space', 'usage']);
 const ROLE_LABELS: Record<string, string> = { admin: '管理者', member: '一般', guest: 'ゲスト' };
 const ACCOUNT_SECURITY_TABS = new Set(['password', 'mfa', 'login-history']);
 
+const SPACE_TABS = ['space', 'usage', 'users', 'teams', 'password', 'mfa', 'login-history', 'api', 'projects'];
+
 export async function renderSpaceSettings(container: HTMLElement, initialTab = 'space') {
-  let tab = initialTab || 'space';
+  let tab = SPACE_TABS.find((t) => t === initialTab) ?? 'space';
 
   async function load() {
     if (!isSpaceAdmin() && ADMIN_SPACE_TABS.has(tab)) tab = 'api';

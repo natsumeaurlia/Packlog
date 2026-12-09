@@ -133,6 +133,28 @@ describe('project JSON export and import', () => {
     );
     assert.equal(fallbackProject.theme, 'indigo');
   });
+
+  it('keeps hours from a bundle only when they are numbers', async () => {
+    const { app, as } = await workspace();
+    const imported = await app.request('/api/migration/json/import', {
+      method: 'POST',
+      headers: as('suzuki'),
+      body: {
+        project: { project_key: 'HRS', name: 'hours' },
+        issues: [
+          { key_id: 1, summary: 'a', estimated_hours: '<b>8</b>', actual_hours: '2.5' },
+          { key_id: 2, summary: 'b', estimated_hours: 3, actual_hours: null },
+        ],
+      },
+    });
+    assert.equal(imported.status, 201, JSON.stringify(imported.data));
+    const hours = async (key: string) => {
+      const { issue } = (await app.request(`/api/issues/${key}`, { headers: as('suzuki') })).data;
+      return [issue.estimated_hours, issue.actual_hours];
+    };
+    assert.deepEqual(await hours('HRS-1'), [null, 2.5]);
+    assert.deepEqual(await hours('HRS-2'), [3, null]);
+  });
 });
 
 describe('CSV import', () => {

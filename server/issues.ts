@@ -824,7 +824,9 @@ export async function createIssue(
     },
     now
   );
-  if (categoryIds.length > 0) syncStmts.push(...buildCategorySyncStatements(env.DB, issueId, categoryIds));
+  // A primary category deleted since the insert has emptied the column, so the list stays empty with it.
+  const primaryKept: WriteGuard = { sql: 'EXISTS (SELECT 1 FROM issues WHERE id = ? AND category_id IS NOT NULL)', binds: [issueId] };
+  if (categoryIds.length > 0) syncStmts.push(...buildCategorySyncStatements(env.DB, issueId, categoryIds, primaryKept));
   if (syncStmts.length > 0) await env.DB.batch(syncStmts);
 
   await upsertSearchIndex(env.DB, {

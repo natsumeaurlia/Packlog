@@ -334,6 +334,27 @@ describe('multiple categories per issue', () => {
     assert.equal(saved.status, 200, JSON.stringify(saved.data));
     assert.deepEqual([state().issue.category_id, state().categories, state().assignees], [b, [b], [userId('tanaka')]]);
   });
+  it('keeps the list in step with the primary column when a category is deleted while an issue is being added', async () => {
+    const { DB, sqlite, app, admin, addCategory } = await workspace();
+    for (const deletePrimary of [false, true]) {
+      const [a, b] = [await addCategory(`主${deletePrimary}`), await addCategory(`副${deletePrimary}`)];
+      const hold = holdNextWrite(DB, /INTO issue_categories/);
+      const pending = app.request('/api/projects/TASK/issues', {
+        method: 'POST',
+        headers: admin,
+        body: { summary: '分類の削除と重なる課題', category_ids: [a, b] },
+      });
+      await hold.parked;
+      const removed = await app.request(`/api/projects/TASK/categories/${deletePrimary ? a : b}`, { method: 'DELETE', headers: admin });
+      assert.equal(removed.status, 200);
+      hold.release();
+      const created = await pending;
+      assert.equal(created.status, 201, JSON.stringify(created.data));
+      const kept = deletePrimary ? [] : [a];
+      const listed = sqlite.prepare('SELECT category_id FROM issue_categories WHERE issue_id = ?').all(created.data.issue.id);
+      assert.deepEqual([created.data.issue.category_ids, listed.map((r) => (r as { category_id: number }).category_id)], [kept, kept]);
+    }
+  });
   it('leads the stored list with the primary column when another edit of the categories lands between read and write', async () => {
     const { DB, sqlite, app, admin, addCategory } = await workspace();
     const [a, b, c] = [await addCategory('分類A'), await addCategory('分類B'), await addCategory('分類C')];

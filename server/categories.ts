@@ -49,8 +49,8 @@ export const ANY_CATEGORY_SQL =
   '(i.category_id IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM issue_categories ic WHERE ic.issue_id = i.id AND ic.category_id IN (SELECT value FROM json_each(?))))';
 
 /**
- * Statements that replace the category list of an issue with `ids`, applied only under `guard`. The caller writes
- * `ids[0]` to `issues.category_id`.
+ * Statements that replace the category list of an issue with those of `ids` that still exist, applied only under `guard`.
+ * The caller writes `ids[0]` to `issues.category_id`.
  */
 export function buildCategorySyncStatements(
   db: D1Database,
@@ -64,7 +64,10 @@ export function buildCategorySyncStatements(
   if (ids.length > 0) {
     stmts.push(
       db
-        .prepare(`INSERT OR IGNORE INTO issue_categories (issue_id, category_id) SELECT ?, value FROM json_each(?) WHERE ${guard.sql}`)
+        .prepare(
+          `INSERT OR IGNORE INTO issue_categories (issue_id, category_id)
+           SELECT ?, id FROM categories WHERE id IN (SELECT value FROM json_each(?)) AND ${guard.sql}`
+        )
         .bind(issueId, JSON.stringify(ids), ...guard.binds)
     );
   }

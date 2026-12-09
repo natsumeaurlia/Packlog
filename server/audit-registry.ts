@@ -2,6 +2,7 @@ import type { CloudContext } from 'void';
 import { recordAuditLog } from './audit.ts';
 import type { AuditCategory } from './audit.ts';
 import { parseBody } from './http.ts';
+import { parseBoolFlag } from './projects.ts';
 import type { RequestBody } from './types.ts';
 
 /** What an entry builds its target from. */
@@ -64,6 +65,10 @@ function settingAdded(action: string, label: string, field: string): AuditEntry 
   return { category: 'project', action, target: (s) => inProject(s, named(label, s.result?.[field]?.name, s.result?.[field]?.id)) };
 }
 
+function settingUpdated(action: string, label: string, field: string): AuditEntry {
+  return { category: 'project', action, target: (s) => inProject(s, named(label, s.result?.[field]?.name, s.params.id)) };
+}
+
 function settingRemoved(action: string, label: string): AuditEntry {
   return { category: 'project', action, target: (s) => inProject(s, numbered(label, s.params.id)) };
 }
@@ -116,6 +121,11 @@ export const AUDIT_ROUTES: Readonly<Partial<Record<string, AuditEntry>>> = {
     ])
   ),
 
+  'PATCH /api/projects/:key/statuses/:id': settingUpdated('状態を更新', '状態', 'status'),
+  'PATCH /api/projects/:key/categories/:id': settingUpdated('カテゴリーを更新', 'カテゴリー', 'category'),
+  'PUT /api/projects/:key/statuses/order': proj('状態を並べ替え'),
+  'PUT /api/projects/:key/categories/order': proj('カテゴリーを並べ替え'),
+
   'POST /api/projects/:key/issues': issueEntry('課題を追加'),
   'PATCH /api/issues/:key': issueEntry('課題を更新'),
   'PATCH /api/issues/:key/ball': issueEntry('ボール持ちを変更'),
@@ -125,6 +135,30 @@ export const AUDIT_ROUTES: Readonly<Partial<Record<string, AuditEntry>>> = {
   'DELETE /api/issues/:key/comments/:id': issueEntry('コメントを削除', (s) => `${issueOf(s)} / ${numbered('コメント', s.params.id)}`),
   'POST /api/issues/:key/relations': issueEntry('関連課題を追加', (s) => `${issueOf(s)} / 関連 ${text(s.result?.related?.issue_key)}`),
   'DELETE /api/issues/:key/relations/:id': issueEntry('関連課題を削除', (s) => `${issueOf(s)} / ${numbered('関連', s.params.id)}`),
+  'POST /api/issues/:key/checklists': issueEntry(
+    'チェックリストを追加',
+    (s) => `${issueOf(s)} / ${numbered('チェックリスト', s.result?.checklist?.id)}`
+  ),
+  'PATCH /api/issues/:key/checklists/:id': issueEntry(
+    'チェックリストを編集',
+    (s) => `${issueOf(s)} / ${numbered('チェックリスト', s.params.id)}`
+  ),
+  'DELETE /api/issues/:key/checklists/:id': issueEntry(
+    'チェックリストを削除',
+    (s) => `${issueOf(s)} / ${numbered('チェックリスト', s.params.id)}`
+  ),
+  'POST /api/issues/:key/checklists/:id/items': issueEntry(
+    'チェックリストの項目を追加',
+    (s) => `${issueOf(s)} / ${numbered('項目', s.result?.item?.id)}`
+  ),
+  'PATCH /api/issues/:key/checklist-items/:id': issueEntry(
+    'チェックリストの項目を更新',
+    (s) => `${issueOf(s)} / ${numbered('項目', s.params.id)}`
+  ),
+  'DELETE /api/issues/:key/checklist-items/:id': issueEntry(
+    'チェックリストの項目を削除',
+    (s) => `${issueOf(s)} / ${numbered('項目', s.params.id)}`
+  ),
   'POST /api/issues/:key/share': issueEntry('外部共有リンクを設定'),
   'DELETE /api/issues/:key/share': issueEntry('外部共有リンクを削除'),
   'POST /api/projects/:key/issues/batch': issueEntry('課題を一括登録', (s) => inProject(s, `${text(s.result?.created)}件`)),
@@ -171,6 +205,28 @@ export const AUDIT_ROUTES: Readonly<Partial<Record<string, AuditEntry>>> = {
     target: (s) => named('ファイル', s.result?.attachment?.filename, s.params.id),
   },
   'DELETE /api/attachments/:id': { category: 'file', action: 'ファイルを削除', target: (s) => numbered('ファイル', s.params.id) },
+  'POST /api/projects/:key/files/shares': {
+    category: 'file',
+    action: 'ファイル共有リンクを作成',
+    target: (s) => inProject(s, named('共有リンク', s.result?.link?.label, s.result?.link?.id)),
+  },
+  'PATCH /api/projects/:key/files/shares/:id': {
+    category: 'file',
+    // Read the flags as the handler does, so `"false"` or `0` that disabled the link is logged as disabling it.
+    action: (s) =>
+      s.body.enabled !== undefined && !parseBoolFlag(s.body.enabled)
+        ? 'ファイル共有リンクを無効化'
+        : parseBoolFlag(s.body.regenerate)
+          ? 'ファイル共有リンクのURLを再発行'
+          : 'ファイル共有リンクを更新',
+    target: (s) => inProject(s, named('共有リンク', s.result?.link?.label, s.params.id)),
+    readsBody: true,
+  },
+  'DELETE /api/projects/:key/files/shares/:id': {
+    category: 'file',
+    action: 'ファイル共有リンクを削除',
+    target: (s) => inProject(s, numbered('共有リンク', s.params.id)),
+  },
 
   'POST /api/projects/:key/git/repos': {
     category: 'git',
@@ -292,6 +348,8 @@ export const AUDIT_EXEMPT_ROUTES: Readonly<Record<string, string>> = {
     'public client share portal comment authenticated by a share link token rather than a Tasklog user; recorded as a public comment and activity on the issue',
   'POST /api/share/:token/approve':
     'public client share portal review decision authenticated by a share link token rather than a Tasklog user; recorded on the share link and as a public comment on the issue',
+  'POST /api/share/files/:token/unlock':
+    'public file share password check authenticated by a share link token rather than a Tasklog user; attempts are rate limited',
   'POST /api/projects/:key/*': NOT_FOUND_ONLY,
   'PUT /api/projects/:key/*': NOT_FOUND_ONLY,
   'PUT /api/projects/:key/wikis': NOT_FOUND_ONLY,
@@ -305,6 +363,7 @@ export const AUDIT_EXEMPT_ROUTES: Readonly<Record<string, string>> = {
 export const AUDIT_EXEMPT_TREES: Readonly<Record<string, string>> = {
   '/api/auth': 'sign-in, sign-out, registration, invitation and SSO handlers record their own rows',
   '/api/users/me': "the signed-in user's own profile, password, MFA and API key handlers record their own rows",
+  '/api/cli-auth': 'CLI sign-in: the approval and the key issue record their own rows',
   '/api/org/users': RECORDS_ITS_OWN,
   '/api/scim': RECORDS_ITS_OWN,
   '/api/health': 'health check',

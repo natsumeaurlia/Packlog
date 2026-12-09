@@ -1,8 +1,7 @@
 {
   "name": "tasklog-cli",
   "version": "2.2.0",
-  "description": "Command-line client and MCP server for Tasklog.",
-  "private": true,
+  "description": "Command-line client and MCP server for Tasklog, a self-hosted project management tool.",
   "type": "module",
   "license": "MIT",
   "bin": {
@@ -13,5 +12,19 @@
   ],
   "engines": {
     "node": ">=20"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/natsumeaurlia/Tasklog.git",
+    "directory": "cli"
+  },
+  "homepage": "https://github.com/natsumeaurlia/Tasklog#readme",
+  "bugs": "https://github.com/natsumeaurlia/Tasklog/issues",
+  "keywords": [
+    "tasklog",
+    "cli",
+    "mcp",
+    "project-management",
+    "issue-tracker"
+  ]
 }

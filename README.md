@@ -123,14 +123,15 @@ curl -X POST -H "X-API-Key: $TASKLOG_API_KEY" -H "Content-Type: application/json
 
 ### tasklog CLI
 
-依存パッケージのない Node.js（20 以降）製のコマンドです。リポジトリから 1 ファイルにビルドして使います。
+依存パッケージのない Node.js（20 以降）製のコマンドです。npm の [`tasklog-cli`](https://www.npmjs.com/package/tasklog-cli) から入れます。
 
 ```bash
-bun run build:cli            # cli/dist/tasklog.mjs を生成（Releases に添付した tasklog.mjs も使えます）
-npm install -g ./cli         # tasklog コマンドとして登録（cli/dist/tasklog.mjs を直接実行しても動きます）
+npm install -g tasklog-cli   # tasklog コマンドとして登録（npx tasklog-cli でも実行できます）
 
 tasklog auth login --url https://<your-tasklog-domain>   # API キーを入力して保存（~/.config/tasklog/config.json）
 ```
+
+リポジトリからビルドする場合は、`bun run build:cli` で `cli/dist/tasklog.mjs` を生成し、`npm install -g ./cli` で登録します（Releases に添付した `tasklog.mjs` も使えます）。
 
 `tasklog auth login` の代わりに、環境変数 `TASKLOG_URL` / `TASKLOG_API_KEY` / `TASKLOG_PROJECT` でも設定できます（CI や AI エージェント向け。環境変数が優先されます）。
 
@@ -239,6 +240,7 @@ bun run build:cli  # tasklog CLI を 1 ファイルにビルド（開発中は b
 
 - main のコミットメッセージ（`feat:`・`fix:`・`perf:` などの Conventional Commits）から、次の版番号と `CHANGELOG.md` を書いたリリース用プルリクエストを作り、更新し続けます。`feat:` は 2 つ目、`fix:` と `perf:` は 3 つ目の数字を上げ、`feat!:` のような破壊的変更は 1 つ目の数字を上げます。
 - リリース用プルリクエストをマージすると、タグ `vX.Y.Z` と GitHub のリリースができます。リリースには CLI の `tasklog.mjs`、本番ビルドアーカイブ `tasklog-dist-vX.Y.Z.tar.gz`、および `SHA256SUMS.txt` を添付し、`actions/attest-build-provenance` でビルド来歴証明（GitHub Artifact Attestations）を付与します。
+- リポジトリ変数 `NPM_PUBLISH` が `true` のときは、同じリリースで CLI を npm に `tasklog-cli` として公開します。公開するのは、リリースに添付した `tasklog.mjs` と同じファイルです。npm の [Trusted Publishing](https://docs.npmjs.com/trusted-publishers)（OIDC）を使うので、トークンは保存しません。
 - 版番号は `package.json` と `cli/package.json` で揃えます。
 - main へのマージは squash だけなので、プルリクエストのタイトルがそのまま main のコミットメッセージになります。タイトルは Conventional Commits の形式で書きます。
 - リリース用プルリクエストは GitHub Actions の標準の権限で作られるため、GitHub は CI を起動しません。変更は `CHANGELOG.md` と版番号だけなので、リポジトリ管理者が必須チェックを回避してマージします。

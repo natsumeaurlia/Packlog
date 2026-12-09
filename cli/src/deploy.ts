@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { UsageError } from '../../spec/client.ts';
 import { VERSION } from '../../spec/version.ts';
 import { flagOn, flagValue, parseArgs } from './args.ts';
@@ -34,10 +35,11 @@ const WRANGLER = 'wrangler@4.142.0';
 const NO_SUCH_WORKER = '[code: 10007]';
 /** Bindings a deploy leaves as they are: secrets stay with the Worker, and `keep_vars` keeps the variables. */
 const KEPT_TYPES = ['secret_text', 'plain_text', 'json'];
+/** The type Cloudflare reports for each kind of binding in the shipped config. A kind not listed is matched by name alone. */
+const BINDING_TYPES: Record<string, string | undefined> = { ai: 'ai', assets: 'assets', d1_databases: 'd1', r2_buckets: 'r2_bucket' };
 /** Void adds this binding to check a version before it takes traffic. Tasklog runs without it. */
-const VOID_BINDING = '__VOID_VERSION_METADATA';
-/** Counts the table that wrangler and Void record applied migrations in. */
-const MIGRATIONS_TABLE = "SELECT COUNT(*) AS found FROM sqlite_master WHERE type = 'table' AND name = 'd1_migrations'";
+const VOID_BINDING = { name: '__VOID_VERSION_METADATA', type: 'version_metadata' };
+const TABLES = "SELECT name FROM sqlite_master WHERE type = 'table'";
 const MIGRATE = ['d1', 'migrations', 'apply', 'DB', '--remote'];
 
 /** A reason to stop that the person can act on, shown without a stack trace. */
@@ -148,11 +150,13 @@ function resourcesOf(live: readonly Binding[], shipped: Shipped, name: string): 
     );
   }
   // The shipped config names each binding under `binding`, whether its kind holds one or a list.
-  const shippedNames = Object.values(shipped)
-    .flat()
-    .map((entry) => dig(entry, 'binding'));
+  const ours = Object.entries(shipped).flatMap(([kind, entries]) =>
+    [entries].flat().map((entry) => ({ name: dig(entry, 'binding'), type: BINDING_TYPES[kind] }))
+  );
+  // An update keeps a binding only when it binds the same name to the same kind of thing.
   const lost = live
-    .filter((binding) => !KEPT_TYPES.includes(binding.type) && binding.name !== VOID_BINDING && !shippedNames.includes(binding.name))
+    .filter((binding) => !KEPT_TYPES.includes(binding.type))
+    .filter((binding) => ![VOID_BINDING, ...ours].some((our) => our.name === binding.name && (our.type ?? binding.type) === binding.type))
     .map((binding) => binding.name);
   if (lost.length > 0) {
     throw new Stop(
@@ -162,12 +166,22 @@ function resourcesOf(live: readonly Binding[], shipped: Shipped, name: string): 
   return { databaseId, bucketName, jurisdiction: storage?.jurisdiction };
 }
 
-/** Whether the first deploy got as far as migrating, which starts by making this table and comes after `wrangler deploy`. */
-function fetchInstalled(job: Job): boolean {
-  const answer = jsonOf(query(job, 'd1', 'execute', 'DB', '--remote', '--json', '--command', MIGRATIONS_TABLE));
-  const found = dig(answer, 0, 'results', 0, 'found');
-  if (typeof found !== 'number') throw new Stop('データベースの状態を読み取れませんでした');
-  return found > 0;
+/**
+ * Tells an install from a first deploy that stopped, by the tables of the database. Migrating starts by making
+ * `d1_migrations`, and comes after `wrangler deploy` has given the Worker its address and its schedule.
+ */
+function fetchPlan(job: Job, name: string): Plan {
+  const rows = dig(jsonOf(query(job, 'd1', 'execute', 'DB', '--remote', '--json', '--command', TABLES)), 0, 'results');
+  const tables = Array.isArray(rows) ? rows.map((row) => dig(row, 'name')) : null;
+  if (!tables?.every(isText)) throw new Stop('データベースの状態を読み取れませんでした');
+  if (tables.includes('issues')) return 'update';
+  // D1 and SQLite keep tables of their own. Any other table was put there by another app.
+  if (tables.some((table) => !/^(_cf_|sqlite_|d1_migrations$)/.test(table))) {
+    throw new Stop(
+      `Worker「${name}」の DB は別アプリのものと判断しました（issues テーブルがありません）。--name で別の名前を使うか、Tasklog ならリポジトリを clone して bun run deploy で更新できます`
+    );
+  }
+  return tables.includes('d1_migrations') ? 'update' : 'resume';
 }
 
 /** The wrangler config of this deploy. JSON drops the undefined keys: without ids, wrangler creates the database and the bucket. */
@@ -250,17 +264,25 @@ export async function deploy(argv: readonly string[], io: Io): Promise<number> {
     const writeConfig = (resources: Resources | null) =>
       writeFileSync(job.config, JSON.stringify(configFor(server, shipped, name, resources)));
 
-    // Looking the Worker up needs a config too. Its database and bucket are known only afterwards.
-    writeConfig(null);
-    const live = fetchBindings(job, name);
-    const resources = live && resourcesOf(live, shipped, name);
-    writeConfig(resources);
-    const plan: Plan = !resources ? 'install' : fetchInstalled(job) ? 'update' : 'resume';
-    if (!yes && !(await confirmed(io, plan, name))) {
-      io.err('中止しました');
-      return 1;
+    const survey = (): { resources: Resources | null; plan: Plan } => {
+      // Looking the Worker up needs a config too. Its database and bucket are known only afterwards.
+      writeConfig(null);
+      const live = fetchBindings(job, name);
+      const resources = live && resourcesOf(live, shipped, name);
+      writeConfig(resources);
+      return { resources, plan: resources ? fetchPlan(job, name) : 'install' };
+    };
+
+    const seen = survey();
+    if (!yes) {
+      if (!(await confirmed(io, seen.plan, name))) {
+        io.err('中止しました');
+        return 1;
+      }
+      // The question can wait for minutes. A Worker that changed meanwhile is not the one that was agreed to.
+      if (!isDeepStrictEqual(survey(), seen)) throw new Stop('確認中に Worker の状態が変わったため中止しました。もう一度実行してください');
     }
-    io.out(plan === 'update' ? update(job) : install(job));
+    io.out(seen.plan === 'update' ? update(job) : install(job));
     return 0;
   } catch (err) {
     if (!(err instanceof Stop)) throw err;

@@ -162,39 +162,9 @@ class SqliteSource implements JootoSource {
     this.archive = input.archive;
     this.profile = input.profile;
     this.timeZone = input.timeZone;
-    const { queries } = input.profile;
-
-    const organization = this.all(queries.organization).at(0);
-    let unknownRoles = 0;
-    const users = this.all(queries.users).map((row): JUser => {
-      const role = text(row.org_role);
-      if (!ORG_ROLES.has(role)) unknownRoles++;
-      return {
-        key: `u${text(row.id)}`,
-        name: text(row.name),
-        display_name: text(row.display_name),
-        email: text(row.email).trim(),
-        // A role this reader does not know is taken as a guest, so no one gets more rights than Jooto gave.
-        org_role: ORG_ROLES.has(role) ? (role as JUser['org_role']) : 'guest',
-      };
-    });
-
-    const warnings: string[] = [];
-    if (unknownRoles > 0) warnings.push(`組織での権限が読めないユーザー ${unknownRoles} 人を、ゲストとして扱います`);
-    this.meta = {
-      source: {
-        kind: 'org_zip',
-        id: `jooto:org:${organization ? text(organization.id) : input.fingerprint}`,
-        has_ids: input.profile.hasIds,
-        fingerprint: input.fingerprint,
-      },
-      organization: organization ? { name: text(organization.name) } : null,
-      users,
-      warnings,
-    };
-
+    this.meta = this.readMeta(input.fingerprint);
     this.rows = new Map(
-      this.all(queries.boards).map((row): [string, BoardRow] => {
+      this.all(input.profile.queries.boards).map((row): [string, BoardRow] => {
         const key = `b${text(row.id)}`;
         return [key, { id: row.id, key, title: text(row.title), description: text(row.description), archived: flag(row.archived) }];
       })
@@ -211,6 +181,32 @@ class SqliteSource implements JootoSource {
     this.files = {
       read: (locator, start, end) => input.archive.read(locator, start, end),
       pieces: (locator, size) => input.archive.pieces(locator, size),
+    };
+  }
+
+  /** The organisation and its users. */
+  private readMeta(fingerprint: string): JootoSource['meta'] {
+    const { queries } = this.profile;
+    const organization = this.all(queries.organization).at(0);
+    let unknownRoles = 0;
+    const users = this.all(queries.users).map((row): JUser => {
+      const role = text(row.org_role);
+      if (!ORG_ROLES.has(role)) unknownRoles++;
+      return {
+        key: `u${text(row.id)}`,
+        name: text(row.name),
+        display_name: text(row.display_name),
+        email: text(row.email).trim(),
+        // A role this reader does not know is taken as a guest, so no one gets more rights than Jooto gave.
+        org_role: ORG_ROLES.has(role) ? (role as JUser['org_role']) : 'guest',
+      };
+    });
+    const id = organization ? text(organization.id) : fingerprint;
+    return {
+      source: { kind: 'org_zip', id: `jooto:org:${id}`, has_ids: this.profile.hasIds, fingerprint },
+      organization: organization ? { name: text(organization.name) } : null,
+      users,
+      warnings: unknownRoles > 0 ? [`組織での権限が読めないユーザー ${unknownRoles} 人を、ゲストとして扱います`] : [],
     };
   }
 

@@ -11,7 +11,7 @@ interface Section {
   /** The checklist or item open in its edit form, at most one at a time. */
   editing: { kind: 'list' | 'item'; id: number } | null;
   adding: boolean;
-  /** The last change sent. Each waits for the one before, so an older answer never draws over a newer one. */
+  /** The last change sent. Each answers with the whole list, so it waits for the one before and never draws over a newer one. */
   sending: Promise<unknown>;
 }
 
@@ -86,11 +86,19 @@ const ADD_FORM = `<form class="flex items-center gap-2" id="cl-add-form" style="
         <button type="button" class="btn btn-xs" data-cl-cancel>キャンセル</button>
       </form>`;
 
-function render(section: Section) {
+/** A selector that finds a form again once the section is drawn anew. */
+function formKey(form: HTMLFormElement): string {
+  const name = form.getAttributeNames().find((n) => n.startsWith('data-cl-'));
+  return name ? `[${name}="${form.getAttribute(name)}"]` : `#${form.id}`;
+}
+
+/** Draws the section, carrying over each form still in it as it is, typed text and sending mark included, but `saved`. */
+function render(section: Section, saved?: HTMLFormElement) {
   const { host, addHost, checklists, adding } = section;
   // Without checklists the section is only an add button beside 子課題を追加, so an issue that has none looks as before.
   const empty = checklists.length === 0 && !adding;
-  const focused = (document.activeElement as HTMLElement | null)?.dataset.clCheck;
+  const active = document.activeElement as HTMLElement | null;
+  const forms = [...host.querySelectorAll('form')].filter((form) => form !== saved);
   addHost.innerHTML = empty
     ? '<button type="button" class="btn-pill" style="height:30px;" data-cl-add>+ チェックリストを追加</button>'
     : '';
@@ -104,22 +112,21 @@ function render(section: Section) {
           ${checklists.map((list) => listHtml(section, list)).join('')}
           ${adding ? ADD_FORM : ''}
         </div>`;
-  if (focused) host.querySelector<HTMLElement>(`[data-cl-check="${focused}"]`)?.focus();
+  for (const form of forms) host.querySelector(formKey(form))?.replaceWith(form);
+  const check = active?.dataset.clCheck;
+  (check ? host.querySelector<HTMLElement>(`[data-cl-check="${check}"]`) : host.contains(active) ? active : null)?.focus();
 }
 
-/**
- * Sends a change once the ones before it are answered. It answers with the issue's whole checklist list, and the section
- * is drawn again only then, so a failed form keeps what was typed in it.
- */
-function send(section: Section, path: string, method: 'POST' | 'PATCH' | 'DELETE', body?: Record<string, unknown>, closesAdd = false) {
+/** Sends a change after the ones before it. Saving it closes the open form it came from and no other. */
+function send(section: Section, path: string, method: 'POST' | 'PATCH' | 'DELETE', body?: Record<string, unknown>, form?: HTMLFormElement) {
   const sent = section.sending
     .then(() => api(`${section.base}${path}`, { method, body }))
     .then(
       (res) => {
         section.checklists = res.checklists ?? section.checklists;
-        section.editing = null;
-        if (closesAdd) section.adding = false;
-        render(section);
+        if (form?.id === 'cl-add-form' && form.isConnected) section.adding = false;
+        else if (form?.isConnected && !form.dataset.clItemForm) section.editing = null;
+        render(section, form);
         return true;
       },
       (err: Error) => {
@@ -158,7 +165,7 @@ function onSubmit(section: Section, e: SubmitEvent) {
   if (form.dataset.sending) return;
   form.dataset.sending = '1';
   const [path, method, body] = formRequest(form);
-  void send(section, path, method, body, form.id === 'cl-add-form').then((ok) => {
+  void send(section, path, method, body, form).then((ok) => {
     delete form.dataset.sending;
     const list = form.dataset.clItemForm;
     if (ok && list) section.host.querySelector<HTMLInputElement>(`[data-cl-item-form="${list}"] input`)?.focus();

@@ -30,6 +30,11 @@ describe('Mermaid diagrams in Markdown', () => {
     );
   });
 
+  it('refuses a diagram with no size of its own', () => {
+    const info = '<svg xmlns="http://www.w3.org/2000/svg" width="100%"><g><text x="100" y="40">v12.4.1</text></g></svg>';
+    assert.throws(() => diagramSvg(info, dom.purify), { message: '図に大きさがありません' });
+  });
+
   it('keeps a block Mermaid cannot parse as code, followed by the reason', async () => {
     const host = window.document.createElement('div');
     host.innerHTML = '<pre><code>flowchart LR\n  A --&gt;\n  ??? broken (((</code></pre>';

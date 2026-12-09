@@ -14,8 +14,9 @@ mermaid.initialize({
 
 export function diagramSvg(svg: string, purify: Pick<typeof DOMPurify, 'sanitize'> = DOMPurify): SVGSVGElement {
   const el = purify.sanitize(svg, { USE_PROFILES: { svg: true, svgFilters: true }, RETURN_DOM: true })!.firstElementChild as SVGSVGElement;
-  // Mermaid fits the SVG to its container, but an image needs a size of its own.
+  // Mermaid fits the SVG to its container, but an image needs a size of its own, which `info` lacks.
   const { width, height } = el.viewBox.baseVal;
+  if (!width) throw new Error('図に大きさがありません');
   el.setAttribute('width', String(width));
   el.setAttribute('height', String(height));
   return el;

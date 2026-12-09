@@ -5,6 +5,9 @@ import type { ImportRecord } from './record.ts';
 import type { Importer, TasklogUser } from './users.ts';
 
 export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
+const recordIn = (data: unknown, key: string): Record<string, unknown> => (isRecord(data) && isRecord(data[key]) ? data[key] : {});
+const numberIn = (data: Record<string, unknown>, key: string) => (typeof data[key] === 'number' ? data[key] : undefined);
+const stringIn = (data: Record<string, unknown>, key: string) => (typeof data[key] === 'string' ? data[key] : undefined);
 const get = (transport: Transport, path: string, query: Record<string, string> = {}) => send(transport, { method: 'GET', path, query });
 
 /** The person importing. A guest is stopped here, as the import API would stop them, before anything is read. */
@@ -22,7 +25,7 @@ export async function usersIn(transport: Transport, status: 'active' | 'invited'
   const users = isRecord(data) && Array.isArray(data.users) ? data.users : [];
   return users.flatMap((user: unknown) =>
     isRecord(user) && typeof user.id === 'number'
-      ? [{ id: user.id, email: typeof user.email === 'string' ? user.email : '', name: typeof user.name === 'string' ? user.name : '' }]
+      ? [{ id: user.id, email: stringIn(user, 'email') ?? '', name: stringIn(user, 'name') ?? '' }]
       : []
   );
 }
@@ -188,21 +191,16 @@ export async function sendProject(transport: Transport, bundle: TasklogBundle, l
     query: {},
     body: { ...bundle, user_links: links },
   });
-  if (
-    !isRecord(res) ||
-    res.ok !== true ||
-    !isRecord(res.project) ||
-    typeof res.project.id !== 'number' ||
-    typeof res.project.project_key !== 'string' ||
-    !isRecord(res.counts) ||
-    typeof res.counts.issues !== 'number' ||
-    typeof res.counts.comments !== 'number'
-  )
+  const [project, counts, users] = ['project', 'counts', 'users'].map((key) => recordIn(res, key));
+  const id = numberIn(project, 'id');
+  const project_key = stringIn(project, 'project_key');
+  const issues = numberIn(counts, 'issues');
+  const comments = numberIn(counts, 'comments');
+  if (!isRecord(res) || res.ok !== true || id === undefined || project_key === undefined || issues === undefined || comments === undefined)
     throw new ApiError(502, 'INVALID_RESPONSE', 'Tasklog サーバーから不正な応答が返りました（URL やログイン状態を確認してください）');
-  const users = isRecord(res.users) ? res.users : {};
   return {
-    project: { id: res.project.id, project_key: res.project.project_key, name: String(res.project.name ?? '') },
-    counts: { issues: res.counts.issues, comments: res.counts.comments, wikis: Number(res.counts.wikis ?? 0) },
+    project: { id, project_key, name: String(project.name ?? '') },
+    counts: { issues, comments, wikis: Number(counts.wikis ?? 0) },
     users: { linked: Number(users.linked ?? 0), invited: Number(users.invited ?? 0) },
   };
 }

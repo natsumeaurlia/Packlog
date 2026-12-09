@@ -20,14 +20,20 @@ type Dom = JSDOM['window'];
 type Input = InstanceType<Dom['HTMLInputElement']>;
 type Form = InstanceType<Dom['HTMLFormElement']>;
 
+interface Page {
+  window: Dom;
+  container: InstanceType<Dom['HTMLElement']>;
+  posts: () => number;
+  release: () => void;
+  /** Sends a request below the issue past the page, as another screen would. */
+  server: (path: string, method: string, body?: unknown) => Promise<unknown>;
+}
+
 /**
  * Opens the detail of an issue with one checklist item in a jsdom page, over the real routes. A request that `held`
  * matches waits for `release`.
  */
-async function withIssueDetail(
-  run: (page: { window: Dom; container: InstanceType<Dom['HTMLElement']>; posts: () => number; release: () => void }) => Promise<void>,
-  held: (method: string, path: string) => boolean = () => false
-) {
+async function withIssueDetail(run: (page: Page) => Promise<void>, held: (method: string, path: string) => boolean = () => false) {
   const { DB, sqlite } = createMemoryDb();
   await seedDemoDataIfEmpty({ DB });
   const app = createRouteApp({ DB, APP_URL: 'http://localhost:8787' } as unknown as Env, {
@@ -74,7 +80,9 @@ async function withIssueDetail(
     const container = window.document.createElement('div');
     window.document.body.append(container);
     await renderIssueDetail(container, issue.issue_key);
-    await run({ window, container, posts: () => posts, release });
+    const server = (path: string, method: string, body?: unknown) =>
+      app.request(`/api/issues/${issue.issue_key}${path}`, { method, headers, body });
+    await run({ window, container, posts: () => posts, release, server });
   } finally {
     Object.assign(globalThis, saved);
     if (!sanitize) delete purify.sanitize;
@@ -83,7 +91,7 @@ async function withIssueDetail(
 }
 
 /** Clicks `selector` and waits until the detail is drawn again. */
-async function redraw(page: { window: Dom; container: InstanceType<Dom['HTMLElement']> }, selector: string) {
+async function redraw(page: Page, selector: string) {
   const before = page.container.querySelector('#cm-sort-toggle');
   page.container.querySelector<InstanceType<Dom['HTMLElement']>>(selector)!.click();
   for (let n = 0; n < 100 && page.container.querySelector('#cm-sort-toggle') === before; n++) {
@@ -103,7 +111,7 @@ describe('the checklist section of an issue detail drawn again', () => {
   });
 
   it('keeps an item being added as sent through a change of the comment filter, so sending it again adds it once', async () => {
-    let page!: Parameters<Parameters<typeof withIssueDetail>[0]>[0];
+    let page!: Page;
     const saved = await withIssueDetail(
       async (opened) => {
         page = opened;
@@ -120,5 +128,30 @@ describe('the checklist section of an issue detail drawn again', () => {
       (method, path) => method === 'POST' && path.endsWith('/items')
     );
     assert.deepEqual([page.posts(), saved.n], [1, 1]);
+  });
+
+  it('shows an item saved on another screen once the issue is fetched again', async () => {
+    await withIssueDetail(async (page) => {
+      const list = page.container.querySelector<Form>('[data-cl-item-form]')!.dataset.clItemForm;
+      await page.server(`/checklists/${list}/items`, 'POST', { content: '別の画面' });
+      await redraw(page, '#cm-sort-toggle');
+      assert.match(page.container.querySelector('#issue-checklists-host')!.textContent, /別の画面/);
+      assert.equal(page.container.querySelector('.board-count-pill')?.textContent, '0/2');
+    });
+  });
+
+  it('keeps a box checked while the check is sending, though the issue fetched again shows it unchecked', async () => {
+    await withIssueDetail(
+      async (page) => {
+        const box = () => page.container.querySelector<Input>('[data-cl-check]')!;
+        box().click();
+        await redraw(page, '#cm-sort-toggle');
+        assert.equal(box().checked, true);
+        page.release();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        assert.deepEqual([box().checked, page.container.querySelector('.board-count-pill')?.textContent], [true, '1/1']);
+      },
+      (method) => method === 'PATCH'
+    );
   });
 });

@@ -13,6 +13,8 @@ interface Section {
   adding: boolean;
   /** The last change sent. Each answers with the whole list, so it waits for the one before and never draws over a newer one. */
   sending: Promise<unknown>;
+  /** Changes sent and not answered yet. */
+  pending: number;
 }
 
 const doneCount = (list: ApiData) => (list.items || []).filter((it: ApiData) => it.checked).length;
@@ -119,8 +121,10 @@ function render(section: Section, saved?: HTMLFormElement) {
 
 /** Sends a change after the ones before it. Saving it closes the open form it came from and no other. */
 function send(section: Section, path: string, method: 'POST' | 'PATCH' | 'DELETE', body?: Record<string, unknown>, form?: HTMLFormElement) {
+  section.pending++;
   const sent = section.sending
     .then(() => api(`${section.base}${path}`, { method, body }))
+    .finally(() => section.pending--)
     .then(
       (res) => {
         section.checklists = res.checklists ?? section.checklists;
@@ -205,13 +209,32 @@ function toggleTime(button: HTMLElement) {
 /**
  * The チェックリスト section of the issue detail: a card per issue with each checklist, its 完了数/全数 and its items.
  * The hosts keep one handler for each kind of event, which tells the controls apart by their data attributes.
+ * It returns how to put the section, open forms and changes still sending included, in place of the hosts of the issue drawn anew.
  */
-export function mountIssueChecklists(host: HTMLElement, addHost: HTMLElement, issueKey: string, initial: ApiData[], members: ApiData[]) {
+export function mountIssueChecklists(host: HTMLElement, addHost: HTMLElement, issueKey: string, checklists: ApiData[], members: ApiData[]) {
   const base = `/api/issues/${encodeURIComponent(issueKey)}`;
-  const section: Section = { host, addHost, base, members, checklists: initial, editing: null, adding: false, sending: Promise.resolve() };
+  const section: Section = {
+    host,
+    addHost,
+    base,
+    members,
+    checklists,
+    editing: null,
+    adding: false,
+    sending: Promise.resolve(),
+    pending: 0,
+  };
   host.onclick = (e) => onClick(section, e);
   addHost.onclick = (e) => onClick(section, e);
   host.onsubmit = (e) => onSubmit(section, e);
   host.onchange = (e) => onChange(section, e);
   render(section);
+  return (hosts: HTMLElement[], fetched: ApiData[]) => {
+    hosts[0].replaceWith(host);
+    hosts[1].replaceWith(addHost);
+    // A list fetched while a change is sending may predate it, and the change answers with the whole list anyway.
+    if (section.pending) return;
+    section.checklists = fetched;
+    render(section);
+  };
 }

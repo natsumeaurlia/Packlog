@@ -56,11 +56,14 @@ interface Binding {
   type: string;
   database_id?: unknown;
   bucket_name?: unknown;
+  jurisdiction?: unknown;
 }
 
 interface Resources {
   databaseId: string;
   bucketName: string;
+  /** Set on a bucket kept in one jurisdiction. Its name alone would point at another bucket. */
+  jurisdiction: unknown;
 }
 
 /** One deploy: the config every wrangler command reads, and the file its steps report to. */
@@ -137,7 +140,8 @@ function fetchBindings(job: Job, name: string): Binding[] | null {
 /** Finds the database and bucket to keep. Refuses a Worker that is not Tasklog, and one that would lose a binding. */
 function resourcesOf(live: readonly Binding[], shipped: Shipped, name: string): Resources {
   const databaseId = live.find((binding) => binding.name === 'DB' && binding.type === 'd1')?.database_id;
-  const bucketName = live.find((binding) => binding.name === 'STORAGE' && binding.type === 'r2_bucket')?.bucket_name;
+  const storage = live.find((binding) => binding.name === 'STORAGE' && binding.type === 'r2_bucket');
+  const bucketName = storage?.bucket_name;
   if (!isText(databaseId) || !isText(bucketName)) {
     throw new Stop(
       `Worker「${name}」は Tasklog のものではないようです（D1 の DB と R2 の STORAGE がありません）。--name で別の名前を指定してください`
@@ -155,7 +159,7 @@ function resourcesOf(live: readonly Binding[], shipped: Shipped, name: string): 
       `Worker「${name}」には、このコマンドで更新すると外れる設定があります: ${lost.join('、')}。リポジトリを clone して bun run deploy で更新してください`
     );
   }
-  return { databaseId, bucketName };
+  return { databaseId, bucketName, jurisdiction: storage?.jurisdiction };
 }
 
 /** Whether the first deploy got as far as migrating, which starts by making this table and comes after `wrangler deploy`. */
@@ -176,7 +180,7 @@ function configFor(server: string, shipped: Shipped, name: string, resources: Re
     main: path.join(server, 'ssr', shipped.main),
     assets: { ...(isRecord(shipped.assets) ? shipped.assets : {}), directory: path.join(server, 'client') },
     d1_databases: [{ binding: 'DB', migrations_dir: path.join(server, 'migrations'), database_id: resources?.databaseId }],
-    r2_buckets: [{ binding: 'STORAGE', bucket_name: resources?.bucketName }],
+    r2_buckets: [{ binding: 'STORAGE', bucket_name: resources?.bucketName, jurisdiction: resources?.jurisdiction }],
     keep_vars: true,
   };
 }

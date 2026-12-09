@@ -21,7 +21,7 @@ Cloudflare Workers + D1 + R2 のみで完結する軽量構成を採用し、**�
 
 ## クイックスタート
 
-リポジトリの clone やビルドなしで、[`tasklog-cli`](https://www.npmjs.com/package/tasklog-cli) から Cloudflare へデプロイできます。Node.js 20 以降が必要です（macOS・Linux 対応、Windows は WSL）。
+リポジトリの clone やビルドなしで、[`tasklog-cli`](https://www.npmjs.com/package/tasklog-cli) から Cloudflare へデプロイできます。Node.js 22 以降が必要です（macOS・Linux 対応、Windows は WSL）。
 
 ```bash
 # 初回のみ（CI では CLOUDFLARE_API_TOKEN を設定）

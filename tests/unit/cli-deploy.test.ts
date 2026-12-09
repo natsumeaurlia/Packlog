@@ -210,6 +210,14 @@ describe('tasklog deploy', () => {
     assert.equal(run.out, `Tasklog ${VERSION} に更新しました。`);
   });
 
+  it('keeps a bucket in the jurisdiction it was made in', async () => {
+    const bindings = TASKLOG_BINDINGS.map((binding) => (binding.name === 'STORAGE' ? { ...binding, jurisdiction: 'eu' } : binding));
+    const run = await deploy(['--yes'], { wrangler: existing(bindings) });
+
+    assert.equal(run.code, 0);
+    assert.deepEqual(run.calls.at(-1)!.config.r2_buckets, [{ binding: 'STORAGE', bucket_name: 'bucket-in-use', jurisdiction: 'eu' }]);
+  });
+
   it('finishes a first deploy that stopped after its upload, on the database that upload made', async () => {
     const run = await deploy(['--yes'], { wrangler: { ...existing(), [MIGRATED_COMMAND]: migrated(0) } });
 

@@ -224,7 +224,7 @@ describe('server and client regressions', () => {
       assert.equal(s1.status, 202);
       assert.equal(inbox.messages.length, 1);
       assert.equal(inbox.messages[0].subject, '[Tasklog] Tasklog Demo Space への登録承認待ちがあります');
-      assert.ok(!inbox.messages[0].text!.includes('https://evil.example'));
+      assert.deepEqual(inbox.messages[0].text!.match(/https?:\/\/\S+/gi), ['https://tasklog.example.net/org?section=users']);
 
       const s2 = await app.request('/api/auth/register', {
         method: 'POST',

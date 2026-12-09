@@ -1,7 +1,7 @@
 import { defineHandler } from 'void';
 import { recordAuditLog } from '#server/audit.ts';
 import { sendInviteEmail } from '#server/account-email.ts';
-import { randomHex, requireAdmin, sha256Hex } from '#server/auth.ts';
+import { randomHex, requireAdmin, sha256Hex, sqlTime } from '#server/auth.ts';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
 import { describeMailResult } from '#server/email.ts';
 import { error, json, nowSql } from '#server/http.ts';
@@ -20,7 +20,7 @@ export const POST = defineHandler(async (c) => {
   const { denied, user } = requireAdmin(c.get('currentUser'));
   if (denied) return denied;
   const token = randomHex(32);
-  const expires = new Date(Date.now() + INVITE_TTL_MS).toISOString().replace('T', ' ').slice(0, 19);
+  const expires = sqlTime(Date.now() + INVITE_TTL_MS);
   const res = await env.DB.prepare(
     "UPDATE users SET invite_token_hash = ?, invite_expires_at = ?, updated_at = ? WHERE id = ? AND status = 'invited'"
   )

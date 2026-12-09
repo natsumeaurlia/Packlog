@@ -1,3 +1,4 @@
+import * as v from 'valibot';
 import { buildPeopleSyncStatements } from './assignees.ts';
 import { notifyUsersAndEmail, recordActivity } from './db.ts';
 import type { BackgroundContext } from './db.ts';
@@ -21,7 +22,6 @@ export const RECURRING_FREQUENCIES: readonly RecurringFrequency[] = ['daily', 'w
 export const DEFAULT_RECURRING_TIMEZONE = 'Asia/Tokyo';
 export const MAX_RECURRING_PER_TICK = 50;
 
-const VALID_PRIORITIES = new Set([2, 3, 4]);
 const JA_WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'] as const;
 const dtfCache = new Map<string, Intl.DateTimeFormat>();
 
@@ -52,25 +52,6 @@ export interface RecurringRuleListItem extends RecurringIssueRow {
   category_name: string | null;
   milestone_name: string | null;
   creator_name: string | null;
-}
-
-export interface ValidatedRecurringInput {
-  name: string;
-  summary_template: string;
-  description_template: string;
-  issue_type_id: number | null;
-  priority_id: number;
-  assignee_id: number | null;
-  category_id: number | null;
-  milestone_id: number | null;
-  frequency: RecurringFrequency;
-  interval_value: number;
-  day_of_week: number | null;
-  day_of_month: number | null;
-  run_hour: number;
-  timezone: string;
-  due_offset_days: number | null;
-  active: number;
 }
 
 export interface RecurringRunOptions {
@@ -287,130 +268,96 @@ export function renderRecurringTemplate(template: string, runAt: Date, timeZone:
   return template.replace(/\{\{\s*(date|year|month|day|weekday)\s*\}\}/g, (_, key: string) => tokens[key]);
 }
 
-function parseNullableInt(raw: unknown): { ok: true; value: number | null } | { ok: false } {
-  if (raw === null || raw === undefined || raw === '') return { ok: true, value: null };
-  const n = Number(raw);
-  if (!Number.isInteger(n)) return { ok: false };
-  return { ok: true, value: n };
-}
+const trimmed = v.pipe(
+  v.unknown(),
+  v.transform((raw) => String(raw).trim())
+);
+/** Reads a number the way a form sends one. A missing or empty value becomes `whenBlank`. */
+const numberOr = <T extends number | null>(whenBlank: T) =>
+  v.pipe(
+    v.unknown(),
+    v.transform((raw): number | T => (raw === null || raw === undefined || raw === '' ? whenBlank : Number(raw)))
+  );
+const intBetween = (min: number, max: number, message: string) =>
+  v.pipe(v.number(message), v.integer(message), v.minValue(min, message), v.maxValue(max, message));
+const optionalId = (message: string) => v.pipe(numberOr(null), v.nullable(intBetween(1, Infinity, message)));
 
-function parseOptionalId(raw: unknown, fallback: number | null): { ok: true; value: number | null } | { ok: false } {
-  if (raw === undefined) return { ok: true, value: fallback };
-  if (raw === null || raw === '') return { ok: true, value: null };
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n <= 0) return { ok: false };
-  return { ok: true, value: n };
-}
+/** A rule as a request may set it, in two parts. The first field that fails, in this order, gives the error message. */
+const RuleBasics = v.object({
+  name: v.pipe(trimmed, v.minLength(1, 'ルール名を入力してください'), v.maxLength(120, 'ルール名は120文字以内で入力してください')),
+  summary_template: v.pipe(
+    trimmed,
+    v.minLength(1, '件名テンプレートを入力してください'),
+    v.maxLength(255, '件名テンプレートは255文字以内で入力してください')
+  ),
+  description_template: v.pipe(
+    v.unknown(),
+    v.transform((raw) => String(raw ?? '')),
+    v.maxLength(20000, '詳細テンプレートは20000文字以内で入力してください')
+  ),
+  frequency: v.pipe(trimmed, v.picklist(RECURRING_FREQUENCIES, '繰り返し頻度は daily / weekly / monthly のいずれかを指定してください')),
+  interval_value: v.pipe(numberOr(NaN), intBetween(1, 52, '間隔は1から52の整数で指定してください')),
+});
+const RuleDetails = v.object({
+  day_of_week: v.nullable(v.pipe(numberOr(1), intBetween(0, 6, '曜日は0（日曜）から6（土曜）の整数で指定してください'))),
+  day_of_month: v.nullable(v.pipe(numberOr(1), intBetween(1, 31, '実行日は1から31の整数で指定してください'))),
+  run_hour: v.pipe(numberOr(NaN), intBetween(0, 23, '実行時刻は0から23の整数で指定してください')),
+  timezone: v.pipe(
+    v.unknown(),
+    v.transform((raw) => String(raw || DEFAULT_RECURRING_TIMEZONE).trim()),
+    v.check(isValidTimeZone, '有効なタイムゾーン（例: Asia/Tokyo）を指定してください')
+  ),
+  due_offset_days: v.pipe(numberOr(null), v.nullable(intBetween(0, 365, '期限日オフセットは0から365の整数で指定してください'))),
+  priority_id: v.pipe(numberOr(NaN), v.picklist([2, 3, 4], '優先度は 2（高）/ 3（中）/ 4（低）のいずれかを指定してください')),
+  issue_type_id: optionalId('種別IDが正しくありません'),
+  assignee_id: optionalId('担当者IDが正しくありません'),
+  category_id: optionalId('カテゴリーIDが正しくありません'),
+  milestone_id: optionalId('マイルストーンIDが正しくありません'),
+  active: v.pipe(
+    v.unknown(),
+    v.transform((raw) => (raw ? 1 : 0))
+  ),
+});
+export type ValidatedRecurringInput = v.InferOutput<typeof RuleBasics> & v.InferOutput<typeof RuleDetails>;
 
-/** Validates create/update request payloads for recurring issue rules. */
+/** The value each field of a new rule has before the request sets it. */
+const NEW_RULE = {
+  name: '',
+  summary_template: '',
+  description_template: '',
+  frequency: '',
+  interval_value: 1,
+  run_hour: 9,
+  timezone: DEFAULT_RECURRING_TIMEZONE,
+  due_offset_days: null,
+  priority_id: 3,
+  issue_type_id: null,
+  assignee_id: null,
+  category_id: null,
+  milestone_id: null,
+  active: 1,
+};
+
+/**
+ * Validates create/update request payloads for recurring issue rules. A field the request leaves out keeps its value in
+ * `existing`, or in `NEW_RULE` when the rule is new.
+ */
 export function parseRecurringInput(
   body: RequestBody,
   existing: RecurringIssueRow | null
 ): { error: string; input: null } | { error: null; input: ValidatedRecurringInput } {
-  const fail = (message: string) => ({ error: message, input: null });
-
-  const name = body.name !== undefined ? String(body.name).trim() : (existing?.name ?? '');
-  if (!name) return fail('ルール名を入力してください');
-  if (name.length > 120) return fail('ルール名は120文字以内で入力してください');
-
-  const summaryTemplate = body.summary_template !== undefined ? String(body.summary_template).trim() : (existing?.summary_template ?? '');
-  if (!summaryTemplate) return fail('件名テンプレートを入力してください');
-  if (summaryTemplate.length > 255) return fail('件名テンプレートは255文字以内で入力してください');
-
-  const descriptionTemplate =
-    body.description_template !== undefined ? String(body.description_template ?? '') : (existing?.description_template ?? '');
-  if (descriptionTemplate.length > 20000) return fail('詳細テンプレートは20000文字以内で入力してください');
-
-  const rawFreq = body.frequency !== undefined ? String(body.frequency).trim() : (existing?.frequency ?? '');
-  if (!RECURRING_FREQUENCIES.includes(rawFreq as RecurringFrequency)) {
-    return fail('繰り返し頻度は daily / weekly / monthly のいずれかを指定してください');
-  }
-  const frequency = rawFreq as RecurringFrequency;
-
-  const intervalRaw = body.interval_value !== undefined ? body.interval_value : (existing?.interval_value ?? 1);
-  const intervalParsed = parseNullableInt(intervalRaw);
-  if (!intervalParsed.ok || intervalParsed.value === null || intervalParsed.value < 1 || intervalParsed.value > 52) {
-    return fail('間隔は1から52の整数で指定してください');
-  }
-
-  let dayOfWeek: number | null = null;
-  if (frequency === 'weekly') {
-    const rawDow = body.day_of_week !== undefined ? body.day_of_week : existing?.day_of_week;
-    const parsedDow = parseNullableInt(rawDow);
-    if (!parsedDow.ok) return fail('曜日は0（日曜）から6（土曜）の整数で指定してください');
-    const resolvedDow = parsedDow.value ?? 1;
-    if (resolvedDow < 0 || resolvedDow > 6) return fail('曜日は0（日曜）から6（土曜）の整数で指定してください');
-    dayOfWeek = resolvedDow;
-  }
-
-  let dayOfMonth: number | null = null;
-  if (frequency === 'monthly') {
-    const rawDom = body.day_of_month !== undefined ? body.day_of_month : existing?.day_of_month;
-    const parsedDom = parseNullableInt(rawDom);
-    if (!parsedDom.ok) return fail('実行日は1から31の整数で指定してください');
-    const resolvedDom = parsedDom.value ?? 1;
-    if (resolvedDom < 1 || resolvedDom > 31) return fail('実行日は1から31の整数で指定してください');
-    dayOfMonth = resolvedDom;
-  }
-
-  const runHourRaw = body.run_hour !== undefined ? body.run_hour : (existing?.run_hour ?? 9);
-  const runHourParsed = parseNullableInt(runHourRaw);
-  if (!runHourParsed.ok || runHourParsed.value === null || runHourParsed.value < 0 || runHourParsed.value > 23) {
-    return fail('実行時刻は0から23の整数で指定してください');
-  }
-
-  const timezone =
-    body.timezone !== undefined
-      ? String(body.timezone || DEFAULT_RECURRING_TIMEZONE).trim()
-      : (existing?.timezone ?? DEFAULT_RECURRING_TIMEZONE);
-  if (!isValidTimeZone(timezone)) {
-    return fail('有効なタイムゾーン（例: Asia/Tokyo）を指定してください');
-  }
-
-  const dueOffsetRaw = body.due_offset_days !== undefined ? body.due_offset_days : existing?.due_offset_days;
-  const dueOffsetParsed = parseNullableInt(dueOffsetRaw);
-  if (!dueOffsetParsed.ok || (dueOffsetParsed.value !== null && (dueOffsetParsed.value < 0 || dueOffsetParsed.value > 365))) {
-    return fail('期限日オフセットは0から365の整数で指定してください');
-  }
-
-  const priorityRaw = body.priority_id !== undefined ? body.priority_id : (existing?.priority_id ?? 3);
-  const priorityParsed = parseNullableInt(priorityRaw);
-  if (!priorityParsed.ok || priorityParsed.value === null || !VALID_PRIORITIES.has(priorityParsed.value)) {
-    return fail('優先度は 2（高）/ 3（中）/ 4（低）のいずれかを指定してください');
-  }
-
-  const issueTypeId = parseOptionalId(body.issue_type_id, existing?.issue_type_id ?? null);
-  if (!issueTypeId.ok) return fail('種別IDが正しくありません');
-  const assigneeId = parseOptionalId(body.assignee_id, existing?.assignee_id ?? null);
-  if (!assigneeId.ok) return fail('担当者IDが正しくありません');
-  const categoryId = parseOptionalId(body.category_id, existing?.category_id ?? null);
-  if (!categoryId.ok) return fail('カテゴリーIDが正しくありません');
-  const milestoneId = parseOptionalId(body.milestone_id, existing?.milestone_id ?? null);
-  if (!milestoneId.ok) return fail('マイルストーンIDが正しくありません');
-
-  const active = body.active !== undefined ? (body.active ? 1 : 0) : (existing?.active ?? 1);
-
-  return {
-    error: null,
-    input: {
-      name,
-      summary_template: summaryTemplate,
-      description_template: descriptionTemplate,
-      issue_type_id: issueTypeId.value,
-      priority_id: priorityParsed.value,
-      assignee_id: assigneeId.value,
-      category_id: categoryId.value,
-      milestone_id: milestoneId.value,
-      frequency,
-      interval_value: intervalParsed.value,
-      day_of_week: dayOfWeek,
-      day_of_month: dayOfMonth,
-      run_hour: runHourParsed.value,
-      timezone,
-      due_offset_days: dueOffsetParsed.value,
-      active,
-    },
+  const raw = { ...NEW_RULE, ...existing, ...body };
+  const basics = v.safeParse(RuleBasics, raw, { abortEarly: true });
+  if (!basics.success) return { error: basics.issues[0].message, input: null };
+  const { frequency } = basics.output;
+  // A rule keeps only the day its frequency uses. `null` skips the check, and an empty value becomes Monday or the 1st.
+  const days = {
+    day_of_week: frequency === 'weekly' ? (raw.day_of_week ?? '') : null,
+    day_of_month: frequency === 'monthly' ? (raw.day_of_month ?? '') : null,
   };
+  const details = v.safeParse(RuleDetails, { ...raw, ...days }, { abortEarly: true });
+  if (!details.success) return { error: details.issues[0].message, input: null };
+  return { error: null, input: { ...basics.output, ...details.output } };
 }
 
 /** Verifies referenced issue type, category, milestone, and assignee belong to `projectId`. */

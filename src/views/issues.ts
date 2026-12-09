@@ -90,7 +90,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
   let bulkMode = false;
   let selectedIds = new Set<number>();
   // parentId -> the children and checklist items shown under it
-  let expandedParents = new Map<number, { children: ApiData[]; items: ListedItem[] }>();
+  let expandedParents = new Map<number, { children: ApiData[]; checklists: ApiData[] }>();
   let activeIssueKey: string | null = null;
   const visibleCols: Record<string, boolean> = {
     category: true,
@@ -509,7 +509,9 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
             const parentHtml = renderIssueRow(i, false);
             const opened = expandedParents.get(i.id);
             const childHtml = opened ? opened.children.map((c: ApiData) => renderIssueRow(c, true)).join('') : '';
-            const itemHtml = opened ? opened.items.map((listed) => renderItemRow(i, listed)).join('') : '';
+            const itemHtml = listedItems(opened?.checklists, i.is_closed)
+              .map((listed) => renderItemRow(i, listed))
+              .join('');
             return parentHtml + childHtml + itemHtml;
           })
           .join('')
@@ -852,7 +854,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           load();
         } else {
           const detail = await api(`/api/issues/${encodeURIComponent(btn.dataset.parentKey!)}`);
-          expandedParents.set(pid, { children: detail.children || [], items: listedItems(detail.checklists, detail.issue?.is_closed) });
+          expandedParents.set(pid, { children: detail.children || [], checklists: detail.checklists || [] });
           load();
         }
       };

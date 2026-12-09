@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Io, Ran } from '../../cli/src/io.ts';
 import { main } from '../../cli/src/main.ts';
+import { UsageError } from '../../spec/client.ts';
 import { VERSION } from '../../spec/version.ts';
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tasklog-deploy-test-'));
@@ -99,6 +100,8 @@ interface Options {
   answer?: string;
   /** The packaged build to deploy, in place of the one above. */
   server?: string;
+  /** Thrown in place of running wrangler, as when npx cannot be started. */
+  broken?: Error;
 }
 
 async function deploy(argv: string[], options: Options = {}): Promise<Deploy> {
@@ -128,6 +131,8 @@ async function deploy(argv: string[], options: Options = {}): Promise<Deploy> {
       const rest = args.slice(2);
       const at = rest.indexOf('--config');
       const dir = path.dirname(rest[at + 1] ?? '');
+      // wrangler moves into the folder, so a path that starts from here would lead it somewhere else.
+      assert.equal(path.isAbsolute(dir), true, `${dir} starts from the folder of the caller`);
       // An argument with a space in it is quoted, so SQL that was split into words reads as another command.
       const command = rest
         .slice(0, at)
@@ -142,6 +147,7 @@ async function deploy(argv: string[], options: Options = {}): Promise<Deploy> {
         `${command} is not kept to its Worker`
       );
       calls.push({ command, config, dir, captured });
+      if (options.broken) throw options.broken;
       const answers = [options.wrangler?.[command] ?? OK].flat();
       const ran = answers[Math.min(calls.filter((call) => call.command === command).length, answers.length) - 1];
       const report = (options.reports ?? REPORTS)[command];
@@ -156,8 +162,10 @@ async function deploy(argv: string[], options: Options = {}): Promise<Deploy> {
   return { code, out: out.join('\n'), err: err.join('\n'), calls, asked };
 }
 
-const STATUS_COMMAND = 'deployments status --name tasklog --json';
-const VIEW_COMMAND = 'versions view version-1 --name tasklog --json';
+const statusOf = (name: string) => `deployments status --name ${name} --json`;
+const viewOf = (name: string) => `versions view version-1 --name ${name} --json`;
+const STATUS_COMMAND = statusOf('tasklog');
+const VIEW_COMMAND = viewOf('tasklog');
 /** The question that tells a Tasklog install from a first deploy that stopped after its upload, and from another app. */
 const TABLES_COMMAND = `d1 execute DB --remote --json --command "SELECT name FROM sqlite_master WHERE type = 'table'"`;
 const tables = (...names: unknown[]): Ran => ({
@@ -168,16 +176,21 @@ const tables = (...names: unknown[]): Ran => ({
 const EMPTY = tables('_cf_KV');
 /** The tables that mark a database as Tasklog's. */
 const SCHEMA = ['issues', 'space_settings', 'wiki_revisions'];
-const MIGRATED = tables('_cf_KV', 'd1_migrations', 'sqlite_sequence', 'projects', ...SCHEMA);
+/** Where wrangler and Void record the migrations they applied. */
+const RECORD = 'd1_migrations';
+const MIGRATED = tables('_cf_KV', RECORD, 'sqlite_sequence', 'projects', ...SCHEMA);
 const DEPLOY = 'deploy --tag tasklog-cli';
 const MIGRATE = 'd1 migrations apply DB --remote';
 const UPLOAD = 'versions upload';
 const SWITCH = 'versions deploy version-2@100% --yes';
-const existing = (bindings: unknown[] = TASKLOG_BINDINGS) => ({
-  [STATUS_COMMAND]: STATUS,
-  [VIEW_COMMAND]: view(bindings),
+const existing = (bindings: unknown[] = TASKLOG_BINDINGS, name = 'tasklog') => ({
+  [statusOf(name)]: STATUS,
+  [viewOf(name)]: view(bindings),
   [TABLES_COMMAND]: MIGRATED,
 });
+/** The message for a Worker only a clone of the repository can update. */
+const BY_CLONE =
+  /void\.config\.ts にこの Worker 名・使っている D1・R2・残したいバインディングを設定し、README の「Cloudflare Workers へのデプロイ」を見て bun run deploy で更新してください$/;
 /** A Worker this command uploaded, whose database it has not migrated yet. */
 const stopped = (found: Ran = EMPTY) => ({ ...existing(), [VIEW_COMMAND]: view(TASKLOG_BINDINGS, TAG), [TABLES_COMMAND]: found });
 
@@ -263,6 +276,14 @@ describe('tasklog deploy', () => {
 
     assert.equal(run.code, 0);
     assert.deepEqual(run.calls.at(-1)!.config.r2_buckets, [{ binding: 'STORAGE', bucket_name: 'bucket-in-use', jurisdiction: 'eu' }]);
+
+    // Cloudflare leaves the key out of a bucket without one. Empty in another way means the same.
+    for (const jurisdiction of [null, '']) {
+      const unset = TASKLOG_BINDINGS.map((binding) => (binding.name === 'STORAGE' ? { ...binding, jurisdiction } : binding));
+      const plain = await deploy(['--yes'], { wrangler: existing(unset) });
+      assert.equal(plain.code, 0);
+      assert.deepEqual(plain.calls.at(-1)!.config.r2_buckets, [{ binding: 'STORAGE', bucket_name: 'bucket-in-use' }]);
+    }
   });
 
   it('finishes a first deploy that stopped after its upload, on the database that upload made', async () => {
@@ -276,10 +297,13 @@ describe('tasklog deploy', () => {
         run.calls.map((call) => call.command),
         [STATUS_COMMAND, VIEW_COMMAND, TABLES_COMMAND, DEPLOY, MIGRATE]
       );
-      assert.deepEqual(run.calls[3].config.d1_databases, [
-        { binding: 'DB', migrations_dir: path.join(server, 'migrations'), database_id: 'db-in-use' },
-      ]);
-      assert.deepEqual(run.calls[3].config.r2_buckets, [{ binding: 'STORAGE', bucket_name: 'bucket-in-use' }]);
+      // Without the id, wrangler would look for a database by the name of the Worker and migrate that one.
+      for (const call of run.calls.slice(3)) {
+        assert.deepEqual(call.config.d1_databases, [
+          { binding: 'DB', migrations_dir: path.join(server, 'migrations'), database_id: 'db-in-use' },
+        ]);
+        assert.deepEqual(call.config.r2_buckets, [{ binding: 'STORAGE', bucket_name: 'bucket-in-use' }]);
+      }
       assert.match(run.out, /をデプロイしました。最初に登録した人が管理者になります。.*https:\/\/tasklog\.example\.workers\.dev/);
     }
   });
@@ -291,20 +315,20 @@ describe('tasklog deploy', () => {
       assert.equal(run.code, 1);
       assert.match(
         run.err,
-        /Worker「tasklog」は D1 が空で、このコマンドで作ったか確認できないため中止しました。.*削除して再実行し、.*--name/
+        /Worker「tasklog」は D1 が空で、このコマンドで作ったか確認できないため中止しました。.*Worker「tasklog」と R2「bucket-in-use」、D1（ID: db-in-use）を削除して再実行し、.*--name/
       );
       assert.equal(run.calls.at(-1)!.command, TABLES_COMMAND);
     }
   });
 
   it('points at what wrangler printed when the report names no address', async () => {
-    const run = await deploy(['--yes'], {
-      wrangler: { [STATUS_COMMAND]: NO_WORKER },
-      reports: { [DEPLOY]: { type: 'deploy', targets: ['schedule: 0 * * * *'] } },
-    });
+    const reports = [{ [DEPLOY]: { type: 'deploy', targets: [7, 'schedule: 0 * * * *'] } }, { [DEPLOY]: { type: 'deploy' } }, {}];
+    for (const report of reports) {
+      const run = await deploy(['--yes'], { wrangler: { [STATUS_COMMAND]: NO_WORKER }, reports: report });
 
-    assert.equal(run.code, 0);
-    assert.match(run.out, /すぐに上の URL を開いて/);
+      assert.equal(run.code, 0);
+      assert.match(run.out, /すぐに上の URL を開いて/);
+    }
   });
 
   it('refuses a database that holds the tables of another app, even one it uploaded the Worker of', async () => {
@@ -317,7 +341,9 @@ describe('tasklog deploy', () => {
       ['my_d1_migrations'],
       // One table of the name is not Tasklog's schema, and its migrations would add the rest to that app's data.
       ['issues'],
-      SCHEMA.slice(1),
+      // Each of the three is needed, whether or not wrangler migrated the database.
+      ...SCHEMA.map((missing) => SCHEMA.filter((table) => table !== missing)),
+      ...SCHEMA.map((missing) => [RECORD, ...SCHEMA.filter((table) => table !== missing)]),
     ];
     for (const found of others) {
       const run = await deploy(['--yes'], { wrangler: stopped(tables('_cf_KV', ...found)) });
@@ -325,14 +351,29 @@ describe('tasklog deploy', () => {
       assert.equal(run.code, 1);
       assert.match(
         run.err,
-        /Worker「tasklog」の D1 は別のアプリのもののため中止しました。.*README の「Cloudflare Workers へのデプロイ」を見て bun run deploy/
+        /Worker「tasklog」の D1 は Tasklog の表がそろっていません。別のアプリなら --name で別の名前を指定し、Tasklog なら、Tasklog リポジトリの/
+      );
+      assert.match(run.err, BY_CLONE);
+      assert.equal(run.calls.at(-1)!.command, TABLES_COMMAND);
+    }
+  });
+
+  it('migrates no Tasklog database that lacks the record of its migrations: all of them would run again', async () => {
+    // `bun run deploy` reads the same record, so this is not a case to send there.
+    for (const wrangler of [existing(), stopped()]) {
+      const run = await deploy(['--yes'], { wrangler: { ...wrangler, [TABLES_COMMAND]: tables('_cf_KV', 'projects', ...SCHEMA) } });
+
+      assert.equal(run.code, 1);
+      assert.equal(
+        run.err,
+        'エラー: Worker「tasklog」の D1 には Tasklog の表がありますが、d1_migrations がなく、進めると適用済みのマイグレーションをやり直して失敗するため中止しました。適用済みを d1_migrations に記録して再実行するか、void.config.ts の migrations_table で別の表を使っている場合は、その作業コピーから bun run deploy で更新してください'
       );
       assert.equal(run.calls.at(-1)!.command, TABLES_COMMAND);
     }
   });
 
   it('updates a Tasklog database that also holds tables of its owner', async () => {
-    const run = await deploy(['--yes'], { wrangler: { ...existing(), [TABLES_COMMAND]: tables(...SCHEMA, 'reports') } });
+    const run = await deploy(['--yes'], { wrangler: { ...existing(), [TABLES_COMMAND]: tables(RECORD, ...SCHEMA, 'reports') } });
 
     assert.equal(run.code, 0);
     assert.equal(run.calls.at(-1)!.command, SWITCH);
@@ -346,6 +387,8 @@ describe('tasklog deploy', () => {
       '[{"success":true,"results":[{"name":""}]}]',
       // A query that failed lists no tables, which is not the same as a database without any.
       '[{"success":false,"results":[]}]',
+      '[{"success":"false","results":[]}]',
+      '[{"success":1,"results":[]}]',
       '[{"results":[]}]',
     ];
     for (const answer of answers) {
@@ -359,7 +402,7 @@ describe('tasklog deploy', () => {
 
   it('deploys to the Worker named with --name, new or not', async () => {
     const fresh = await deploy(['--name', 'team-tasklog', '--yes'], {
-      wrangler: { 'deployments status --name team-tasklog --json': NO_WORKER },
+      wrangler: { [statusOf('team-tasklog')]: NO_WORKER },
     });
     assert.equal(fresh.code, 0);
     assert.deepEqual(
@@ -368,11 +411,7 @@ describe('tasklog deploy', () => {
     );
 
     const updated = await deploy(['--name', 'team-tasklog'], {
-      wrangler: {
-        'deployments status --name team-tasklog --json': STATUS,
-        'versions view version-1 --name team-tasklog --json': view(TASKLOG_BINDINGS),
-        [TABLES_COMMAND]: MIGRATED,
-      },
+      wrangler: existing(TASKLOG_BINDINGS, 'team-tasklog'),
       interactive: true,
       answer: 'y',
     });
@@ -382,7 +421,7 @@ describe('tasklog deploy', () => {
   });
 
   it('refuses a name Cloudflare would not take, before running wrangler', async () => {
-    for (const name of ['Team_Tasklog', 'tasklog-', '-tasklog', 'a'.repeat(64)]) {
+    for (const name of ['Team-tasklog', 'team_tasklog', 'tasklog_', 'tasklog-', '-tasklog', 'a'.repeat(64)]) {
       const run = await deploy([`--name=${name}`, '--yes']);
 
       assert.equal(run.code, 2);
@@ -390,35 +429,23 @@ describe('tasklog deploy', () => {
       assert.equal(run.calls.length, 0);
     }
     for (const name of ['a', 'a'.repeat(63)]) {
-      const lookups = {
-        [`deployments status --name ${name} --json`]: STATUS,
-        [`versions view version-1 --name ${name} --json`]: view(TASKLOG_BINDINGS),
-        [TABLES_COMMAND]: MIGRATED,
-      };
-      assert.equal((await deploy(['--name', name, '--yes'], { wrangler: lookups })).code, 0);
+      assert.equal((await deploy(['--name', name, '--yes'], { wrangler: existing(TASKLOG_BINDINGS, name) })).code, 0);
     }
   });
 
   it('refuses a new name too long for the bucket wrangler would make, before it makes the database', async () => {
     const longest = 'a'.repeat(55);
-    const status = (name: string) => `deployments status --name ${name} --json`;
-    const fits = await deploy(['--name', longest, '--yes'], { wrangler: { [status(longest)]: NO_WORKER } });
+    const fits = await deploy(['--name', longest, '--yes'], { wrangler: { [statusOf(longest)]: NO_WORKER } });
     assert.equal(fits.code, 0);
 
     const long = `${longest}a`;
-    const run = await deploy(['--name', long, '--yes'], { wrangler: { [status(long)]: NO_WORKER } });
+    const run = await deploy(['--name', long, '--yes'], { wrangler: { [statusOf(long)]: NO_WORKER } });
     assert.equal(run.code, 1);
     assert.match(run.err, new RegExp(`Worker「${long}」の名前が長すぎます（新しく作るときは 55 文字まで）`));
     assert.equal(run.calls.length, 1);
 
     // A Worker that exists already has its bucket.
-    const updated = await deploy(['--name', long, '--yes'], {
-      wrangler: {
-        [status(long)]: STATUS,
-        [`versions view version-1 --name ${long} --json`]: view(TASKLOG_BINDINGS),
-        [TABLES_COMMAND]: MIGRATED,
-      },
-    });
+    const updated = await deploy(['--name', long, '--yes'], { wrangler: existing(TASKLOG_BINDINGS, long) });
     assert.equal(updated.code, 0);
   });
 
@@ -430,17 +457,22 @@ describe('tasklog deploy', () => {
     assert.equal(run.calls.length, 0);
   });
 
-  it('refuses a Worker with a binding the update would remove, and names it', async () => {
-    const run = await deploy(['--yes'], { wrangler: existing([...TASKLOG_BINDINGS, { name: 'EMAIL', type: 'send_email' }]) });
+  it('refuses a Worker with bindings the update would remove, and names them', async () => {
+    const extra = [
+      { name: 'EMAIL', type: 'send_email' },
+      { name: 'SEARCH', type: 'ai_search' },
+    ];
+    const run = await deploy(['--name', 'team', '--yes'], { wrangler: existing([...TASKLOG_BINDINGS, ...extra], 'team') });
 
     assert.equal(run.code, 1);
     assert.match(
       run.err,
-      /バインディング EMAIL が外れるため中止しました。README の「Cloudflare Workers へのデプロイ」を見て bun run deploy/
+      /^エラー: Worker「team」を更新するとバインディング EMAIL、SEARCH が外れるため中止しました。Tasklog リポジトリの作業コピーの/
     );
+    assert.match(run.err, BY_CLONE);
     assert.deepEqual(
       run.calls.map((call) => call.command),
-      [STATUS_COMMAND, VIEW_COMMAND]
+      [statusOf('team'), viewOf('team')]
     );
   });
 
@@ -448,7 +480,9 @@ describe('tasklog deploy', () => {
     const swapped = [
       { name: 'AI', type: 'kv_namespace' },
       { name: 'ASSETS', type: 'ai' },
+      // Only the binding Void adds goes unmissed: its name on another kind, or its kind under another name, is someone's.
       { name: '__VOID_VERSION_METADATA', type: 'kv_namespace' },
+      { name: 'VERSION', type: 'version_metadata' },
       // A secret or a variable is kept only under a name the deploy does not bind itself.
       { name: 'AI', type: 'secret_text' },
       { name: 'ASSETS', type: 'plain_text' },
@@ -464,6 +498,12 @@ describe('tasklog deploy', () => {
       assert.match(run.err, new RegExp(`バインディング ${binding.name} が外れるため`));
       assert.equal(run.calls.length, 2);
     }
+
+    // Void's binding goes with the update. A secret or a variable that only has its name stays, like any other.
+    for (const type of ['secret_text', 'plain_text', 'json']) {
+      const named = [...TASKLOG_BINDINGS.slice(0, -1), { name: '__VOID_VERSION_METADATA', type }];
+      assert.equal((await deploy(['--yes'], { wrangler: existing(named) })).code, 0);
+    }
   });
 
   it('goes by what it sends, not by what the build names', async () => {
@@ -474,21 +514,40 @@ describe('tasklog deploy', () => {
     const extra = {
       vectorize: [{ binding: 'INDEX', index_name: 'default' }],
       // A variable that is not text reaches Cloudflare as `json`, like the one the Worker has.
-      vars: { LIMITS: { issues: 50 } },
+      vars: { LIMITS: { issues: 50 }, binding: 'EMAIL' },
       d1_databases: [{ binding: 'DB' }, { binding: 'ANALYTICS', database_id: 'analytics' }],
     };
     fs.writeFileSync(config, JSON.stringify({ ...shipped, ...extra }));
 
-    // A kind it has no type for is matched by its name.
-    const index = { name: 'INDEX', type: 'vectorize' };
-    const kept = await deploy(['--yes'], { server: wider, wrangler: existing([...TASKLOG_BINDINGS, index]) });
+    // A variable called `binding` binds nothing, so a secret named by its value stays.
+    const secret = { name: 'EMAIL', type: 'secret_text' };
+    const kept = await deploy(['--yes'], { server: wider, wrangler: existing([...TASKLOG_BINDINGS, secret]) });
     assert.equal(kept.code, 0);
+
+    // It knows no type for this kind, so it cannot tell the binding of the build from a secret of the same name.
+    for (const type of ['vectorize', 'secret_text']) {
+      const index = { name: 'INDEX', type };
+      const unknown = await deploy(['--yes'], { server: wider, wrangler: existing([...TASKLOG_BINDINGS, index]) });
+      assert.equal(unknown.code, 1);
+      assert.match(unknown.err, /バインディング INDEX が外れるため/);
+    }
 
     // It sends one database, so a second one in the build would not reach the Worker.
     const second = { name: 'ANALYTICS', type: 'd1', database_id: 'analytics' };
     const lost = await deploy(['--yes'], { server: wider, wrangler: existing([...TASKLOG_BINDINGS, second]) });
     assert.equal(lost.code, 1);
     assert.match(lost.err, /バインディング ANALYTICS が外れるため/);
+  });
+
+  it('deploys a build that sets nothing but its entry point', async () => {
+    const bare = path.join(scratch, 'bare');
+    fs.mkdirSync(path.join(bare, 'ssr'), { recursive: true });
+    fs.writeFileSync(path.join(bare, 'ssr', 'wrangler.json'), '{ "main": "index.js" }');
+    const bindings = TASKLOG_BINDINGS.filter(({ type }) => ['d1', 'r2_bucket', 'secret_text'].includes(type));
+    const run = await deploy(['--yes'], { server: bare, wrangler: existing(bindings) });
+
+    assert.equal(run.code, 0);
+    assert.deepEqual(run.calls.at(-1)!.config.assets, { directory: path.join(bare, 'client') });
   });
 
   it('refuses a Worker of the same name that is not Tasklog: it needs both the D1 database and the R2 bucket', async () => {
@@ -500,6 +559,11 @@ describe('tasklog deploy', () => {
       [bucket],
       [{ ...database, type: 'hyperdrive' }, bucket],
       [database, { ...bucket, type: 'kv_namespace' }],
+      // Without the id, wrangler would look for a database by the name of the Worker.
+      [{ name: 'DB', type: 'd1' }, bucket],
+      [{ ...database, database_id: '' }, bucket],
+      [database, { name: 'STORAGE', type: 'r2_bucket' }],
+      [database, { ...bucket, bucket_name: '' }],
     ];
     for (const bindings of others) {
       const run = await deploy(['-y'], { wrangler: existing(bindings) });
@@ -511,20 +575,34 @@ describe('tasklog deploy', () => {
   });
 
   it('stops at a binding it cannot read, since the update could be about to remove it', async () => {
-    const run = await deploy(['--yes'], { wrangler: existing([...TASKLOG_BINDINGS, { type: 'send_email' }]) });
+    const unreadable = [
+      { type: 'send_email' },
+      { name: 'EMAIL' },
+      { name: 7, type: 'secret_text' },
+      { name: 'TOKEN', type: 7 },
+      // A bucket is found by its name and its jurisdiction. Leaving this out would point at another bucket.
+      { name: 'ARCHIVE', type: 'r2_bucket', bucket_name: 'archive', jurisdiction: { value: 'eu' } },
+    ];
+    for (const binding of unreadable) {
+      const run = await deploy(['--yes'], { wrangler: existing([...TASKLOG_BINDINGS, binding]) });
 
-    assert.equal(run.code, 1);
-    assert.match(run.err, /Worker「tasklog」の設定を読み取れませんでした/);
-    assert.equal(run.calls.length, 2);
+      assert.equal(run.code, 1);
+      assert.match(run.err, /Worker「tasklog」の設定を読み取れませんでした/);
+      assert.equal(run.calls.length, 2);
+    }
   });
 
   it('refuses a Worker that splits its traffic between versions, which may not share a database', async () => {
-    const split = { id: 'deployment-1', versions: [{ version_id: 'version-1' }, { version_id: 'version-0' }] };
-    const run = await deploy(['--yes'], { wrangler: { ...existing(), [STATUS_COMMAND]: { ...OK, stdout: JSON.stringify(split) } } });
+    // The last three name no version it could look up.
+    const answers = [[{ version_id: 'version-1' }, { version_id: 'version-0' }], [], [{}], [{ version_id: 7 }]];
+    for (const versions of answers) {
+      const status = { ...OK, stdout: JSON.stringify({ id: 'deployment-1', versions }) };
+      const run = await deploy(['--yes'], { wrangler: { ...existing(), [STATUS_COMMAND]: status } });
 
-    assert.equal(run.code, 1);
-    assert.match(run.err, /稼働中の版を 1 つに決められません/);
-    assert.equal(run.calls.length, 1);
+      assert.equal(run.code, 1);
+      assert.match(run.err, /稼働中の版を 1 つに決められません/);
+      assert.equal(run.calls.length, 1);
+    }
   });
 
   it('stops when it cannot tell whether the Worker exists, showing what wrangler said', async () => {
@@ -535,31 +613,65 @@ describe('tasklog deploy', () => {
     assert.equal(run.code, 1);
     assert.match(run.err, /You are not authenticated/);
     assert.equal(run.calls.length, 1);
+
+    const garbled = await deploy(['--yes'], { wrangler: { [STATUS_COMMAND]: { ...OK, stdout: 'not json' } } });
+    assert.equal(garbled.code, 1);
+    assert.equal(garbled.err, 'エラー: wrangler の出力を読み取れませんでした: not json');
   });
 
-  it('stops at the step wrangler fails, so a failed migration is never followed by the upload', async () => {
-    const run = await deploy(['--yes'], { wrangler: { ...existing(), [MIGRATE]: FAILED } });
+  it('stops at whichever wrangler command fails, and reports no success', async () => {
+    const fresh = { [STATUS_COMMAND]: NO_WORKER };
+    const cases: [Record<string, Ran | Ran[]>, string, RegExp][] = [
+      // A Worker whose settings could not be read is not a Worker that does not exist.
+      [existing(), VIEW_COMMAND, /wrangler said why/],
+      // A database that could not be read is not an empty one, even on a Worker this command uploaded.
+      [stopped(), TABLES_COMMAND, /wrangler said why/],
+      [fresh, DEPLOY, /デプロイを中止しました/],
+      [fresh, MIGRATE, /デプロイを中止しました/],
+      [stopped(), DEPLOY, /デプロイを中止しました/],
+      [stopped(), MIGRATE, /デプロイを中止しました/],
+      // A failed migration is never followed by the upload.
+      [existing(), MIGRATE, /デプロイを中止しました/],
+      [existing(), UPLOAD, /デプロイを中止しました/],
+      [existing(), SWITCH, /デプロイを中止しました/],
+    ];
+    for (const [wrangler, failing, said] of cases) {
+      const run = await deploy(['--yes'], { wrangler: { ...wrangler, [failing]: { ...FAILED, stderr: 'wrangler said why' } } });
 
-    assert.equal(run.code, 1);
-    assert.deepEqual(
-      run.calls.map((call) => call.command),
-      [STATUS_COMMAND, VIEW_COMMAND, TABLES_COMMAND, MIGRATE]
+      assert.equal(run.code, 1, failing);
+      assert.equal(run.out, '', failing);
+      assert.equal(run.calls.at(-1)!.command, failing);
+      assert.match(run.err, said, failing);
+    }
+  });
+
+  it('passes on an error that is not its own, as when npx cannot be started', async () => {
+    const run = await deploy(['--yes'], { broken: new UsageError('npx を実行できません') });
+
+    assert.equal(run.code, 2);
+    assert.match(run.err, /npx を実行できません/);
+    assert.equal(fs.existsSync(run.calls[0].dir), false);
+  });
+
+  it('says what to do after a failed first deploy, by how far it got', async () => {
+    // Before the upload, wrangler may have made the database. A rerun cannot make it twice, and one of that name may be in use.
+    const fresh = await deploy(['--name', 'team', '--yes'], { wrangler: { [statusOf('team')]: NO_WORKER, [DEPLOY]: FAILED } });
+    assert.equal(
+      fresh.err,
+      'エラー: デプロイを中止しました。上の wrangler のエラーを直してもう一度実行してください。再実行で D1「team-db」や R2「team-storage」が既にあると出た場合、今回の失敗で残った空のものなら削除して再実行し、以前から使っているものなら消さずに --name で別の名前を指定してください'
     );
-    assert.match(run.err, /デプロイを中止しました/);
-  });
-
-  it('says what a failed first deploy may have left behind, since a rerun cannot make the database twice', async () => {
-    const fresh = await deploy(['--name', 'team', '--yes'], {
-      wrangler: { 'deployments status --name team --json': NO_WORKER, [DEPLOY]: FAILED },
-    });
-    assert.equal(fresh.code, 1);
-    assert.match(fresh.err, /デプロイを中止しました。.*D1「team-db」や R2「team-storage」ができていれば削除して再実行するか、--name/);
-    assert.equal(fresh.calls.at(-1)!.command, DEPLOY);
 
     // A Worker that exists uses its database: nothing there is left over.
     const again = await deploy(['--yes'], { wrangler: { ...stopped(), [DEPLOY]: FAILED } });
-    assert.equal(again.code, 1);
     assert.equal(again.err, 'エラー: デプロイを中止しました。上の wrangler のエラーを確認して、もう一度実行してください');
+
+    // After the upload the Worker is public. The rerun may be an update, which does not mention the administrator.
+    const unfinished =
+      'エラー: デプロイを中止しました。Worker の公開は済みましたが、マイグレーションが終わっていません。上の wrangler のエラーを確認してもう一度実行してください。最初に登録した人が管理者になります。完了したらすぐに https://tasklog.example.workers.dev を開いて、管理者を登録してください';
+    for (const wrangler of [{ [STATUS_COMMAND]: NO_WORKER }, stopped()]) {
+      const run = await deploy(['--yes'], { wrangler: { ...wrangler, [MIGRATE]: FAILED } });
+      assert.equal(run.err, unfinished);
+    }
   });
 
   it('sends traffic to the version wrangler reported last', async () => {
@@ -574,11 +686,14 @@ describe('tasklog deploy', () => {
   });
 
   it('sends no traffic to a version it cannot identify', async () => {
-    const run = await deploy(['--yes'], { wrangler: existing(), reports: {} });
+    const reports = [{}, { [UPLOAD]: { type: 'version-upload', version_id: '' } }, { [UPLOAD]: { type: 'version-upload', version_id: 7 } }];
+    for (const report of reports) {
+      const run = await deploy(['--yes'], { wrangler: existing(), reports: report });
 
-    assert.equal(run.code, 1);
-    assert.equal(run.calls.at(-1)!.command, UPLOAD);
-    assert.match(run.err, /アップロードした版を読み取れませんでした/);
+      assert.equal(run.code, 1);
+      assert.equal(run.calls.at(-1)!.command, UPLOAD);
+      assert.match(run.err, /アップロードした版を読み取れませんでした/);
+    }
   });
 
   it('asks before deploying at a terminal, and deploys nothing on any answer but yes', async () => {
@@ -588,8 +703,10 @@ describe('tasklog deploy', () => {
     assert.equal(declined.calls.length, 3);
     assert.deepEqual(declined.asked, [`Worker「tasklog」を Tasklog ${VERSION} に更新します。実行しますか？ [y/N] `]);
 
-    const nearly = await deploy([], { wrangler: existing(), interactive: true, answer: 'yep' });
-    assert.equal(nearly.calls.length, 3);
+    for (const answer of ['yep', 'nay', 'no way, yes']) {
+      const nearly = await deploy([], { wrangler: existing(), interactive: true, answer });
+      assert.equal(nearly.calls.length, 3, answer);
+    }
 
     for (const answer of ['y', ' YES ']) {
       const agreed = await deploy([], { wrangler: existing(), interactive: true, answer });
@@ -672,11 +789,13 @@ describe('tasklog deploy', () => {
   });
 
   it('prints its help without running wrangler', async () => {
-    const run = await deploy(['--help']);
+    for (const flag of ['--help', '-h']) {
+      const run = await deploy([flag]);
 
-    assert.equal(run.code, 0);
-    assert.match(run.out, /tasklog deploy \[--name <Worker 名>\] \[--yes\]/);
-    assert.equal(run.calls.length, 0);
+      assert.equal(run.code, 0);
+      assert.match(run.out, /tasklog deploy \[--name <Worker 名>\] \[--yes\]/);
+      assert.equal(run.calls.length, 0);
+    }
   });
 
   it('gives wrangler whole paths, since wrangler reads them from the folder of its config', async () => {
@@ -684,17 +803,31 @@ describe('tasklog deploy', () => {
 
     assert.equal(run.code, 0);
     assert.equal(run.calls[0].config.main, path.join(server, 'ssr', 'index.js'));
+
+    // The fake wrangler above refuses a folder that starts from here, as TMPDIR may.
+    const { TMPDIR } = process.env;
+    process.env.TMPDIR = path.relative(process.cwd(), scratch);
+    try {
+      assert.equal((await deploy(['--yes'], { wrangler: existing() })).code, 0);
+    } finally {
+      // Assigning undefined would leave the text "undefined" there.
+      if (TMPDIR === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = TMPDIR;
+    }
   });
 
   it('refuses a packaged build whose config it cannot read', async () => {
     const broken = path.join(scratch, 'broken');
     fs.mkdirSync(path.join(broken, 'ssr'), { recursive: true });
-    fs.writeFileSync(path.join(broken, 'ssr', 'wrangler.json'), '{ "name": "tasklog"');
-    const run = await deploy(['--yes'], { server: broken });
+    // Cut short, or without the entry point the Worker starts from.
+    for (const config of ['{ "name": "tasklog"', '{}', '{ "main": "" }']) {
+      fs.writeFileSync(path.join(broken, 'ssr', 'wrangler.json'), config);
+      const run = await deploy(['--yes'], { server: broken });
 
-    assert.equal(run.code, 2);
-    assert.match(run.err, /wrangler\.json を読み取れません/);
-    assert.equal(run.calls.length, 0);
+      assert.equal(run.code, 2);
+      assert.match(run.err, /wrangler\.json を読み取れません/);
+      assert.equal(run.calls.length, 0);
+    }
   });
 
   it('says where to get the build when the CLI was not installed from npm', async () => {

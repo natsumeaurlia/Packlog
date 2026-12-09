@@ -37,7 +37,10 @@ const WRANGLER = 'wrangler@4.142.0';
 const NO_SUCH_WORKER = '[code: 10007]';
 /** Bindings a deploy leaves as they are: secrets stay with the Worker, and `keep_vars` keeps the variables. */
 const KEPT_TYPES = ['secret_text', 'plain_text', 'json'];
-/** The type Cloudflare reports for each kind of binding in the config. A kind not listed is matched by name alone. */
+/**
+ * The type Cloudflare reports for each kind of binding the build has. A kind the build gains must be added here: until
+ * then its type is not known, and an update stops at a Worker that has a binding of that name.
+ */
 const BINDING_TYPES: Record<string, string | undefined> = { ai: 'ai', assets: 'assets', d1_databases: 'd1', r2_buckets: 'r2_bucket' };
 /** Void adds this binding to check a version before it takes traffic. Tasklog runs without it. */
 const VOID_BINDING = { name: '__VOID_VERSION_METADATA', type: 'version_metadata' };
@@ -45,10 +48,15 @@ const VOID_BINDING = { name: '__VOID_VERSION_METADATA', type: 'version_metadata'
 const TAG = 'tasklog-cli';
 /** Tables every release has made. No other app is likely to have all three. */
 const SCHEMA = ['issues', 'space_settings', 'wiki_revisions'];
+/** Where wrangler and Void record the migrations they applied. Without it, either would run every migration again. */
+const RECORD = 'd1_migrations';
 const TABLES = "SELECT name FROM sqlite_master WHERE type = 'table'";
 const MIGRATE = ['d1', 'migrations', 'apply', 'DB', '--remote'];
 /** wrangler names the bucket it creates `<name>-storage`, and R2 takes 63 characters. */
 const LONGEST_NEW_NAME = 55;
+/** How to update a Worker this command stops at: Void deploys what the clone is set up with. */
+const BY_CLONE =
+  'Tasklog リポジトリの作業コピーの void.config.ts にこの Worker 名・使っている D1・R2・残したいバインディングを設定し、README の「Cloudflare Workers へのデプロイ」を見て bun run deploy で更新してください';
 
 /** A reason to stop that the person can act on, shown without a stack trace. */
 class Stop extends Error {}
@@ -66,7 +74,7 @@ interface Binding {
   type: string;
   database_id?: unknown;
   bucket_name?: unknown;
-  jurisdiction?: unknown;
+  jurisdiction?: string | null;
 }
 
 /** The version that takes traffic. */
@@ -101,7 +109,9 @@ interface Job {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
-const isBinding = (value: unknown): value is Binding => isText(dig(value, 'name')) && isText(dig(value, 'type'));
+/** A jurisdiction that is not text cannot be passed on, and the name of a bucket alone points at another bucket. */
+const isBinding = (value: unknown): value is Binding =>
+  isText(dig(value, 'name')) && isText(dig(value, 'type')) && typeof (dig(value, 'jurisdiction') ?? '') === 'string';
 const isShipped = (value: unknown): value is Shipped => isRecord(value) && isText(value.main);
 
 function parse(text: string): unknown {
@@ -187,64 +197,70 @@ function configFor({ name, server, shipped }: Job, resources: Resources | null):
   };
 }
 
-/** Every name the config binds, with the type Cloudflare reports for it. */
-function boundBy(config: Record<string, unknown>): { name: unknown; type: string | undefined }[] {
-  // The config names each binding under `binding`, whether its kind holds one or a list.
-  const bindings = Object.entries(config).flatMap(([kind, entries]) =>
-    [entries].flat().map((entry) => ({ name: dig(entry, 'binding'), type: BINDING_TYPES[kind] }))
+/**
+ * The type Cloudflare reports for each name the config binds. It reads the kinds that name their binding under
+ * `binding`, as every kind in the build does: `send_email` and `durable_objects` name theirs another way.
+ */
+function boundBy({ vars, ...kinds }: Record<string, unknown>): Map<string, string | undefined> {
+  const bindings = Object.entries(kinds).flatMap(([kind, entries]) =>
+    [entries]
+      .flat()
+      .map((entry) => dig(entry, 'binding'))
+      .filter(isText)
+      .map((name) => [name, BINDING_TYPES[kind]] as const)
   );
-  const vars = Object.entries(isRecord(config.vars) ? config.vars : {}).map(([name, value]) => ({
-    name,
-    type: typeof value === 'string' ? 'plain_text' : 'json',
-  }));
-  return [...bindings, ...vars];
+  const variables = Object.entries(isRecord(vars) ? vars : {}).map(
+    ([name, value]) => [name, typeof value === 'string' ? 'plain_text' : 'json'] as const
+  );
+  return new Map([...bindings, ...variables]);
 }
 
-function resourcesOf(job: Job, { bindings }: Live): Resources {
+function resourcesOf({ name }: Job, { bindings }: Live): Resources {
   const database = bindings.find((binding) => binding.name === 'DB' && binding.type === 'd1');
   const storage = bindings.find((binding) => binding.name === 'STORAGE' && binding.type === 'r2_bucket');
   if (!isText(database?.database_id) || !isText(storage?.bucket_name)) {
     throw new Stop(
-      `Worker「${job.name}」は Tasklog のものではないようです（D1 の DB と R2 の STORAGE がそろっていません）。--name で別の名前を指定してください`
+      `Worker「${name}」は Tasklog のものではないようです（D1 の DB と R2 の STORAGE がそろっていません）。--name で別の名前を指定してください`
     );
   }
-  // A name the deploy binds stays only as the same kind of thing: a secret of that name would be replaced. Any other
-  // name stays as a secret or a variable.
-  const ours = [VOID_BINDING, ...boundBy(configFor(job, null))];
-  const kept = ({ name, type }: Binding) => {
-    const our = ours.find((binding) => binding.name === name);
-    return our ? (our.type ?? type) === type : KEPT_TYPES.includes(type);
-  };
-  const lost = bindings.filter((binding) => !kept(binding)).map((binding) => binding.name);
-  if (lost.length > 0) {
-    throw new Stop(
-      `Worker「${job.name}」を更新するとバインディング ${lost.join('、')} が外れるため中止しました。README の「Cloudflare Workers へのデプロイ」を見て bun run deploy で更新してください`
-    );
-  }
-  const { jurisdiction } = storage;
-  return {
-    databaseId: database.database_id,
-    bucketName: storage.bucket_name,
-    jurisdiction: isText(jurisdiction) ? jurisdiction : undefined,
-  };
+  return { databaseId: database.database_id, bucketName: storage.bucket_name, jurisdiction: storage.jurisdiction || undefined };
 }
 
-function fetchPlan(job: Job, { tag }: Live): Plan {
+/**
+ * A name the deploy binds stays only as the same kind of thing: a secret of that name would be replaced. Any other name
+ * stays as a secret or a variable. Void's own binding goes, and nothing misses it.
+ */
+function refuseLostBindings(job: Job, { bindings }: Live): void {
+  const ours = boundBy(configFor(job, null));
+  const stays = ({ name, type }: Binding) => (ours.has(name) ? ours.get(name) === type : KEPT_TYPES.includes(type));
+  const voids = ({ name, type }: Binding) => name === VOID_BINDING.name && type === VOID_BINDING.type;
+  const lost = bindings.filter((binding) => !stays(binding) && !voids(binding)).map((binding) => binding.name);
+  if (lost.length > 0) {
+    throw new Stop(`Worker「${job.name}」を更新するとバインディング ${lost.join('、')} が外れるため中止しました。${BY_CLONE}`);
+  }
+}
+
+function fetchPlan(job: Job, tag: unknown, { databaseId, bucketName }: Resources): Plan {
   const { name } = job;
   const answer = dig(jsonOf(query(job, 'd1', 'execute', 'DB', '--remote', '--json', '--command', TABLES)), 0);
   const rows = dig(answer, 'success') === true ? dig(answer, 'results') : undefined;
   const tables = Array.isArray(rows) ? rows.map((row) => dig(row, 'name')) : null;
   if (!tables?.every(isText)) throw new Stop('データベースの状態を読み取れませんでした');
-  if (SCHEMA.every((table) => tables.includes(table))) return 'update';
-  // D1 and SQLite keep tables of their own, and migrating starts by making `d1_migrations`.
+  if (SCHEMA.every((table) => tables.includes(table))) {
+    if (tables.includes(RECORD)) return 'update';
+    throw new Stop(
+      `Worker「${name}」の D1 には Tasklog の表がありますが、${RECORD} がなく、進めると適用済みのマイグレーションをやり直して失敗するため中止しました。適用済みを ${RECORD} に記録して再実行するか、void.config.ts の migrations_table で別の表を使っている場合は、その作業コピーから bun run deploy で更新してください`
+    );
+  }
+  // D1 and SQLite keep tables of their own, and migrating starts by making the record.
   if (!tables.every((table) => /^(_cf_|sqlite_|d1_migrations$)/.test(table))) {
     throw new Stop(
-      `Worker「${name}」の D1 は別のアプリのもののため中止しました。--name で別名を指定するか、Tasklog なら README の「Cloudflare Workers へのデプロイ」を見て bun run deploy で更新してください`
+      `Worker「${name}」の D1 は Tasklog の表がそろっていません。別のアプリなら --name で別の名前を指定し、Tasklog なら、${BY_CLONE}`
     );
   }
   if (tag !== TAG) {
     throw new Stop(
-      `Worker「${name}」は D1 が空で、このコマンドで作ったか確認できないため中止しました。Tasklog の入れかけなら Worker と D1・R2 を削除して再実行し、別のアプリなら --name で別の名前を指定してください`
+      `Worker「${name}」は D1 が空で、このコマンドで作ったか確認できないため中止しました。Tasklog の初回デプロイが途中で止まったものなら、Worker「${name}」と R2「${bucketName}」、D1（ID: ${databaseId}）を削除して再実行し、別のアプリなら --name で別の名前を指定してください`
     );
   }
   return 'resume';
@@ -264,8 +280,9 @@ function survey(job: Job): Seen {
     return { resources: null, plan: 'install' };
   }
   const resources = resourcesOf(job, live);
+  refuseLostBindings(job, live);
   writeConfig(resources);
-  return { versionId: live.versionId, resources, plan: fetchPlan(job, live) };
+  return { versionId: live.versionId, resources, plan: fetchPlan(job, live.tag, resources) };
 }
 
 async function confirmed({ io, name }: Job, plan: Plan): Promise<boolean> {
@@ -280,15 +297,16 @@ async function confirmed({ io, name }: Job, plan: Plan): Promise<boolean> {
 function install(job: Job, plan: Plan): string {
   const { name } = job;
   // wrangler creates the database and the bucket before it uploads the Worker, and a rerun cannot create them twice.
-  const leftovers = `上の wrangler のエラーを直し、D1「${name}-db」や R2「${name}-storage」ができていれば削除して再実行するか、--name で別の名前を指定してください`;
+  const leftovers = `上の wrangler のエラーを直してもう一度実行してください。再実行で D1「${name}-db」や R2「${name}-storage」が既にあると出た場合、今回の失敗で残った空のものなら削除して再実行し、以前から使っているものなら消さずに --name で別の名前を指定してください`;
   step(job, ['deploy', '--tag', TAG], plan === 'install' ? leftovers : undefined);
-  step(job, MIGRATE);
   // wrangler prints the address hundreds of lines above, before the migrations.
-  const targets = dig(reported(job, 'deploy'), 'targets');
-  const url = Array.isArray(targets)
-    ? targets.find((target): target is string => isText(target) && target.startsWith('https://'))
-    : undefined;
-  return `Tasklog ${VERSION} をデプロイしました。最初に登録した人が管理者になります。すぐに${url ? ` ${url} ` : '上の URL '}を開いて、管理者を登録してください。`;
+  const targets = [dig(reported(job, 'deploy'), 'targets')].flat();
+  const url = targets.find((target): target is string => isText(target) && target.startsWith('https://'));
+  const register = `すぐに${url ? ` ${url} ` : '上の URL '}を開いて、管理者を登録してください`;
+  // A rerun that finds the tables is an update, which says nothing of the administrator.
+  const unfinished = `Worker の公開は済みましたが、マイグレーションが終わっていません。上の wrangler のエラーを確認してもう一度実行してください。最初に登録した人が管理者になります。完了したら${register}`;
+  step(job, MIGRATE, unfinished);
+  return `Tasklog ${VERSION} をデプロイしました。最初に登録した人が管理者になります。${register}。`;
 }
 
 function update(job: Job): string {
@@ -336,7 +354,8 @@ export async function deploy(argv: readonly string[], io: Io): Promise<number> {
   const server = path.resolve(io.env.TASKLOG_SERVER_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), 'server'));
   const shipped = readShipped(server);
 
-  const dir = mkdtempSync(path.join(tmpdir(), 'tasklog-deploy-'));
+  // wrangler moves into this folder, so a relative TMPDIR would send it looking for its config somewhere else.
+  const dir = mkdtempSync(path.resolve(tmpdir(), 'tasklog-deploy-'));
   try {
     const job: Job = { io, name, server, shipped, dir, config: path.join(dir, 'wrangler.json'), report: path.join(dir, 'report.ndjson') };
     const seen = survey(job);
@@ -346,8 +365,9 @@ export async function deploy(argv: readonly string[], io: Io): Promise<number> {
         return 1;
       }
       // The question can wait for minutes. A Worker that changed meanwhile is not the one that was agreed to.
-      const changed = !isDeepStrictEqual(survey(job), seen);
-      if (changed) throw new Stop('確認中に Worker の状態が変わったため中止しました。もう一度実行してください');
+      if (!isDeepStrictEqual(survey(job), seen)) {
+        throw new Stop('確認中に Worker の状態が変わったため中止しました。もう一度実行してください');
+      }
     }
     io.out(seen.plan === 'update' ? update(job) : install(job, seen.plan));
     return 0;

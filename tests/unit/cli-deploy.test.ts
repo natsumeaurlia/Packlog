@@ -38,7 +38,7 @@ const NO_WORKER: Ran = {
 };
 const STATUS: Ran = { ...OK, stdout: JSON.stringify({ id: 'deployment-1', versions: [{ version_id: 'version-1', percentage: 100 }] }) };
 
-/** What a Worker deployed by Void binds, with a secret and a variable set on it afterwards. */
+/** What a Worker deployed by Void binds, with a secret and two variables set on it afterwards. */
 const TASKLOG_BINDINGS = [
   { name: 'AI', type: 'ai' },
   { name: 'ASSETS', type: 'assets' },
@@ -46,6 +46,7 @@ const TASKLOG_BINDINGS = [
   { name: 'STORAGE', type: 'r2_bucket', bucket_name: 'bucket-in-use' },
   { name: 'GITHUB_TOKEN', type: 'secret_text' },
   { name: 'APP_URL', type: 'plain_text', text: 'https://tasklog.example.com' },
+  { name: 'LIMITS', type: 'json', json: { issues: 100 } },
   { name: '__VOID_VERSION_METADATA', type: 'version_metadata' },
 ];
 
@@ -77,7 +78,7 @@ const REPORTS: Record<string, unknown> = {
 interface Options {
   /** What wrangler answers, by the command it was given. Unlisted commands succeed. */
   wrangler?: Record<string, Ran>;
-  /** What wrangler writes to its report file, by command, in place of REPORTS. */
+  /** What wrangler writes to its report file, by command, in place of REPORTS. A list is written entry by entry. */
   reports?: Record<string, unknown>;
   interactive?: boolean;
   answer?: string;
@@ -119,7 +120,8 @@ async function deploy(argv: string[], options: Options = {}): Promise<Deploy> {
       const report = (options.reports ?? REPORTS)[command];
       if (ran.status === 0 && report !== undefined) {
         assert.ok(env?.WRANGLER_OUTPUT_FILE_PATH, `${command} runs without a report file`);
-        fs.appendFileSync(env.WRANGLER_OUTPUT_FILE_PATH, `${JSON.stringify({ type: 'wrangler-session' })}\n${JSON.stringify(report)}\n`);
+        const entries = [{ type: 'wrangler-session' }, ...[report].flat()];
+        fs.appendFileSync(env.WRANGLER_OUTPUT_FILE_PATH, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(''));
       }
       return ran;
     },
@@ -281,12 +283,23 @@ describe('tasklog deploy', () => {
     );
   });
 
-  it('refuses a Worker of the same name that is not Tasklog', async () => {
-    const run = await deploy(['--yes'], { wrangler: existing([{ name: 'KV', type: 'kv_namespace' }]) });
+  it('refuses a Worker of the same name that is not Tasklog: it needs both the D1 database and the R2 bucket', async () => {
+    const database = { name: 'DB', type: 'd1', database_id: 'db-in-use' };
+    const bucket = { name: 'STORAGE', type: 'r2_bucket', bucket_name: 'bucket-in-use' };
+    const others = [
+      [{ name: 'KV', type: 'kv_namespace' }],
+      [database],
+      [bucket],
+      [{ ...database, type: 'hyperdrive' }, bucket],
+      [database, { ...bucket, type: 'kv_namespace' }],
+    ];
+    for (const bindings of others) {
+      const run = await deploy(['-y'], { wrangler: existing(bindings) });
 
-    assert.equal(run.code, 1);
-    assert.match(run.err, /Worker「tasklog」は Tasklog のものではないようです/);
-    assert.equal(run.calls.length, 2);
+      assert.equal(run.code, 1);
+      assert.match(run.err, /Worker「tasklog」は Tasklog のものではないようです/);
+      assert.equal(run.calls.length, 2);
+    }
   });
 
   it('stops at a binding it cannot read, since the update could be about to remove it', async () => {
@@ -327,6 +340,17 @@ describe('tasklog deploy', () => {
     assert.match(run.err, /デプロイを中止しました/);
   });
 
+  it('sends traffic to the version wrangler reported last', async () => {
+    const uploads = [
+      { type: 'version-upload', version_id: 'version-1' },
+      { type: 'version-upload', version_id: 'version-2' },
+    ];
+    const run = await deploy(['--yes'], { wrangler: existing(), reports: { [UPLOAD]: uploads } });
+
+    assert.equal(run.code, 0);
+    assert.equal(run.calls.at(-1)!.command, SWITCH);
+  });
+
   it('sends no traffic to a version it cannot identify', async () => {
     const run = await deploy(['--yes'], { wrangler: existing(), reports: {} });
 
@@ -342,9 +366,14 @@ describe('tasklog deploy', () => {
     assert.equal(declined.calls.length, 3);
     assert.deepEqual(declined.asked, [`Worker「tasklog」を Tasklog ${VERSION} に更新します。実行しますか？ [y/N] `]);
 
-    const agreed = await deploy([], { wrangler: existing(), interactive: true, answer: 'y' });
-    assert.equal(agreed.code, 0);
-    assert.equal(agreed.calls.length, 6);
+    const nearly = await deploy([], { wrangler: existing(), interactive: true, answer: 'yep' });
+    assert.equal(nearly.calls.length, 3);
+
+    for (const answer of ['y', ' YES ']) {
+      const agreed = await deploy([], { wrangler: existing(), interactive: true, answer });
+      assert.equal(agreed.code, 0);
+      assert.equal(agreed.calls.length, 6);
+    }
   });
 
   it('says which of the three deploys it is about to run', async () => {

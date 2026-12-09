@@ -1,3 +1,4 @@
+import { decodeBase64Url, encodeBase64Url } from 'hono/utils/encode';
 import type { OrgSettingsRow } from './types.ts';
 
 export type SsoSettings = Pick<
@@ -63,10 +64,7 @@ export function parseSsoFlow(cookie: string | undefined): SsoFlow | null {
 /** RFC 7636 S256 code challenge for a PKCE verifier. */
 export async function pkceChallenge(verifier: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
-  return btoa(String.fromCharCode(...new Uint8Array(digest)))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
+  return encodeBase64Url(digest).replace(/=+$/, '');
 }
 
 /** The claims of a JWT, read without checking its signature. */
@@ -74,8 +72,7 @@ export function jwtClaims(jwt: unknown): Record<string, unknown> | null {
   const payload = typeof jwt === 'string' ? jwt.split('.')[1] : undefined;
   if (!payload) return null;
   try {
-    const bytes = Uint8Array.from(atob(payload.replace(/-/g, '+').replace(/_/g, '/')), (ch) => ch.charCodeAt(0));
-    const claims: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    const claims: unknown = JSON.parse(new TextDecoder().decode(decodeBase64Url(payload)));
     return claims !== null && typeof claims === 'object' ? (claims as Record<string, unknown>) : null;
   } catch {
     return null;

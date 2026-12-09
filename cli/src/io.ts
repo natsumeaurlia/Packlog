@@ -6,6 +6,13 @@ export interface Connection {
   apiKey?: string;
 }
 
+/** How a program ended, and what it printed when its output was captured. */
+export interface Ran {
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
 /** Everything a command reaches outside the process, so that a test can stand in for the terminal and the server. */
 export interface Io {
   env: Readonly<Record<string, string | undefined>>;
@@ -35,4 +42,9 @@ export interface Io {
   sleep(ms: number): Promise<void>;
   /** Milliseconds on a clock that only moves forward, for deadlines. */
   now(): number;
+  /**
+   * Runs a program without a terminal to ask on, and waits for it. A captured run returns what it printed instead of
+   * showing it. `env` adds variables to the ones the program inherits.
+   */
+  run(program: string, args: readonly string[], capture: boolean, env?: Readonly<Record<string, string>>): Ran;
 }

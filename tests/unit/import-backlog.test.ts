@@ -82,6 +82,9 @@ async function runCli(argv: string[], options: RunOpts = {}) {
     openBrowser: () => Promise.resolve(false),
     sleep: () => Promise.resolve(),
     now: () => 0,
+    run: () => {
+      throw new Error('This test runs no program');
+    },
   };
   const deps: BacklogImportDeps = {
     fetch: options.deps?.fetch ?? (() => Promise.reject(new Error('unexpected fetch'))),

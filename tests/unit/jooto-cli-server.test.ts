@@ -99,6 +99,9 @@ export async function tasklog(deps: Partial<JootoImportDeps> = {}) {
       openBrowser: () => Promise.resolve(false),
       sleep: () => Promise.resolve(),
       now: () => 0,
+      run: () => {
+        throw new Error('This test runs no program');
+      },
     };
     const code = await importJooto(argv, io, { loadSqlite: sqliteLoader(), now: () => Date.now(), ...deps });
     return { code, out: out.join('\n'), err: err.join('\n') };
@@ -1086,6 +1089,9 @@ describe('tasklog import jooto: attachments', () => {
           openBrowser: () => Promise.resolve(false),
           sleep: () => Promise.resolve(),
           now: () => 0,
+          run: () => {
+            throw new Error('This test runs no program');
+          },
         },
         connection: { url: 'http://example.test', apiKey: 'k' },
         transport: () => Promise.resolve({ status: 200, data: { issue: { id: 42 }, attachments: [] } }),

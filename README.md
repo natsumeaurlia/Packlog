@@ -19,6 +19,25 @@ Cloudflare Workers + D1 + R2 のみで完結する軽量構成を採用し、**�
 
 ---
 
+## クイックスタート
+
+リポジトリの clone やビルドなしで、[`tasklog-cli`](https://www.npmjs.com/package/tasklog-cli) から Cloudflare へデプロイできます。Node.js 22 以降が必要です（macOS・Linux 対応、Windows は WSL）。
+
+```bash
+# 初回のみ（CI では CLOUDFLARE_API_TOKEN を設定）
+npx wrangler login
+
+# tasklog の Worker と D1・R2 を作成してデプロイ
+npx tasklog-cli@latest deploy
+```
+
+- 最後に Worker の URL を表示します。最初に登録した人が管理者になるため、すぐ開いて登録します。
+- 更新も同じコマンドです。いまの D1・R2 のままマイグレーションを適用し、`workers.dev`・カスタムドメイン・ルート・cron は変えません。
+- 版固定は `npx tasklog-cli@<版> deploy`、名前変更は `--name`、確認省略は `--yes` を使います。
+- 失敗したら原因を直して再実行します。
+
+---
+
 ## 主な機能
 
 - **画面と操作**:
@@ -420,6 +439,12 @@ bunx void secret put APP_URL
 ```
 
 Void がリソース ID を記録した `void.lock.json` が生成された場合はコミットしてください。
+
+### `bun run deploy` で運用中の場合
+
+- `npx tasklog-cli@latest deploy` で更新でき、シークレットとダッシュボードで追加した変数は残ります（`WORKERS_AI_MODEL` は同梱の値に戻ります）。
+- `email.from` や AI Search などビルドにないバインディングがあると、`tasklog-cli` は Worker を更新せずに止まります。その場合は `bun run deploy` を使います。
+- `tasklog-cli` で更新後に `bun run deploy` へ戻すときは、`void.config.ts` の `cloudflare` に `routes`（カスタムドメインとルート、なければ `[]`）・`workers_dev`・`preview_urls` を書きます（ないと Void が止めます）。
 
 ### 新しい版への更新
 

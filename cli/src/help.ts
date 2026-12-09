@@ -146,6 +146,7 @@ export function mainHelp(): string {
       ['api', '任意の API を呼び出す'],
       ['mcp', 'AI エージェント向けの MCP サーバーを標準入出力で起動する'],
       ['import', '外部サービスのデータを変換して取り込む（backlog、jooto）'],
+      ['deploy', '同梱した Tasklog を自分の Cloudflare アカウントにデプロイ・更新する'],
     ]),
     '',
     '共通のオプション:',

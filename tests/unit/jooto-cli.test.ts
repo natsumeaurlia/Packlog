@@ -46,6 +46,9 @@ async function run(argv: string[]) {
     openBrowser: () => Promise.resolve(false),
     sleep: () => Promise.resolve(),
     now: () => 0,
+    run: () => {
+      throw new Error('This test runs no program');
+    },
   };
   const code = await importJooto(argv, io, { loadSqlite: sqliteLoader(), now: () => Date.parse('2026-12-09T00:00:00Z') });
   return { code, out: out.join('\n'), err: err.join('\n') };

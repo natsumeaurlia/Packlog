@@ -42,7 +42,6 @@ import {
 import type { ListedItem } from './checklist-rows.ts';
 
 interface IssueFilter {
-  [key: string]: string | number;
   statusId: string;
   issueTypeId: string;
   categoryId: string;
@@ -393,7 +392,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
     }
     if (lastPage < totalPages) pageButtons.push('<span class="page-ellipsis">...</span>');
     if (filter.page < totalPages) {
-      pageButtons.push(`<button type="button" class="page-dot-btn" data-page="${filter.page + 1}">次へ ›</button>`);
+      pageButtons.push(`<button type="button" class="page-dot-btn" data-page="${Number(filter.page) + 1}">次へ ›</button>`);
     }
 
     // The same bar shows above and below the table.
@@ -684,7 +683,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
       };
     });
 
-    const bindSel = (id: string, key: string) => {
+    const bindSel = (id: string, key: Exclude<keyof IssueFilter, 'page'>) => {
       const el = container.querySelector<HTMLInputElement>(id);
       if (el)
         el.onchange = (e: Event) => {

@@ -43,6 +43,15 @@ tasklog mcp
 
 標準入出力で MCP サーバーを起動します。AI エージェントの設定に、このコマンドを MCP サーバーとして登録してください。
 
+## Tasklog をデプロイする
+
+```bash
+npx wrangler login
+npx tasklog-cli@latest deploy
+```
+
+同梱した Tasklog を、自分の Cloudflare アカウントにデプロイします。同じコマンドで新しい版に更新できます。このコマンドだけは Node.js 22 以降が必要です（wrangler の要件）。条件と注意は [README](https://github.com/natsumeaurlia/Tasklog#クイックスタート) を参照してください。
+
 ## ライセンス
 
 MIT

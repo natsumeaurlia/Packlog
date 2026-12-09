@@ -266,6 +266,9 @@ describe('openExportSource', () => {
       openBrowser: () => Promise.resolve(false),
       sleep: () => Promise.resolve(),
       now: () => 0,
+      run: () => {
+        throw new Error('This test runs no program');
+      },
     });
     assert.equal(code, 0);
     assert.match(out.join('\n'), /合うプロファイル: なし/);

@@ -106,6 +106,9 @@ async function run(argv: string[], options: RunOptions = {}): Promise<Run> {
       return options.sleep ? options.sleep(ms) : Promise.resolve();
     },
     now: options.now ?? (() => clock),
+    run: () => {
+      throw new Error('This test runs no program');
+    },
   };
   const code = await main(argv, io);
   return { code, out: out.join('\n'), err: err.join('\n'), requests, connections, opened, slept };
@@ -942,6 +945,9 @@ describe('tasklog CLI: HTTP', () => {
         openBrowser: () => Promise.resolve(false),
         sleep: () => Promise.resolve(),
         now: () => performance.now(),
+        run: () => {
+          throw new Error('This test runs no program');
+        },
       };
       try {
         assert.equal(await main(['auth', 'status'], io), 0, errors.join('\n'));
@@ -979,6 +985,9 @@ describe('tasklog CLI: HTTP', () => {
       openBrowser: () => Promise.resolve(false),
       sleep: () => Promise.resolve(),
       now: () => performance.now(),
+      run: () => {
+        throw new Error('This test runs no program');
+      },
     };
     try {
       assert.equal(await main(['auth', 'status'], io), 0, errors.join('\n'));
@@ -1063,6 +1072,9 @@ describe('tasklog CLI: HTTP', () => {
         openBrowser: () => Promise.resolve(false),
         sleep: () => Promise.resolve(),
         now: () => performance.now(),
+        run: () => {
+          throw new Error('This test runs no program');
+        },
       };
       const errors: string[] = [];
       const login = await main(['auth', 'login', '--url', front.url, '--with-token'], { ...io, err: (text) => void errors.push(text) });
@@ -1116,6 +1128,9 @@ describe('tasklog CLI: HTTP', () => {
         openBrowser: () => Promise.resolve(false),
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         now: () => performance.now(),
+        run: () => {
+          throw new Error('This test runs no program');
+        },
       };
       const started = performance.now();
       assert.equal(await main(['auth', 'login', '--url', server.url], io), 1);

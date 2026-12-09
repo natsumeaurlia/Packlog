@@ -478,6 +478,20 @@ describe('shared files', () => {
 });
 
 describe('wiki pages', () => {
+  it('list every page right after its parent at any depth, whatever a sibling is called', async () => {
+    const { app, as } = await workspace();
+    const admin = as('admin');
+    for (const name of ['親-メモ', '親 2', '親/子/孫/ひ孫', '親/子2', '親/子/孫', '親/子', '親', 'Home/メモ', 'API'])
+      assert.equal((await app.request('/api/projects/WEB/wikis', { method: 'POST', headers: admin, body: { name } })).status, 201, name);
+    const list = await app.request('/api/projects/WEB/wikis', { headers: admin });
+    assert.deepEqual(
+      list.data.wikis.map((w: { name: string }) => w.name),
+      ['Home', 'Home/メモ', 'API', '親', '親/子', '親/子/孫', '親/子/孫/ひ孫', '親/子2', '親 2', '親-メモ']
+    );
+    const page = await app.request(`/api/projects/WEB/wikis/${encodeURIComponent('親/子/孫/ひ孫')}`, { headers: admin });
+    assert.equal(page.data.wiki.name, '親/子/孫/ひ孫');
+  });
+
   it('open a page whose name is a number by its name', async () => {
     const { app, as } = await workspace();
     const admin = as('admin');

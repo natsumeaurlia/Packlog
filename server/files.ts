@@ -117,6 +117,10 @@ export function servedType(contentType: string): string {
   return charset ? `${essence}; ${charset}` : essence;
 }
 
+export function isShownInline(contentType: string): boolean {
+  return SHOWN_INLINE.test(contentType.split(';')[0].trim().toLowerCase());
+}
+
 const MISSING_IN_STORAGE = 'ストレージ上にファイルが見つかりません';
 
 export async function serveAttachment(
@@ -126,7 +130,7 @@ export async function serveAttachment(
   download: boolean
 ): Promise<Response> {
   const contentType = servedType(attachmentContentType(att.content_type, att.filename));
-  const inline = !download && SHOWN_INLINE.test(contentType.split(';')[0]);
+  const inline = !download && isShownInline(contentType);
   const headers = new Headers();
   headers.set('Content-Type', contentType);
   headers.set('X-Content-Type-Options', 'nosniff');

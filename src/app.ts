@@ -13,7 +13,7 @@ import {
   icon,
   isOverdue,
   flameIconHtml,
-  formatDateShort,
+  formatDateWithTime,
   formatDateTime,
   formatRelativeTimeJa,
   isSpaceAdmin,
@@ -1009,7 +1009,7 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
                       <span class="pill pill-status" style="min-width:60px;height:18px;font-size:10px;--pill:${safeColor(i.status_color, '#E5484D')}">${esc(i.status_name || '')}</span>
                     </div>
                     <div style="font-size:12px;color:#222;">${esc(i.summary)}</div>
-                    ${i.due_date ? `<div class="text-xs ${isOverdue(i.due_date, i.is_closed) ? 'due-overdue' : 'text-muted'}">期限: ${esc(formatDateShort(i.due_date))}${isOverdue(i.due_date, i.is_closed) ? flameIconHtml() : ''}</div>` : ''}
+                    ${i.due_date ? `<div class="text-xs ${isOverdue(i.due_date, i.is_closed) ? 'due-overdue' : 'text-muted'}">期限: ${esc(formatDateWithTime(i.due_date, i.due_time))}${isOverdue(i.due_date, i.is_closed) ? flameIconHtml() : ''}</div>` : ''}
                   </a>
                 `
                   )
@@ -1371,9 +1371,9 @@ const PROJECT_LOADERS: Record<string, (content: HTMLElement, projKey: string, ex
 
 const SHARE_TOKEN_RE = /^[a-zA-Z0-9_-]{16,128}$/;
 
-function parsePublicShareToken(): string | null {
-  const hash = location.hash || '';
-  const match = hash.match(/^#\/share\/([^/?#]+)/);
+/** The share token the URL fragment holds where `pattern` captures it, or null. */
+function hashToken(pattern: RegExp): string | null {
+  const match = (location.hash || '').match(pattern);
   if (!match) return null;
   try {
     const token = decodeURIComponent(match[1]).trim();
@@ -1382,6 +1382,12 @@ function parsePublicShareToken(): string | null {
     return null;
   }
 }
+
+const parsePublicFileShareToken = (): string | null => hashToken(/^#\/share\/files\/([^/?#]+)/);
+const parsePublicShareToken = (): string | null => hashToken(/^#\/share\/([^/?#]+)/);
+
+/** The page is one of the login-less share pages, which never ask the API who is signed in. */
+const onPublicSharePage = (): boolean => parsePublicFileShareToken() !== null || parsePublicShareToken() !== null;
 
 async function renderPublicRoute(seq: number): Promise<boolean> {
   if (location.pathname === '/invite') {
@@ -1392,6 +1398,14 @@ async function renderPublicRoute(seq: number): Promise<boolean> {
     renderResetPasswordScreen();
     return true;
   }
+  // Checked first: the issue share pattern also matches `#/share/files/...`.
+  const fileShareToken = parsePublicFileShareToken();
+  if (fileShareToken) {
+    const { renderPublicFileShare } = await import('./views/public-file-share.ts');
+    if (seq !== navSeq) return true;
+    await renderPublicFileShare(appEl, fileShareToken);
+    return true;
+  }
   const shareToken = parsePublicShareToken();
   if (shareToken) {
     const { renderPublicShare } = await import('./views/public-share.ts');
@@ -1400,6 +1414,34 @@ async function renderPublicRoute(seq: number): Promise<boolean> {
     return true;
   }
   return false;
+}
+
+const RETURN_TO_KEY = 'tasklog_return_to';
+// Only the CLI approval page is kept, so the stored value can never send the browser anywhere else.
+const RETURN_TO_PATTERN = /^\/cli-auth(\?code=[A-Za-z0-9-]{1,16})?$/;
+
+/** Keeps the CLI approval page open before sign-in, for a sign-in that ends on `/`, as SSO does. */
+function rememberReturnTo(): void {
+  const target = location.pathname + location.search;
+  if (!RETURN_TO_PATTERN.test(target)) return;
+  try {
+    sessionStorage.setItem(RETURN_TO_KEY, target);
+  } catch (err) {
+    console.error('Failed to keep the page to return to after sign-in:', err);
+  }
+}
+
+/** The page `rememberReturnTo` kept, removed so that it is used at most once. */
+function takeReturnTo(): string | null {
+  try {
+    const target = sessionStorage.getItem(RETURN_TO_KEY);
+    if (target === null) return null;
+    sessionStorage.removeItem(RETURN_TO_KEY);
+    return RETURN_TO_PATTERN.test(target) ? target : null;
+  } catch (err) {
+    console.error('Failed to read the page to return to after sign-in:', err);
+    return null;
+  }
 }
 
 async function route() {
@@ -1414,7 +1456,24 @@ async function route() {
     return;
   }
   if (!state.user) {
+    if (location.pathname === '/cli-auth') rememberReturnTo();
     await renderAuthScreen();
+    return;
+  }
+  if (location.pathname === '/') {
+    const target = takeReturnTo();
+    if (target) {
+      // Load the approval page as its own document, so that the headers it is served with keep its code out of
+      // Referer headers and caches, as when its link is opened directly.
+      location.replace(target);
+      return;
+    }
+  }
+  if (location.pathname === '/cli-auth') {
+    takeReturnTo();
+    const { renderCliAuth } = await import('./views/cli-auth.ts');
+    if (seq !== navSeq) return;
+    await renderCliAuth(appEl, () => seq === navSeq);
     return;
   }
 
@@ -1574,7 +1633,7 @@ async function route() {
 }
 
 async function bootstrap() {
-  if (parsePublicShareToken()) {
+  if (onPublicSharePage()) {
     await route();
     return;
   }
@@ -1644,7 +1703,7 @@ attachImeGuard(document);
 
 // Keyboard Shortcuts (Cmd/Ctrl+K, /, p, c, ?)
 document.addEventListener('keydown', (e: KeyboardEvent) => {
-  if (!state.user || parsePublicShareToken() || isImeComposing(e)) return;
+  if (!state.user || onPublicSharePage() || isImeComposing(e)) return;
   if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     openCommandPalette();

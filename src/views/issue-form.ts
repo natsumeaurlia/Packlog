@@ -25,10 +25,12 @@ interface IssueFormDraft {
   assignee_ids?: number[];
   reviewer_ids?: number[];
   ball_holder_id?: string;
-  category_id?: string;
+  category_ids?: number[];
   milestone_id?: string;
   start_date?: string;
   due_date?: string;
+  start_time?: string;
+  due_time?: string;
   estimated_hours?: string;
   actual_hours?: string;
   parent_issue_id?: string;
@@ -45,6 +47,19 @@ function normalizeCustomFields(raw: Record<string, unknown> | null | undefined):
     if (v !== undefined && v !== null && String(v) !== '') out[k] = String(v);
   }
   return out;
+}
+
+/** The category ids of an issue payload, the primary category first. */
+function issueCategoryIds(issue: ApiData): number[] {
+  if (Array.isArray(issue?.category_ids)) return issue.category_ids.map(Number);
+  return issue?.category_id != null ? [Number(issue.category_id)] : [];
+}
+
+/** The categories of a saved draft. A draft written while the form held a single category keeps it in `category_id`. */
+function draftCategoryIds(draft: IssueFormDraft & { category_id?: unknown }, fallback: number[]): number[] {
+  if (Array.isArray(draft.category_ids)) return draft.category_ids.map(Number);
+  if (typeof draft.category_id === 'string') return draft.category_id ? [Number(draft.category_id)] : [];
+  return fallback;
 }
 
 function sameStringList(a: readonly string[], b: readonly string[]): boolean {
@@ -68,10 +83,12 @@ function isIssueDraftDirty(current: Required<IssueFormDraft>, base: Required<Iss
     !sameNumberList(current.assignee_ids, base.assignee_ids) ||
     !sameNumberList(current.reviewer_ids, base.reviewer_ids) ||
     current.ball_holder_id !== base.ball_holder_id ||
-    current.category_id !== base.category_id ||
+    current.category_ids.join(',') !== base.category_ids.join(',') ||
     current.milestone_id !== base.milestone_id ||
     current.start_date !== base.start_date ||
     current.due_date !== base.due_date ||
+    current.start_time !== base.start_time ||
+    current.due_time !== base.due_time ||
     current.estimated_hours !== base.estimated_hours ||
     current.actual_hours !== base.actual_hours ||
     current.parent_issue_id !== base.parent_issue_id ||
@@ -122,10 +139,12 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
       assignee_ids: baseAssigneeIds,
       reviewer_ids: baseReviewerIds,
       ball_holder_id: existing?.ball_holder_id != null ? String(existing.ball_holder_id) : '',
-      category_id: existing?.category_id != null ? String(existing.category_id) : '',
+      category_ids: existing ? issueCategoryIds(existing) : [],
       milestone_id: existing?.milestone_id != null ? String(existing.milestone_id) : '',
       start_date: String(existing?.start_date || ''),
       due_date: String(existing?.due_date || ''),
+      start_time: String(existing?.start_time || ''),
+      due_time: String(existing?.due_time || ''),
       estimated_hours: existing?.estimated_hours != null ? String(existing.estimated_hours) : '',
       actual_hours: existing?.actual_hours != null ? String(existing.actual_hours) : '',
       parent_issue_id: parentId,
@@ -147,6 +166,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
       ...savedDraft.data,
       assignee_ids: Array.isArray(savedDraft.data.assignee_ids) ? savedDraft.data.assignee_ids : baseValues.assignee_ids,
       reviewer_ids: Array.isArray(savedDraft.data.reviewer_ids) ? savedDraft.data.reviewer_ids : baseValues.reviewer_ids,
+      category_ids: draftCategoryIds(savedDraft.data, baseValues.category_ids),
       related_issue_keys: Array.isArray(savedDraft.data.related_issue_keys)
         ? savedDraft.data.related_issue_keys
         : baseValues.related_issue_keys,
@@ -169,6 +189,9 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
   let selectedParentLabel = initialValues.parent_label;
   let selectedAssigneeIds: number[] = [...initialValues.assignee_ids];
   let selectedReviewerIds: number[] = [...initialValues.reviewer_ids];
+  // The select holds the primary category; the others an issue has are kept here, and shown only when there are some.
+  let extraCategoryIds: number[] = initialValues.category_ids.slice(1);
+  let extraCategoriesOpen = false;
   let relatedIssueKeys: string[] = [...initialValues.related_issue_keys];
   const notifyUserIds = new Set<number>(initialValues.notify_user_ids);
 
@@ -201,8 +224,8 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
       },
       {
         label: 'カテゴリー',
-        localValue: findName(meta.categories, payload.category_id),
-        serverValue: findName(meta.categories, current.category_id),
+        localValue: findNames(meta.categories, payload.category_ids),
+        serverValue: findNames(meta.categories, current.category_ids, current.category_id),
       },
       {
         label: 'マイルストーン',
@@ -210,7 +233,9 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
         serverValue: findName(meta.milestones, current.milestone_id),
       },
       { label: '開始日', localValue: String(payload.start_date || ''), serverValue: String(current.start_date || '') },
+      { label: '開始時刻', localValue: String(payload.start_time || ''), serverValue: String(current.start_time || '') },
       { label: '期限日', localValue: String(payload.due_date || ''), serverValue: String(current.due_date || '') },
+      { label: '期限時刻', localValue: String(payload.due_time || ''), serverValue: String(current.due_time || '') },
       { label: '予定時間 (h)', localValue: String(payload.estimated_hours ?? ''), serverValue: String(current.estimated_hours ?? '') },
       { label: '実績時間 (h)', localValue: String(payload.actual_hours ?? ''), serverValue: String(current.actual_hours ?? '') },
     ];
@@ -229,13 +254,42 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
     selectedParentLabel = initialValues.parent_label;
     selectedAssigneeIds = [...initialValues.assignee_ids];
     selectedReviewerIds = [...initialValues.reviewer_ids];
+    extraCategoryIds = initialValues.category_ids.slice(1);
+    extraCategoriesOpen = false;
     relatedIssueKeys = [];
     notifyUserIds.clear();
     draw();
   }
 
+  /** The category list to save: the primary category from the select, then the others. */
+  function withPrimary(primaryId: number): number[] {
+    return [...(primaryId ? [primaryId] : []), ...extraCategoryIds.filter((id) => id !== primaryId)];
+  }
+
+  /** The categories beyond the primary one: a chip each, and a select to add another. Nothing until they are asked for. */
+  function extraCategoriesHtml(primaryId: number): string {
+    const others = meta.categories.filter((c: ApiData) => Number(c.id) !== primaryId && !extraCategoryIds.includes(Number(c.id)));
+    if (extraCategoryIds.length === 0 && !extraCategoriesOpen) {
+      return primaryId && others.length > 0
+        ? '<button type="button" class="text-xs" id="form-cat-more" style="background:none;border:none;color:var(--link);cursor:pointer;padding:2px 0;white-space:nowrap;">+ 他のカテゴリーも付ける</button>'
+        : '';
+    }
+    const chips = extraCategoryIds
+      .map((id) => {
+        const c = meta.categories.find((cat: ApiData) => Number(cat.id) === id);
+        return c ? `<button type="button" class="notify-chip selected" data-cat-remove="${id}" title="外す">${esc(c.name)} ×</button>` : '';
+      })
+      .join('');
+    const add = others.length
+      ? `<select class="form-control" id="form-cat-add" style="width:auto;" aria-label="他のカテゴリーを追加"><option value="">他のカテゴリーを追加</option>${optionsHtml(others, '')}</select>`
+      : '';
+    return `<div class="notify-chips" style="align-items:center;flex-basis:100%;">${chips}${add}</div>`;
+  }
+
   function draw() {
     draftSession?.dispose();
+    // The time fields stay hidden until asked for, so a form without times looks as it always has.
+    const timesShown = Boolean(initialValues.start_time || initialValues.due_time);
     const currentStatusObj = meta.statuses.find((s: ApiData) => String(s.id) === String(initialValues.status_id)) || meta.statuses[0];
 
     container.innerHTML = `
@@ -370,21 +424,25 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
 
                 <div class="issue-meta-row">
                   <span class="issue-meta-label">カテゴリー</span>
-                  <div class="issue-meta-val">
-                    <select class="form-control" name="category_id" id="form-cat-sel">
+                  <div class="issue-meta-val" style="flex-wrap:wrap;">
+                    <select class="form-control" name="category_id" id="form-cat-sel" style="flex:1 1 0;min-width:0;">
                       <option value=""></option>
-                      ${optionsHtml(meta.categories, initialValues.category_id)}
+                      ${optionsHtml(meta.categories, initialValues.category_ids[0] ?? '')}
                     </select>
                     <button type="button" class="btn-circle" id="quick-add-cat" title="カテゴリーを追加">+</button>
+                    <span id="form-cat-extra" style="display:contents;">${extraCategoriesHtml(initialValues.category_ids[0] ?? 0)}</span>
                   </div>
                 </div>
 
-                <div class="issue-meta-row">
+                <div class="issue-meta-row${timesShown ? ' has-times' : ''}" id="form-dates-row">
                   <span class="issue-meta-label">開始日 / 期限日</span>
                   <div class="issue-meta-val">
                     <input class="form-control" type="date" name="start_date" value="${esc(initialValues.start_date)}" aria-label="開始日" />
+                    <input class="form-control issue-time-input" type="time" name="start_time" value="${esc(initialValues.start_time)}" aria-label="開始時刻" ${timesShown ? '' : 'hidden'} />
                     <span class="text-muted">〜</span>
                     <input class="form-control" type="date" name="due_date" value="${esc(initialValues.due_date)}" aria-label="期限日" />
+                    <input class="form-control issue-time-input" type="time" name="due_time" value="${esc(initialValues.due_time)}" aria-label="期限時刻" ${timesShown ? '' : 'hidden'} />
+                    <button type="button" class="btn btn-xs" id="form-time-toggle" style="flex-shrink:0;">${timesShown ? '時刻を外す' : '時刻を設定'}</button>
                   </div>
                 </div>
 
@@ -463,10 +521,12 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
         assignee_ids: [...selectedAssigneeIds],
         reviewer_ids: [...selectedReviewerIds],
         ball_holder_id: String(raw.ball_holder_id || ''),
-        category_id: String(raw.category_id || ''),
+        category_ids: withPrimary(Number(raw.category_id) || 0),
         milestone_id: String(raw.milestone_id || ''),
         start_date: String(raw.start_date || ''),
         due_date: String(raw.due_date || ''),
+        start_time: String(raw.start_time || ''),
+        due_time: String(raw.due_time || ''),
         estimated_hours: String(raw.estimated_hours || ''),
         actual_hours: String(raw.actual_hours || ''),
         parent_issue_id: selectedParentId,
@@ -703,13 +763,66 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
       session.schedule();
       toast(`マイルストーン「${name}」を追加しました`);
     };
+    // Categories: the select is the primary one, and the other categories sit under it.
+    const catSel = container.querySelector<HTMLSelectElement>('#form-cat-sel')!;
+    const catExtra = container.querySelector<HTMLElement>('#form-cat-extra')!;
+    const renderExtraCategories = () => {
+      const primaryId = Number(catSel.value) || 0;
+      extraCategoryIds = extraCategoryIds.filter((id) => id !== primaryId);
+      catExtra.innerHTML = extraCategoriesHtml(primaryId);
+      catExtra.querySelector<HTMLElement>('#form-cat-more')?.addEventListener('click', () => {
+        extraCategoriesOpen = true;
+        renderExtraCategories();
+      });
+      catExtra.querySelectorAll<HTMLElement>('[data-cat-remove]').forEach((chip) => {
+        chip.onclick = () => {
+          extraCategoryIds = extraCategoryIds.filter((id) => id !== Number(chip.dataset.catRemove));
+          renderExtraCategories();
+          session.schedule();
+        };
+      });
+      const add = catExtra.querySelector<HTMLSelectElement>('#form-cat-add');
+      if (add) {
+        add.onchange = () => {
+          if (!add.value) return;
+          extraCategoryIds = [...extraCategoryIds, Number(add.value)];
+          renderExtraCategories();
+          session.schedule();
+        };
+      }
+    };
+    catSel.addEventListener('change', renderExtraCategories);
+    const timeInputs = [...form.querySelectorAll<HTMLInputElement>('input[type="time"]')];
+    const timeToggle = container.querySelector<HTMLButtonElement>('#form-time-toggle')!;
+    timeToggle.onclick = () => {
+      const show = timeInputs.every((input) => input.hidden);
+      for (const input of timeInputs) {
+        input.hidden = !show;
+        if (!show) input.value = '';
+      }
+      container.querySelector('#form-dates-row')!.classList.toggle('has-times', show);
+      timeToggle.textContent = show ? '時刻を外す' : '時刻を設定';
+      session.schedule();
+    };
+    // A time goes with its date: emptying the date empties the time beside it.
+    for (const [dateName, timeName] of [
+      ['start_date', 'start_time'],
+      ['due_date', 'due_time'],
+    ]) {
+      const date = form.querySelector<HTMLInputElement>(`input[name="${dateName}"]`)!;
+      const time = form.querySelector<HTMLInputElement>(`input[name="${timeName}"]`)!;
+      date.addEventListener('change', () => {
+        if (!date.value) time.value = '';
+      });
+    }
+    renderExtraCategories();
     container.querySelector<HTMLElement>('#quick-add-cat')!.onclick = async () => {
       const name = prompt('新しいカテゴリー名');
       if (!name) return;
       const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/categories`, { method: 'POST', body: { name } });
       meta.categories.push(res.category);
-      const sel = container.querySelector<HTMLElement>('#form-cat-sel')!;
-      sel.insertAdjacentHTML('beforeend', `<option value="${res.category.id}" selected>${esc(res.category.name)}</option>`);
+      catSel.insertAdjacentHTML('beforeend', `<option value="${res.category.id}" selected>${esc(res.category.name)}</option>`);
+      renderExtraCategories();
       session.schedule();
       toast(`カテゴリー「${name}」を追加しました`);
     };
@@ -722,6 +835,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
       payload.assignee_ids = assigneePicker.getSelected();
       payload.reviewer_ids = reviewerPicker.getSelected();
       payload.ball_holder_id = payload.ball_holder_id ? Number(payload.ball_holder_id) : null;
+      payload.category_ids = withPrimary(Number(payload.category_id) || 0);
       payload.notify_user_ids = [...notifyUserIds];
       payload.custom_fields = takeCustomFieldValues(payload);
       const addRelations = async (issueKey: string) => {

@@ -51,10 +51,13 @@ const issueFields: Fields = {
   reviewer_ids: lk('integer[]', '確認者（複数指定可）', 'user', 'reviewers'),
   ball_holder_id: lk('integer', 'ボール持ち', 'user', 'ball_holder'),
   category_id: lk('integer', 'カテゴリー', 'category', 'category'),
+  category_ids: lk('integer[]', 'カテゴリー（複数指定可。先頭が主カテゴリー。category_id より優先）', 'category', 'categories'),
   milestone_id: lk('integer', 'マイルストーン', 'milestone', 'milestone'),
   parent_issue_id: lk('integer', '親課題', 'issue', 'parent_issue'),
   start_date: str('開始日（YYYY-MM-DD）'),
   due_date: str('期限日（YYYY-MM-DD）'),
+  start_time: str('開始時刻（HH:MM。開始日があるときだけ。空文字で外す）'),
+  due_time: str('期限時刻（HH:MM。期限日があるときだけ。空文字で外す）'),
   estimated_hours: num('予定時間'),
   actual_hours: num('実績時間'),
   custom_fields: obj('カスタム属性の値（属性ID をキーにしたオブジェクト）'),
@@ -79,10 +82,25 @@ const P_REC: Fields = { project, rule: id('繰り返しタスク') };
 const P_WIKI: Fields = { project, wiki };
 const P_DOC: Fields = { project, document: id('ドキュメント') };
 const AT: Fields = { attachment: id('ファイル') };
+const P_SHARE: Fields = { project, share: id('ファイルの共有リンク') };
+const FSHARE_TOKEN: Fields = { token: reqStr('ファイルの共有リンクのトークン') };
 const P_COMMENT: Fields = { issue, comment: id('コメント') };
+const P_CHECKLIST: Fields = { issue, checklist: id('チェックリスト（課題詳細の checklists[].id）') };
+const P_CHECKLIST_ITEM: Fields = { issue, item: id('チェックリストの項目（課題詳細の checklists[].items[].id）') };
+const checklistItemFields: Fields = {
+  checked: bool('完了にする'),
+  assignee_id: lk('integer', '担当者（null で未設定）', 'user', 'assignee'),
+  start_date: str('開始日（YYYY-MM-DD。空文字で未設定）'),
+  due_date: str('期限日（YYYY-MM-DD。空文字で未設定）'),
+  start_time: str('開始時刻（HH:MM。開始日があるときだけ。空文字で外す）'),
+  due_time: str('期限時刻（HH:MM。期限日があるときだけ。空文字で外す）'),
+};
 const TEAM_P: Fields = { team: id('チーム') };
 
 const AUTH = '/api/auth';
+const CLI_AUTH_REQUESTS = '/api/cli-auth/requests';
+const CLI_AUTH_REQUEST = `${CLI_AUTH_REQUESTS}/{code}`;
+const CLI_AUTH_CODE: Fields = { code: reqStr('確認コード（例: WDJB-MJHT）') };
 const ME = '/api/users/me';
 const PJ = '/api/projects/{project}';
 const ISS = '/api/issues/{issue}';
@@ -111,6 +129,8 @@ const GIT_ITEM = `${GIT}/{repo}`;
 const WIKI_ITEM = `${PJ}/wikis/{wiki}`;
 const DOC_ITEM = `${PJ}/documents/{document}`;
 const ATT = '/api/attachments/{attachment}';
+const FSHARE = `${PJ}/files/shares`;
+const FSHARE_ITEM = `${FSHARE}/{share}`;
 const ORG_U = '/api/org/users/{user}';
 const SCIM = '/api/scim/v2/Users';
 const SCIM_U = `${SCIM}/{user}`;
@@ -209,12 +229,44 @@ const SECTIONS = [
       access: 'public',
       body: { token: reqStr('再設定トークン'), password: reqStr('新しいパスワード') },
     }),
+    post('cliAuth.start', CLI_AUTH_REQUESTS, 'tasklog CLI のブラウザログインを開始する', {
+      description:
+        'device_code（CLI だけが保持する）と user_code（画面に表示する確認コード）を発行する。要求は 10 分で失効する。ログイン済みのブラウザで verification_path を開いて許可すると、POST /api/cli-auth/token で API キーを受け取れる。',
+      access: 'public',
+      body: { client_name: str('CLI を実行している端末の名前（最大60文字）'), client_version: str('CLI のバージョン（最大32文字）') },
+    }),
+    post('cliAuth.token', '/api/cli-auth/token', 'tasklog CLI のブラウザログインの結果を受け取る', {
+      description:
+        'status は pending / approved / denied / expired のいずれか。approved のときだけ api_key を 1 回限り返す。interval 秒ごとに呼び出す。',
+      access: 'public',
+      body: { device_code: reqStr('POST /api/cli-auth/requests が返した device_code') },
+    }),
+    get('cliAuth.get', CLI_AUTH_REQUEST, 'tasklog CLI のログイン要求の内容を取得する', {
+      description: 'ログインした画面のセッションでだけ呼び出せる（API キーでは呼び出せない）。',
+      access: 'session',
+      params: CLI_AUTH_CODE,
+    }),
+    post('cliAuth.decide', CLI_AUTH_REQUEST, 'tasklog CLI のログイン要求を許可または拒否する', {
+      description:
+        'ログインした画面のセッションでだけ呼び出せる（API キーでは呼び出せない）。許可すると、CLI が受け取るときに API キーを発行する。',
+      access: 'session',
+      params: CLI_AUTH_CODE,
+      body: {
+        action: reqStr('approve（許可）または deny（拒否）', { enum: ['approve', 'deny'] }),
+        user_id: reqStr('確認画面に表示したユーザーID。ログイン中のアカウントと違うときは 409 CLI_AUTH_ACCOUNT_CHANGED で、何も変更しない'),
+        expires_in_days: int('発行する API キーの有効日数。null で無期限。省略時は 90', { enum: [30, 90, 365], nullable: true }),
+      },
+    }),
     get('users.loginHistory', `${ME}/login-history`, '自分のログイン履歴（過去30日）を取得する'),
-    get('users.listApiKeys', `${ME}/api-keys`, '自分の個人 API キー一覧を取得する'),
+    get('users.listApiKeys', `${ME}/api-keys`, '自分の個人 API キー一覧を取得する', { access: 'session' }),
     post('users.createApiKey', `${ME}/api-keys`, '新しい個人 API キーを発行する', {
+      access: 'session',
       body: { memo: str('メモ'), expires_at: str('有効期限（ISO 日時）') },
     }),
-    del('users.deleteApiKey', `${ME}/api-keys/{key}`, '自分の個人 API キーを削除する', { params: { key: id('API キー') } }),
+    del('users.deleteApiKey', `${ME}/api-keys/{key}`, '自分の個人 API キーを削除する', {
+      access: 'session',
+      params: { key: id('API キー') },
+    }),
     get('users.mfaStatus', `${ME}/mfa`, '自分の2段階認証の設定状態を取得する'),
     post('users.mfaSetup', `${ME}/mfa/setup`, '2段階認証のシークレットと QR コード URL を生成する'),
     post('users.mfaEnable', `${ME}/mfa/enable`, '確認コードを検証して2段階認証を有効化する', {
@@ -342,6 +394,10 @@ const SECTIONS = [
         milestoneId: int('マイルストーンID', { arg: 'milestone_id' }),
         statusIds: str('状態IDをカンマ区切りで指定', { arg: 'status_ids' }),
         includeClosed: str('false を指定すると完了した課題を除く', { arg: 'include_closed', enum: ['true', 'false'] }),
+        checklistItems: str(
+          'true を指定すると、日付のあるチェックリストの項目も checklistItems に返す（1,000 件まで）。日付の無い課題でも、日付のある項目を持つものは issues に入る',
+          { arg: 'checklist_items', enum: ['true', 'false'] }
+        ),
       },
       cli: 'gantt',
       tool: 'get_gantt',
@@ -440,9 +496,20 @@ const SECTIONS = [
       cli: 'member remove',
     }),
     pj('POST', 'categories.create', '/categories', 'カテゴリーを追加する', {
-      body: { name: reqStr('カテゴリー名') },
+      body: { name: reqStr('カテゴリー名'), color: str('色（#RRGGBB）。省略時は色なし') },
       cli: 'category add',
       tool: 'add_category',
+    }),
+    pj('PATCH', 'categories.update', '/categories/{category}', 'カテゴリーを編集する', {
+      description: '送った項目だけを変える。',
+      params: { project, category: id('カテゴリー', 'category') },
+      body: { name: str('カテゴリー名'), color: str('色（#RRGGBB）。空文字で色なし'), display_order: int('並び順') },
+      cli: 'category edit',
+    }),
+    pj('PUT', 'categories.reorder', '/categories/order', 'カテゴリーを並べ替える', {
+      description: 'プロジェクトの全部のカテゴリーを、上から順に 1 回で並べ替える。一覧と合わなければ 409 で、何も変えない。',
+      body: { ids: lk('integer[]', '上から順に並べた、全部のカテゴリー', 'category', 'ids', { required: true }) },
+      cli: 'category reorder',
     }),
     pj('DELETE', 'categories.delete', '/categories/{category}', 'カテゴリーを削除する', {
       params: { project, category: id('カテゴリー', 'category') },
@@ -463,8 +530,30 @@ const SECTIONS = [
       cli: 'milestone remove',
     }),
     pj('POST', 'statuses.create', '/statuses', '状態を追加する', {
-      body: { name: reqStr('状態名'), color: str('色（#RRGGBB）'), is_closed: bool('完了として扱う') },
+      body: {
+        name: reqStr('状態名'),
+        color: str('色（#RRGGBB）'),
+        is_closed: bool('完了として扱う'),
+        hidden_on_board: bool('ボードに列を出さない'),
+      },
       cli: 'status add',
+    }),
+    pj('PATCH', 'statuses.update', '/statuses/{status}', '状態を編集する', {
+      description: '送った項目だけを変える。完了扱いを変えると、期限切れの表示と未完了の件数が変わる。',
+      params: { project, status: id('状態', 'status') },
+      body: {
+        name: str('状態名'),
+        color: str('色（#RRGGBB）'),
+        is_closed: bool('完了として扱う'),
+        hidden_on_board: bool('ボードに列を出さない'),
+        display_order: int('並び順'),
+      },
+      cli: 'status edit',
+    }),
+    pj('PUT', 'statuses.reorder', '/statuses/order', '状態を並べ替える', {
+      description: 'プロジェクトの全部の状態を、上から順に 1 回で並べ替える。一覧と合わなければ 409 で、何も変えない。',
+      body: { ids: lk('integer[]', '上から順に並べた、全部の状態', 'status', 'ids', { required: true }) },
+      cli: 'status reorder',
     }),
     pj('DELETE', 'statuses.delete', '/statuses/{status}', '状態を削除する', {
       params: { project, status: id('状態', 'status') },
@@ -697,6 +786,37 @@ const SECTIONS = [
     del('relations.delete', `${ISS}/relations/{relation}`, '関連課題を外す', {
       params: { issue, relation: id('関連（課題詳細の relations[].relation_id）') },
     }),
+    post('issues.checklists.create', `${ISS}/checklists`, 'チェックリストを追加する', {
+      description: '課題の最後にチェックリストを追加する。返り値の checklists は課題のチェックリスト全体。',
+      params: IS,
+      body: { title: reqStr('チェックリスト名', { arg: 'title' }) },
+      cli: 'issue checklist add',
+    }),
+    patch('issues.checklists.update', `${ISS}/checklists/{checklist}`, 'チェックリストを編集する', {
+      params: P_CHECKLIST,
+      body: { title: str('チェックリスト名'), position: int('並び順（0 から）') },
+      cli: 'issue checklist edit',
+    }),
+    del('issues.checklists.delete', `${ISS}/checklists/{checklist}`, 'チェックリストを項目ごと削除する', {
+      params: P_CHECKLIST,
+      cli: 'issue checklist delete',
+    }),
+    post('issues.checklists.items.create', `${ISS}/checklists/{checklist}/items`, 'チェックリストに項目を追加する', {
+      description: 'チェックリストの最後に項目を追加する。課題の更新日時・変更履歴・通知は変わらない。',
+      params: P_CHECKLIST,
+      body: { content: reqStr('項目の内容', { arg: 'content' }), ...checklistItemFields },
+      cli: 'issue checklist add-item',
+    }),
+    patch('issues.checklists.items.update', `${ISS}/checklist-items/{item}`, 'チェックリストの項目を編集する', {
+      description: '送った項目だけを変える。完了の切り替えでは課題の更新日時・変更履歴・通知は変わらない。',
+      params: P_CHECKLIST_ITEM,
+      body: { content: str('項目の内容'), ...checklistItemFields, position: int('並び順（0 から）') },
+      cli: 'issue checklist edit-item',
+    }),
+    del('issues.checklists.items.delete', `${ISS}/checklist-items/{item}`, 'チェックリストの項目を削除する', {
+      params: P_CHECKLIST_ITEM,
+      cli: 'issue checklist delete-item',
+    }),
     post('issues.watch', `${ISS}/watch`, '課題のウォッチを切り替える', {
       params: IS,
       cli: 'issue watch',
@@ -864,6 +984,70 @@ const SECTIONS = [
     get('attachments.download', `${ATT}/download`, 'ファイルをダウンロードする', {
       params: AT,
       produces: 'application/octet-stream',
+      ranges: true,
+    }),
+    get('files.shares.list', FSHARE, 'ファイルの共有リンクの一覧を取得する', {
+      description:
+        'ゲスト以外のプロジェクトメンバーが利用できる。URL はハッシュしか保存しないため返さない。token_prefix（URL の先頭6文字）で見分ける。',
+      params: P,
+      cli: 'file shares',
+      list: ls('links', 'id', 'label', 'status', 'file_count', 'expires_at', 'access_count', 'last_accessed_at'),
+    }),
+    post('files.shares.create', FSHARE, 'ファイルの共有リンクを発行する', {
+      description:
+        'ログインせずに開ける URL を発行する。フォルダは発行時点の中身に展開し、後から追加したファイルは共有しない。URL（token、share_path、share_url）は発行時にだけ返す。ゲスト以外のプロジェクトメンバーが利用できる。',
+      params: P,
+      body: {
+        attachment_ids: f('integer[]', '共有する共有ファイルまたはフォルダの ID（1〜50件。展開後のファイルは200件まで）', {
+          required: true,
+          arg: 'files',
+          positional: true,
+        }),
+        label: str('ラベル（100文字まで）。省略時は先頭のファイル名から付ける'),
+        expires_at: str(
+          '有効期限。タイムゾーン付きの ISO 8601 形式（例: 2027-01-31T23:59:59+09:00）で、現在より後の日時。null で無期限。省略時は 7 日後',
+          { nullable: true }
+        ),
+        password: str('閲覧用のパスワード（8〜128文字）。省略時はパスワードなし。- で標準入力から読む', { nullable: true }),
+        allow_download: bool('ダウンロードを許可する。false ならブラウザで表示できる形式のプレビューだけを許す。省略時は true'),
+      },
+      cli: 'file share',
+    }),
+    get('files.shares.get', FSHARE_ITEM, 'ファイルの共有リンクと共有中のファイルを取得する', { params: P_SHARE }),
+    patch('files.shares.update', FSHARE_ITEM, 'ファイルの共有リンクの設定を変更する', {
+      description:
+        '指定した項目だけを変える。password を変更・解除すると、解錠済みのブラウザも再入力になる。regenerate で URL を作り直したときだけ token、share_path、share_url を返す。共有するファイルは変更できない。',
+      params: P_SHARE,
+      body: {
+        label: str('ラベル（100文字まで）'),
+        expires_at: str('有効期限。作成時と同じ形式。null で無期限', { nullable: true }),
+        password: str('閲覧用のパスワード（8〜128文字）。null で解除', { nullable: true }),
+        allow_download: bool('ダウンロードを許可する'),
+        enabled: bool('有効にする。false で無効化し、公開側は 404 になる'),
+        regenerate: bool('URL を作り直す。古い URL は使えなくなる'),
+      },
+    }),
+    del('files.shares.delete', FSHARE_ITEM, 'ファイルの共有リンクを削除する', { params: P_SHARE, cli: 'file unshare' }),
+    get('fileShare.get', '/api/share/files/{token}', 'ファイルの共有リンクで共有中のファイルの一覧を取得する', {
+      description:
+        'ログイン不要。パスワード付きのリンクは解錠するまで { "locked": true } だけを返す。無効・期限切れ・存在しないリンクはすべて 404 SHARE_NOT_FOUND。',
+      access: 'token',
+      params: FSHARE_TOKEN,
+    }),
+    post('fileShare.unlock', '/api/share/files/{token}/unlock', 'パスワード付きのファイル共有リンクを解錠する', {
+      description: '正しいパスワードなら、そのリンクだけに使える HttpOnly Cookie（12時間）を返す。誤りが続くと 429 になる。',
+      access: 'token',
+      params: FSHARE_TOKEN,
+      body: { password: reqStr('共有リンクのパスワード') },
+    }),
+    get('fileShare.download', '/api/share/files/{token}/items/{attachment}', 'ファイルの共有リンクからファイルを取得する', {
+      description:
+        'Range ヘッダーには 206 で応える。download=1 で保存用に返す。ダウンロード不可のリンクでは download=1 が 403 になり、ブラウザで表示できない形式も 403 になる。',
+      access: 'token',
+      params: { ...FSHARE_TOKEN, attachment: id('ファイル') },
+      query: { download: str('1 で保存用（Content-Disposition: attachment）に返す') },
+      produces: 'application/octet-stream',
+      ranges: true,
     }),
   ]),
 

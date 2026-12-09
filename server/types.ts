@@ -84,6 +84,22 @@ export interface ApiKeyRow {
   created_at: string;
 }
 
+/** A sign-in the tasklog CLI started, waiting for a signed-in browser to approve or deny it. Only hashes of its codes are kept. */
+export interface CliAuthRequestRow {
+  id: number;
+  device_code_hash: string;
+  user_code_hash: string;
+  client_name: string;
+  client_version: string;
+  requester_ip: string;
+  requester_location: string;
+  status: 'pending' | 'approved' | 'denied' | 'consumed';
+  approved_by: number | null;
+  key_expires_at: string | null;
+  expires_at: string;
+  created_at: string;
+}
+
 export interface SessionRow {
   id: number;
   token_hash: string;
@@ -136,12 +152,39 @@ export interface StatusRow {
   color: string;
   display_order: number;
   is_closed: number;
+  hidden_on_board: number;
 }
 
 export interface CategoryRow {
   id: number;
   project_id: number;
   name: string;
+  /** `#RRGGBB`, or empty for no colour. */
+  color: string;
+  display_order: number;
+}
+
+export interface IssueChecklistRow {
+  id: number;
+  issue_id: number;
+  title: string;
+  position: number;
+  created_at: string;
+}
+
+export interface IssueChecklistItemRow {
+  id: number;
+  checklist_id: number;
+  content: string;
+  checked: number;
+  assignee_id: number | null;
+  start_date: string;
+  due_date: string;
+  start_time: string;
+  due_time: string;
+  position: number;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface MilestoneRow {
@@ -182,6 +225,10 @@ export interface IssueRow {
   milestone_id: number | null;
   start_date: string | null;
   due_date: string | null;
+  /** `HH:MM`, or '' when the start date has no time. */
+  start_time: string;
+  /** `HH:MM`, or '' when the due date has no time. */
+  due_time: string;
   estimated_hours: number | null;
   actual_hours: number | null;
   custom_fields_json: string | null;
@@ -219,6 +266,33 @@ export interface IssueShareLinkRow {
   created_by: number | null;
   created_at: string;
   updated_at: string;
+}
+
+/** A login-less link to a fixed set of shared files. Only the SHA-256 of the token and its first 6 characters are stored. */
+export interface FileShareLinkRow {
+  id: number;
+  project_id: number;
+  token_hash: string;
+  token_prefix: string;
+  label: string;
+  /** `hashPassword` of the link's password, or null when the link has none. */
+  password_hash: string | null;
+  allow_download: number;
+  enabled: number;
+  /** UTC `YYYY-MM-DD HH:MM:SS`, or null for no expiry. */
+  expires_at: string | null;
+  access_count: number;
+  last_accessed_at: string | null;
+  created_by: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One file of a share link. `display_dir` is its path below the folder it was shared with, empty for a file shared by itself. */
+export interface FileShareLinkItemRow {
+  link_id: number;
+  attachment_id: number;
+  display_dir: string;
 }
 
 export interface IssueWatcherRow {

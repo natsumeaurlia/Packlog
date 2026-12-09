@@ -272,6 +272,12 @@ export function formatDateShort(str: unknown): string {
   return d ? `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}` : String(str).slice(0, 10).replace(/-/g, '/');
 }
 
+/** `2026/12/12`, or `2026/12/12 18:00` when the date has a time. */
+export function formatDateWithTime(date: unknown, time: unknown): string {
+  const day = formatDateShort(date);
+  return day && time ? `${day} ${String(time)}` : day;
+}
+
 export function formatMonthDayJa(str: string | null | undefined): string {
   if (!str) return '';
   const d = parseDateValue(str, true);
@@ -328,6 +334,25 @@ export function priorityIconHtml(priorityId: number): string {
 
 export function priorityLabel(priorityId: number): string {
   return priorityId === 2 ? '高' : priorityId === 4 ? '低' : '中';
+}
+
+/**
+ * The category names of an issue, the primary first, as plain text; one plain category reads exactly as `category_name`.
+ * A category with a colour gets the status dot in front of its name. Empty when the issue has no category.
+ */
+export function categoryNamesHtml(issue: ApiData): string {
+  const list: ApiData[] = Array.isArray(issue?.categories)
+    ? issue.categories
+    : issue?.category_name
+      ? [{ name: issue.category_name, color: '' }]
+      : [];
+  return list
+    .map((c) =>
+      c.color
+        ? `<span class="items-center gap-1" style="display:inline-flex;white-space:nowrap;"><span class="status-dot" style="width:8px;height:8px;background:${safeColor(c.color)}"></span>${esc(c.name)}</span>`
+        : esc(c.name)
+    )
+    .join('<span class="text-muted">、</span>');
 }
 
 export function safeColor(color: unknown, fallback = '#4655C4'): string {

@@ -1464,6 +1464,19 @@ textarea:focus-visible {
   color: #d9383a;
 }
 
+/* Checklist items listed under their issue in the issue list and the search results */
+.checklist-row-person {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.checklist-row-item svg {
+  vertical-align: -2px;
+}
+.checklist-row-item.is-done {
+  color: var(--text-muted);
+}
+
 .subtask-badge {
   display: inline-flex;
   align-items: center;
@@ -2367,6 +2380,19 @@ textarea.form-control {
   gap: 6px;
   min-width: 0;
 }
+.issue-time-input {
+  flex: 0 0 auto;
+  width: 104px;
+}
+/* Two dates with their times do not fit half the form: start on one line, due on the next, the columns as they were. */
+.issue-meta-row.has-times {
+  min-width: 0;
+}
+.issue-meta-row.has-times .issue-meta-val {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  row-gap: 6px;
+}
 
 .issue-subtasks-toggle {
   display: inline-flex;
@@ -2855,6 +2881,38 @@ textarea.form-control {
   width: 16px;
   flex-shrink: 0;
   text-align: center;
+}
+/* Checklist items under their issue: a fold button on the issue, and a thin grey bar per item */
+.gantt-item-fold {
+  border: none;
+  background: none;
+  padding: 0 4px 0 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.gantt-row-status-empty {
+  min-width: 68px;
+  flex-shrink: 0;
+}
+.gantt-left .gantt-row.is-checklist-item {
+  font-size: 12px;
+}
+.gantt-row.is-checklist-item .gantt-row-title svg {
+  vertical-align: -2px;
+}
+.gantt-row.is-checklist-item.is-done .gantt-row-title {
+  color: var(--text-muted);
+}
+.gantt-bar.gantt-item-bar {
+  top: 12px;
+  height: 13px;
+  padding: 0;
+  background: #ced4da;
+  border: 1px solid #adb5bd;
+}
+.gantt-bar.gantt-item-bar.is-done {
+  opacity: 0.5;
 }
 .gantt-group-row {
   height: 34px;
@@ -4017,4 +4075,42 @@ dialog.lightbox-dialog::backdrop {
 .auth-sso-note {
   margin: 10px 0 16px;
   text-align: center;
+}
+
+/* CLI sign-in approval */
+.cli-auth-code {
+  margin: 4px 0 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 0.15em;
+  text-align: center;
+}
+.cli-auth-code-input {
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 18px;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+}
+.cli-auth-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 14px;
+  margin: 0 0 16px;
+  font-size: 13px;
+}
+.cli-auth-facts dt {
+  color: var(--text-muted);
+}
+.cli-auth-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.cli-auth-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }

@@ -577,6 +577,50 @@ describe('Tasklog API', () => {
     assert.equal((await req('/api/issues/BARE-1')).data.issue.creator_name, '管理者 太郎');
   });
 
+  it('imports a bundle whose list values are not strings, as main 439f4e5 did', async () => {
+    const imp = await req('/api/migration/json/import', {
+      method: 'POST',
+      body: {
+        project: { project_key: 'ODD', name: '文字列でない値' },
+        statuses: [{ name: '未対応' }, { name: true }],
+        categories: [{ name: [65, 66] }],
+        milestones: [{ name: 'v1', description: true }],
+        issues: [{ key_id: 1, summary: '課題', comments: [] }],
+      },
+    });
+    assert.equal(imp.status, 201);
+    const detail = await req('/api/projects/ODD');
+    const names = (rows: { name: unknown }[]) => rows.map((row) => row.name);
+    assert.deepEqual(names(detail.data.statuses), ['未対応', '1.0']);
+    assert.deepEqual(names(detail.data.categories), [[65, 66]]);
+    assert.equal(detail.data.milestones[0].description, '1.0');
+  });
+
+  it('keeps the comments, parent and relation of issues whose key ids are past 2^53, as main 439f4e5 did', async () => {
+    const [first, second] = [1000000000000000100, 1000000000000000300];
+    const imp = await req('/api/migration/json/import', {
+      method: 'POST',
+      body: {
+        project: { project_key: 'BIG', name: '大きい課題番号' },
+        issues: [
+          { key_id: first, summary: '親', created_at: [50, 48, 50, 54], comments: [{ content: '短い' }] },
+          { key_id: second, summary: '子', parent_issue_key: `BIG-${first}`, comments: [{ content: 'a'.repeat(900_001) }] },
+        ],
+        relations: [{ issue_key: `BIG-${first}`, related_issue_key: `BIG-${second}` }],
+      },
+    });
+    assert.equal(imp.status, 201);
+    const parent = await req(`/api/issues/BIG-${first}`);
+    const child = await req(`/api/issues/BIG-${second}`);
+    assert.equal(parent.data.comments.length, 1);
+    assert.equal(child.data.comments.length, 1);
+    assert.equal(child.data.parent?.issue_key, `BIG-${first}`);
+    assert.deepEqual(
+      parent.data.relations.map((r: { issue_key: string }) => r.issue_key),
+      [`BIG-${second}`]
+    );
+  });
+
   it('CSV import adds issues from standard CSV columns', async () => {
     const csvData = '件名,詳細,種別,状態,優先度,開始日,期限日\nCSV課題1,詳細1,バグ,処理中,高,2026-12-01,2026-12-05';
     const r = await req('/api/projects/TESTP/import/csv', {
@@ -1178,5 +1222,19 @@ describe('Tasklog API', () => {
       assert.ok((page.headers.get('Content-Type') ?? '').includes('text/html'));
       assert.ok(page.data.includes('<title>Tasklog'));
     }
+  });
+
+  it('keeps the CLI sign-in page, whose URL carries the code, out of Referer headers, caches and search indexes', async () => {
+    const page = await req('/cli-auth?code=ABCD-EFGH', { cookie: null });
+    assert.equal(page.status, 200);
+    assert.deepEqual(
+      ['Referrer-Policy', 'Cache-Control', 'X-Robots-Tag'].map((name) => page.headers.get(name)),
+      ['no-referrer', 'no-store', 'noindex']
+    );
+    assert.ok(page.headers.get('Content-Security-Policy')?.includes("frame-ancestors 'none'"));
+
+    const home = await req('/', { cookie: null });
+    assert.equal(home.headers.get('Referrer-Policy'), 'strict-origin-when-cross-origin');
+    assert.equal(home.headers.get('X-Robots-Tag'), null);
   });
 });

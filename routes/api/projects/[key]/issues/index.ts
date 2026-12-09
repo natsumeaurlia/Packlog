@@ -1,10 +1,13 @@
 import { defineHandler } from 'void';
 import { hydrateIssuesWithPeople } from '#server/assignees.ts';
+import { ANY_CATEGORY_SQL } from '#server/categories.ts';
+import { CHECKLIST_COUNT_COLUMNS, CHECKLIST_COUNTS_JOIN } from '#server/checklists.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody, csvEscape, safeJsonParse } from '#server/http.ts';
 import { PRIORITY_MAP, checkIssueInput, createIssue, mergeCustomFields } from '#server/issues.ts';
 import { buildFtsQuery, containsLikePattern, ensureSearchIndexBackfilled } from '#server/jp-search.ts';
 import { isGuestRole, requireProject } from '#server/projects.ts';
+import { DUE_TIME_ORDER, resolveTimes } from '#server/time-of-day.ts';
 import type { CustomFieldRow, IssueRow } from '#server/types.ts';
 
 type IssueListItem = IssueRow & {
@@ -59,12 +62,14 @@ export const GET = defineHandler(async (c) => {
     if (v) {
       const tokens = v.split(',');
       const nums = tokens.map(Number).filter(Boolean);
+      const isCategory = col === 'i.category_id';
+      // An issue matches a category when that category is any of its categories.
+      const terms = nums.length ? [isCategory ? ANY_CATEGORY_SQL : `${col} IN (SELECT value FROM json_each(?))`] : [];
       // `none` stands for 未設定, as in the cross-project search.
-      const terms = nums.length ? [`${col} IN (SELECT value FROM json_each(?))`] : [];
-      if (col === 'i.category_id' && tokens.includes('none')) terms.push(`${col} IS NULL`);
+      if (isCategory && tokens.includes('none')) terms.push(`${col} IS NULL`);
       if (terms.length) {
         where.push(`(${terms.join(' OR ')})`);
-        if (nums.length) params.push(JSON.stringify(nums));
+        if (nums.length) params.push(...Array<string>(isCategory ? 2 : 1).fill(JSON.stringify(nums)));
       }
     }
   }
@@ -149,21 +154,22 @@ export const GET = defineHandler(async (c) => {
     }
   }
 
-  const sortMap: Record<string, string> = {
-    key: 'i.key_id',
-    summary: 'i.summary',
-    status: 'st.display_order',
-    priority: 'i.priority_id',
-    assignee: 'u.name',
-    created: 'i.created_at',
-    updated: 'i.updated_at',
-    start_date: 'i.start_date',
-    due_date: 'i.due_date',
-    issue_type: 'it.display_order',
+  // Within one day, a start without a time comes first and a due date without a time comes last.
+  const sortMap: Record<string, string[]> = {
+    key: ['i.key_id'],
+    summary: ['i.summary'],
+    status: ['st.display_order'],
+    priority: ['i.priority_id'],
+    assignee: ['u.name'],
+    created: ['i.created_at'],
+    updated: ['i.updated_at'],
+    start_date: ['i.start_date', 'i.start_time'],
+    due_date: ['i.due_date', DUE_TIME_ORDER],
+    issue_type: ['it.display_order'],
   };
   const sortKey = sp.get('sort') || 'key';
-  const sortCol = sortMap[sortKey] || 'i.key_id';
   const orderDir = sp.get('order') === 'asc' ? 'ASC' : 'DESC';
+  const sortOrder = (Object.hasOwn(sortMap, sortKey) ? sortMap[sortKey] : ['i.key_id']).map((expr) => `${expr} ${orderDir}`).join(', ');
 
   const isCsv = sp.get('format') === 'csv';
   // A CSV export holds every matching issue; a page of the list holds at most 500.
@@ -193,7 +199,7 @@ export const GET = defineHandler(async (c) => {
            LEFT JOIN categories c ON c.id = i.category_id
            LEFT JOIN milestones m ON m.id = i.milestone_id
            WHERE ${where.join(' AND ')}
-           ORDER BY ${sortCol} ${orderDir}, i.key_id DESC`
+           ORDER BY ${sortOrder}, i.key_id DESC`
       ).bind(...params),
       env.DB.prepare('SELECT id, name FROM custom_fields WHERE project_id = ? ORDER BY display_order ASC, id ASC').bind(project.id),
     ]);
@@ -216,6 +222,9 @@ export const GET = defineHandler(async (c) => {
       '登録日',
       '更新日',
       ...customFields.map((f) => f.name),
+      // Last, so a reader that takes the columns by position finds the others where they were.
+      '開始時刻',
+      '期限時刻',
     ];
     const lines = [headers.map(csvEscape).join(',')];
     for (const r of issues) {
@@ -238,6 +247,8 @@ export const GET = defineHandler(async (c) => {
           r.created_at,
           r.updated_at,
           ...customFields.map((f) => (safeJsonParse(r.custom_fields_json, {}) as Record<string, unknown>)[f.id] ?? ''),
+          r.start_time,
+          r.due_time,
         ]
           .map(csvEscape)
           .join(',')
@@ -264,7 +275,7 @@ export const GET = defineHandler(async (c) => {
            FROM issues i
            ${pageJoins.join('\n           ')}
            WHERE ${where.join(' AND ')}
-           ORDER BY ${sortCol} ${orderDir}, i.key_id DESC
+           ORDER BY ${sortOrder}, i.key_id DESC
            LIMIT ? OFFSET ?
        )
        SELECT i.*, p.project_key,
@@ -278,7 +289,8 @@ export const GET = defineHandler(async (c) => {
               COALESCE(chc.child_closed_count, 0) as child_closed_count,
               COALESCE(cmc.comment_count, 0) as comment_count,
               COALESCE(atc.attachment_count, 0) as attachment_count,
-              COALESCE(src.star_count, 0) as star_count
+              COALESCE(src.star_count, 0) as star_count,
+              ${CHECKLIST_COUNT_COLUMNS}
          FROM page
          JOIN issues i ON i.id = page.id
          JOIN projects p ON p.id = i.project_id
@@ -315,7 +327,8 @@ export const GET = defineHandler(async (c) => {
              WHERE target_type = 'issue' AND target_id IN (SELECT id FROM page)
              GROUP BY target_id
          ) src ON src.target_id = i.id
-         ORDER BY ${sortCol} ${orderDir}, i.key_id DESC`
+         ${CHECKLIST_COUNTS_JOIN}
+         ORDER BY ${sortOrder}, i.key_id DESC`
     ).bind(...params, limit, offset),
   ]);
 
@@ -333,10 +346,13 @@ export const POST = defineHandler(async (c) => {
 
   const body = await parseBody(request);
   if (!String(body.summary || '').trim()) return error('件名を入力してください', 400);
+  const times = resolveTimes({}, body);
+  if (times.error !== null) return error(times.error.message, 400, times.error.code);
   const checked = await checkIssueInput(env.DB, project.id, body);
   if (checked.error !== null) return error(checked.error, 400);
   const customFields = await mergeCustomFields(env.DB, project.id, body.custom_fields, {});
   if (customFields.error !== null) return error(customFields.error, 400);
-  const issue = await createIssue(env, ctx, user, project, checked.input, new URL(request.url).origin, customFields.values);
+  const origin = new URL(request.url).origin;
+  const issue = await createIssue(env, ctx, user, project, checked.input, origin, customFields.values, times.value);
   return json({ issue }, 201);
 });

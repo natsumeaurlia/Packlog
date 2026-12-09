@@ -15,20 +15,45 @@ export interface InboundEmail {
   text: string;
 }
 
+/** HTML past this length is not read: the body keeps 10,000 characters, and markup takes far more room than text. */
+const MAX_HTML_LENGTH = 200_000;
+const LINE_BREAK_TAG = /^(br|\/p|\/div|\/li)\b/i;
+
+/** The text of an HTML part: one pass over the markup, a line break for each block end, no tags. */
+function htmlToText(html: string): string {
+  const src = html.slice(0, MAX_HTML_LENGTH);
+  let out = '';
+  let at = 0;
+  while (at < src.length) {
+    const open = src.indexOf('<', at);
+    const close = open === -1 ? -1 : src.indexOf('>', open + 1);
+    if (close === -1) {
+      out += src.slice(at);
+      break;
+    }
+    if (close === open + 1) {
+      // `<>` is text, not a tag.
+      out += src.slice(at, close + 1);
+      at = close + 1;
+      continue;
+    }
+    out += src.slice(at, open);
+    if (LINE_BREAK_TAG.test(src.slice(open + 1, Math.min(close, open + 6)))) out += '\n';
+    at = close + 1;
+  }
+  return out
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
 /** The decoded fields of a parsed message. A mail with only an HTML part keeps its text without the tags. */
 export function inboundFromParsed(
   envelope: { from: string; to: string },
   parsed: Pick<ParsedEmail, 'subject' | 'text' | 'html'>
 ): InboundEmail {
-  const text =
-    parsed.text ||
-    (parsed.html || '')
-      .replace(/<(br|\/p|\/div|\/li)\b[^>]*>/gi, '\n')
-      .replace(/<[^>]+>/g, '')
-      .replace(/&nbsp;/g, ' ')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&amp;/g, '&');
+  const text = parsed.text || htmlToText(parsed.html || '');
   return { from: envelope.from, to: envelope.to, subject: parsed.subject || '', text };
 }
 

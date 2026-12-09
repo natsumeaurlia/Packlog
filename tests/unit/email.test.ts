@@ -271,6 +271,14 @@ describe('inbound email', () => {
       html: '<p>一行目</p><p>二行目 &amp; 三</p>',
     });
     assert.equal(description(), '送信元: sato@tasklog.example\n\n一行目\n二行目 & 三');
+
+    await harness.deliver({
+      from: 'sato@tasklog.example',
+      to: 'TASK@tasklog.example.com',
+      subject: '分割タグ',
+      html: '<scr<br>ipt><div>二行目<br/>三行目</div> a <> b',
+    });
+    assert.equal(description(), '送信元: sato@tasklog.example\n\nipt>二行目\n三行目\n a <> b');
   });
 
   it('takes issues+<PROJECT_KEY>@ on its own handler, the address a mail subdomain receives', async () => {

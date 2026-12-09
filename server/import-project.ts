@@ -282,8 +282,8 @@ export async function createImportedProject(
 }
 
 /**
- * Makes each linked bundle user a member of the project, with the project role the bundle gives (admin, guest, else
- * member). A guest account becomes a member, as everywhere else.
+ * Makes each linked bundle user a member of the project: an admin in the bundle stays admin, everyone else becomes a
+ * member.
  */
 function memberStatements(
   db: D1Database,

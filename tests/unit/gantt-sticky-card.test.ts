@@ -19,6 +19,7 @@ interface FakeElement {
   onmousedown: ((e: unknown) => unknown) | null;
   querySelector: (selector: string) => FakeElement | null;
   querySelectorAll: (selector: string) => FakeElement[];
+  replaceWith?: (next: FakeElement) => void;
 }
 
 interface FakeGanttHarness {
@@ -69,6 +70,8 @@ function createFakeGanttContainer(): FakeGanttHarness {
       return null;
     },
     querySelectorAll: () => [],
+    // Every render of the fake container has this one host, so a kept host is already in place.
+    replaceWith: () => {},
   };
 
   const controlIds = new Set([

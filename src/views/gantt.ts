@@ -164,7 +164,8 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
 
   /** Draws `data`. Folding an issue's items draws again from the same data, keeping the side panel and the scroll. */
   function render(data: ApiData, refold = false) {
-    const keptPanel = refold ? container.querySelector('#gantt-sidepanel-host > *') : null;
+    // The host itself is kept, so a panel still loading fills it once its issue arrives.
+    const keptHost = refold ? container.querySelector('#gantt-sidepanel-host') : null;
     const keptScroll = container.querySelector('.gantt-right')?.scrollLeft ?? 0;
     const allIssues = data.issues || [];
     const checklistItems: ApiData[] = data.checklistItems || [];
@@ -710,7 +711,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
 
     if (refold && right) right.scrollLeft = keptScroll;
     const panelHost = container.querySelector('#gantt-sidepanel-host');
-    if (keptPanel && panelHost) panelHost.append(keptPanel);
+    if (keptHost && panelHost) panelHost.replaceWith(keptHost);
     else if (sideIssueKey) loadSidePanel(sideIssueKey);
   }
 

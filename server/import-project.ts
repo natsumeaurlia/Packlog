@@ -161,7 +161,15 @@ const LIST_TABLES: Record<ListGroup, ListTable> = {
   },
   customFields: {
     table: 'custom_fields',
-    entries: (header) => named(header.customFields).filter((f, i, all) => all.findIndex((g) => String(g.name) === String(f.name)) === i),
+    entries: (header) => {
+      const seen = new Set<string>();
+      return named(header.customFields).filter((f) => {
+        const name = String(f.name);
+        if (seen.has(name)) return false;
+        seen.add(name);
+        return true;
+      });
+    },
     row: (f, i) => ({
       name: String(f.name),
       field_type: ['text', 'textarea', 'number', 'date', 'select'].includes(f.field_type) ? f.field_type : 'text',

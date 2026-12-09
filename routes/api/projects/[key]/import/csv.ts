@@ -98,6 +98,17 @@ export const POST = defineHandler(async (c) => {
   const timeCol = Object.fromEntries(
     Object.entries(CSV_TIME_COLUMNS).map(([k, names]) => [k, header.findLastIndex((h, i) => names.includes(h) && !fieldAt.has(i))])
   ) as Record<keyof typeof CSV_TIME_COLUMNS, number>;
+  // When a custom field took the only column a time could come from, the result says so, or the time goes into it unnoticed.
+  const timeAsField = Object.entries(CSV_TIME_COLUMNS).flatMap(([k, names]) =>
+    timeCol[k as keyof typeof timeCol] !== -1
+      ? []
+      : fieldColumns
+          .filter(({ field }) => names.includes(field.name))
+          .map(
+            ({ field }) =>
+              `「${field.name}」列はカスタム属性として読みました。標準の${names[0]}として読むには、列名を ${names.filter((n) => n !== field.name).join(' / ')} のうちカスタム属性と重ならない名前に変えてください`
+          )
+  );
 
   // Values that cannot be used are left empty and reported once per column and value.
   const unmatched = new Map<string, number>();
@@ -253,6 +264,6 @@ export const POST = defineHandler(async (c) => {
 
   const read = new Set([...Object.values(col), ...Object.values(timeCol), ...fieldColumns.map((f) => f.at)]);
   const ignoredColumns = header.filter((h, i) => h && !read.has(i));
-  const warnings = [...skipped, ...parentProblems, ...[...unmatched].map(([what, n]) => `${what}（${n}件）`)];
+  const warnings = [...skipped, ...parentProblems, ...[...unmatched].map(([what, n]) => `${what}（${n}件）`), ...timeAsField];
   return json({ ok: true, imported: prepared.length, skipped: skipped.length, warnings, ignoredColumns }, 201);
 });

@@ -12,7 +12,15 @@ import {
 } from './assignees.ts';
 import type { CurrentIssuePeople, HydratedIssue, ParsedPeopleInput } from './assignees.ts';
 import { requireAuth } from './auth.ts';
-import { buildCategorySyncStatements, categoryChangeLog, parseCategoryIds, readCategoryChange } from './categories.ts';
+import {
+  attachCategories,
+  buildCategorySyncStatements,
+  categoryChangeLog,
+  categoryHydrationStatement,
+  parseCategoryIds,
+  readCategoryChange,
+  type CategoryHydrationRow,
+} from './categories.ts';
 import { apiContext, rawParam } from './context.ts';
 import { CONFLICT_MESSAGE, conflict, error, extractMentions, json, nextUpdatedAt, nowSql, parseBody, safeJsonParse } from './http.ts';
 import { recordActivity, notifyUsersAndEmail, PRIORITIES, RESOLUTIONS } from './db.ts';
@@ -282,8 +290,9 @@ async function loadIssueConflictSnapshot(db: D1Database, issueId: number, fallba
       }
     >();
   const base = row ?? { ...fallback, status_name: null, issue_type_name: null, assignee_name: null, updated_by_name: null };
+  const categories = await categoryHydrationStatement(db, JSON.stringify([issueId])).all<CategoryHydrationRow>();
   return {
-    ...base,
+    ...attachCategories([base], categories.results)[0],
     custom_fields: safeJsonParse(base.custom_fields_json, {}),
   };
 }

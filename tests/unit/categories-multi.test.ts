@@ -336,6 +336,22 @@ describe('multiple categories per issue', () => {
     assert.equal(saved.status, 200, JSON.stringify(saved.data));
     assert.deepEqual([state().issue.category_id, state().categories, state().assignees], [b, [b], [userId('tanaka')]]);
   });
+  it('shows every category of the issue in the snapshot a stale edit gets back', async () => {
+    const { app, admin, addCategory } = await workspace();
+    const [a, b] = [await addCategory('競合A'), await addCategory('競合B')];
+    const created = await app.request('/api/projects/TASK/issues', {
+      method: 'POST',
+      headers: admin,
+      body: { summary: '競合', category_ids: [b, a] },
+    });
+    const stale = await app.request(`/api/issues/${created.data.issue.issue_key}`, {
+      method: 'PATCH',
+      headers: admin,
+      body: { summary: '古い編集', expected_updated_at: '2000-01-01 00:00:00' },
+    });
+    assert.equal(stale.status, 409, JSON.stringify(stale.data));
+    assert.deepEqual(stale.data.current.category_ids, [b, a]);
+  });
   it('counts an issue on the project home under each of its categories', async () => {
     const { app, admin, addCategory } = await workspace();
     const [a, b] = [await addCategory('集計A'), await addCategory('集計B')];

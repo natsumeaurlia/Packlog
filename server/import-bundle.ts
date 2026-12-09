@@ -1,13 +1,10 @@
-import { DEFAULT_ISSUE_TYPES, DEFAULT_STATUSES } from './db.ts';
-import { isValidHexColor, sanitizeProjectKey } from './http.ts';
-import type { BundleUser, UserLinks } from './import-export.ts';
-import { DEFAULT_THEME, isThemeId } from './themes.ts';
+import type { ProjectLists } from './import-project.ts';
 import { importedTime } from './time-of-day.ts';
 import type { AuthUser, RequestBody } from './types.ts';
 
 /**
- * What the JSON import writes: the project from a bundle's header, and the bundle's issues turned into rows that a
- * handful of `INSERT ... SELECT ... FROM json_each(?)` statements write, one per table.
+ * What the JSON import writes for a bundle's issues: rows that a handful of `INSERT ... SELECT ... FROM json_each(?)`
+ * statements write, one per table. The project comes from `import-project.ts`.
  * The bundle is untrusted input; every field is read defensively.
  */
 
@@ -132,304 +129,6 @@ export const text = (value: unknown): string => (value === null || value === und
 export const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 export const truthy = (value: unknown) => value === true || value === 1 || value === '1' || value === 'true';
 
-/** The ids of a project's lists by name, as bundle issues name them. */
-export interface ProjectLists {
-  types: Map<string, number>;
-  statuses: Map<string, number>;
-  categories: Map<string, number>;
-  /** By the `ref` a bundle gives each category, which tells apart categories of the same name. */
-  categoryRefs: Map<string, number>;
-  milestones: Map<string, number>;
-  customFields: Map<string, number>;
-  defaultTypeId: number | null;
-  defaultStatusId: number | null;
-}
-
-export interface ImportedProjectRef {
-  id: number;
-  project_key: string;
-  name: string;
-}
-
-/** The key a new project from `requested` gets: sanitised, at least two characters, and `_2`, `_3`... while in `taken`. */
-function freeProjectKey(requested: unknown, taken: ReadonlySet<string>): string {
-  let projectKey = sanitizeProjectKey(requested || 'IMPORT');
-  if (projectKey.length < 2) projectKey = 'IMPORT';
-  let candidate = projectKey;
-  for (let suffix = 2; taken.has(candidate); suffix++) candidate = `${projectKey}_${suffix}`;
-  return candidate;
-}
-
-/** `freeProjectKey` against the keys of the projects there are. */
-export async function uniqueProjectKey(db: D1Database, requested: unknown): Promise<string> {
-  let projectKey = sanitizeProjectKey(requested || 'IMPORT');
-  if (projectKey.length < 2) projectKey = 'IMPORT';
-  const { results } = await db
-    .prepare(
-      "SELECT UPPER(project_key) AS k FROM projects WHERE UPPER(project_key) = UPPER(?) OR UPPER(project_key) LIKE UPPER(?) ESCAPE '\\'"
-    )
-    .bind(projectKey, `${projectKey.replace(/[\\%_]/g, '\\$&')}\\_%`)
-    .all<{ k: string }>();
-  return freeProjectKey(projectKey, new Set(results.map((r) => r.k)));
-}
-
-const flag = (v: unknown) => (v === 0 || v === false ? 0 : 1);
-
-/**
- * Whether D1 binds `value` as the import binds a bundle's value as it is: it refuses an object and `undefined`, and
- * decides on an array itself (bytes), as it did for the import before.
- */
-const bindable = (value: unknown) =>
-  value === null || Array.isArray(value) || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
-
-/**
- * Why a bundle cannot be imported, or null. These are what the import has always failed on, checked before anyone is
- * invited or any project is made: no bundle, a type or status without a name, and categories or milestones given as
- * something other than a list, with an empty entry, or with a value D1 does not bind.
- */
-export function bundleListsError(bundle: unknown): string | null {
-  if (bundle === null || bundle === undefined) return 'プロジェクトの内容がありません';
-  const lists = bundle as RequestBody;
-  for (const key of ['issueTypes', 'statuses'] as const) {
-    const items: unknown = lists[key];
-    if (!Array.isArray(items)) continue;
-    if (items.some((it: RequestBody | null) => !it || typeof it !== 'object' || it.name === null || !bindable(it.name))) {
-      return `${key} の項目には name が必要です`;
-    }
-  }
-  for (const key of ['categories', 'milestones'] as const) {
-    const items: unknown = lists[key];
-    if (!items) continue;
-    if (!Array.isArray(items)) return `${key} は配列で指定してください`;
-    const fields = key === 'milestones' ? ['name', 'description', 'start_date', 'release_due_date'] : ['name'];
-    for (const it of items as (RequestBody | null | undefined)[]) {
-      if (it === null || it === undefined) return `${key} に空の項目があります`;
-      if (!it.name) continue;
-      if (fields.some((field) => it[field] && !bindable(it[field]))) return `${key} の項目に使えない値があります`;
-    }
-  }
-  return categoryRefsError(lists);
-}
-
-/** A bundle's category ref as the import reads it, or null for none. */
-const refOf = (value: unknown): string | null => (value === null || value === undefined || value === '' ? null : String(value));
-
-/**
- * When the categories carry refs, issues name their categories by ref: each ref names one category, and every ref an
- * issue gives is one of them. A bundle without refs names categories by name, as before.
- */
-function categoryRefsError(bundle: RequestBody): string | null {
-  const categories = (list(bundle.categories) as (RequestBody | null)[]).filter((c): c is RequestBody => Boolean(c?.name));
-  const refs = new Set<string>();
-  for (const category of categories) {
-    const ref = refOf(category.ref);
-    if (ref === null) continue;
-    if (refs.has(ref)) return `categories の ref が重複しています: ${ref}`;
-    refs.add(ref);
-  }
-  if (refs.size === 0) return null;
-  for (const issue of list(bundle.issues) as (RequestBody | null)[]) {
-    if (!issue || typeof issue !== 'object' || !Array.isArray(issue.category_refs)) continue;
-    const missing = issue.category_refs.find((ref: unknown) => !refs.has(String(ref)));
-    if (missing !== undefined) return `課題の category_refs にカテゴリーに無い ref があります: ${String(missing)}`;
-  }
-  return null;
-}
-
-type ListGroup = 'types' | 'statuses' | 'categories' | 'milestones' | 'customFields';
-
-/** The statements that add a bundle header's issue types, statuses, categories, milestones and custom fields. */
-function listStatements(
-  db: D1Database,
-  projectId: number,
-  header: RequestBody,
-  { defaults, orderFrom }: { defaults: boolean; orderFrom: { types: number; statuses: number } }
-) {
-  const typesIn = list(header.issueTypes);
-  const statusesIn = list(header.statuses);
-  const types = (defaults && typesIn.length === 0 ? DEFAULT_ISSUE_TYPES : typesIn) as RequestBody[];
-  const statuses = (defaults && statusesIn.length === 0 ? DEFAULT_STATUSES : statusesIn) as RequestBody[];
-  const categories = (list(header.categories) as (RequestBody | null)[]).filter((c): c is RequestBody => Boolean(c?.name));
-  const milestones = (list(header.milestones) as (RequestBody | null)[]).filter((m): m is RequestBody => Boolean(m?.name));
-  const seenFields = new Set<string>();
-  const customFields = (list(header.customFields) as (RequestBody | null)[]).filter((f): f is RequestBody => {
-    if (!f?.name || seenFields.has(String(f.name))) return false;
-    seenFields.add(String(f.name));
-    return true;
-  });
-
-  const insert = (table: string, row: Record<string, unknown>) => {
-    const cols = Object.keys(row);
-    return db
-      .prepare(`INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`)
-      .bind(...cols.map((col) => row[col]));
-  };
-  const groups = {
-    types: types.map((t, i) =>
-      insert('issue_types', {
-        project_id: projectId,
-        name: t.name,
-        color: isValidHexColor(t.color) ? t.color : '#1C7ED6',
-        display_order: orderFrom.types + i + 1,
-      })
-    ),
-    statuses: statuses.map((st, i) =>
-      insert('statuses', {
-        project_id: projectId,
-        name: st.name,
-        color: isValidHexColor(st.color) ? st.color : '#3E63DD',
-        display_order: orderFrom.statuses + i + 1,
-        is_closed: st.is_closed ? 1 : 0,
-        hidden_on_board: truthy(st.hidden_on_board) ? 1 : 0,
-      })
-    ),
-    // Without a display order the categories list by name, as they did before ordering existed.
-    categories: categories.map((c) =>
-      insert('categories', {
-        project_id: projectId,
-        name: c.name,
-        color: isValidHexColor(c.color) ? c.color : '',
-        display_order: Number.isInteger(c.display_order) && c.display_order > 0 ? c.display_order : 0,
-      })
-    ),
-    milestones: milestones.map((m) =>
-      insert('milestones', {
-        project_id: projectId,
-        name: m.name,
-        description: m.description || '',
-        start_date: m.start_date || '',
-        release_due_date: m.release_due_date || '',
-      })
-    ),
-    customFields: customFields.map((f, i) =>
-      insert('custom_fields', {
-        project_id: projectId,
-        name: String(f.name),
-        field_type: ['text', 'textarea', 'number', 'date', 'select'].includes(f.field_type) ? f.field_type : 'text',
-        options_json: JSON.stringify(Array.isArray(f.options) ? f.options.map(String) : []),
-        required: f.required ? 1 : 0,
-        display_order: i + 1,
-      })
-    ),
-  };
-  const names = {
-    types: types.map((t) => String(t.name)),
-    statuses: statuses.map((st) => String(st.name)),
-    categories: categories.map((c) => String(c.name)),
-    categoryRefs: categories.map((c) => refOf(c.ref)),
-    milestones: milestones.map((m) => String(m.name)),
-    customFields: customFields.map((f) => String(f.name)),
-  };
-  return { groups, names };
-}
-
-/**
- * Creates the project a bundle header describes, with its members, lists and settings, and returns their ids by name.
- * When that batch fails, the bare project row is removed again so a retry does not take the next key.
- */
-export async function createImportedProject(
-  db: D1Database,
-  importer: AuthUser,
-  header: RequestBody,
-  links: UserLinks,
-  users: BundleUser[]
-): Promise<{ project: ImportedProjectRef; lists: ProjectLists }> {
-  const projectKey = await uniqueProjectKey(db, header.project?.project_key);
-  const p: RequestBody = header.project || {};
-  const name = String(p.name || projectKey);
-  const res = await db
-    .prepare(
-      `INSERT INTO projects (project_key, name, description, icon_color, theme, chart_enabled, subtasking_enabled, wiki_enabled, files_enabled, git_enabled, archived, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bind(
-      projectKey,
-      name,
-      String(p.description || ''),
-      /^#[0-9a-fA-F]{6}$/.test(String(p.icon_color)) ? p.icon_color : '#4655C4',
-      isThemeId(p.theme) ? p.theme : DEFAULT_THEME,
-      flag(p.chart_enabled),
-      flag(p.subtasking_enabled),
-      flag(p.wiki_enabled),
-      flag(p.files_enabled),
-      flag(p.git_enabled),
-      truthy(p.archived) ? 1 : 0,
-      importer.id
-    )
-    .run();
-  const projectId = res.meta.last_row_id;
-
-  // Everything after the project row is undone with it, building the statements included.
-  let setup: { groups: ReturnType<typeof listStatements>; offsets: Record<ListGroup, number>; results: D1Result[] };
-  try {
-    const lists = listStatements(db, projectId, header, { defaults: true, orderFrom: { types: 0, statuses: 0 } });
-    const statements = [
-      db
-        .prepare('INSERT OR IGNORE INTO project_members (project_id, user_id, role, pinned) VALUES (?, ?, ?, 0)')
-        .bind(projectId, importer.id, 'admin'),
-      ...memberStatements(db, projectId, importer, links, users),
-    ];
-    const offsets: Record<ListGroup, number> = { types: 0, statuses: 0, categories: 0, milestones: 0, customFields: 0 };
-    for (const key of Object.keys(lists.groups) as ListGroup[]) {
-      offsets[key] = statements.length;
-      statements.push(...lists.groups[key]);
-    }
-    setup = { groups: lists, offsets, results: await db.batch(statements) };
-  } catch (err) {
-    await db.prepare('DELETE FROM projects WHERE id = ?').bind(projectId).run();
-    throw err;
-  }
-  const { names } = setup.groups;
-  const ids = (key: ListGroup) =>
-    new Map(names[key].map((n, i): [string, number] => [n, setup.results[setup.offsets[key] + i].meta.last_row_id]));
-  const types = ids('types');
-  const statuses = ids('statuses');
-  const categoryRefs = new Map<string, number>();
-  names.categoryRefs.forEach((ref, i) => {
-    if (ref !== null) categoryRefs.set(ref, setup.results[setup.offsets.categories + i].meta.last_row_id);
-  });
-  // An issue without a type or status takes the first of an object keyed by name, as the import always has: an
-  // object lists integer-like names first, so a type named "2" comes before "A" whatever the order of the bundle.
-  const first = (byName: Map<string, number>) => Object.values(Object.fromEntries(byName))[0] ?? null;
-  return {
-    project: { id: projectId, project_key: projectKey, name },
-    lists: {
-      types,
-      statuses,
-      categories: ids('categories'),
-      categoryRefs,
-      milestones: ids('milestones'),
-      customFields: ids('customFields'),
-      defaultTypeId: first(types),
-      defaultStatusId: first(statuses),
-    },
-  };
-}
-
-/**
- * Makes each linked bundle user a member of the project, with the project role the bundle gives (admin, guest, else
- * member). A guest account becomes a member, as everywhere else.
- */
-function memberStatements(
-  db: D1Database,
-  projectId: number,
-  importer: AuthUser,
-  links: UserLinks,
-  users: BundleUser[]
-): D1PreparedStatement[] {
-  const stmt = db.prepare(
-    `INSERT OR IGNORE INTO project_members (project_id, user_id, role, pinned)
-       SELECT ?, id, CASE WHEN role = 'guest' THEN 'member' ELSE ? END, 0 FROM users WHERE id = ?`
-  );
-  const out: D1PreparedStatement[] = [];
-  for (const u of users) {
-    const memberId = links.byRef.get(u.ref);
-    if (memberId === undefined || memberId === importer.id) continue;
-    out.push(stmt.bind(projectId, u.project_role === 'admin' ? 'admin' : 'member', memberId));
-  }
-  return out;
-}
-
 /** Who the people a bundle names are in Tasklog. */
 export interface People {
   importerId: number;
@@ -480,45 +179,54 @@ export interface IssueRows {
   items: Record<string, unknown>[];
 }
 
+/** `ids` in order, without `undefined` and repeats. */
+const uniqueIds = (ids: (number | undefined)[]) => [...new Set(ids)].filter((id): id is number => id !== undefined);
+
+/** The custom field values of an issue as JSON by field id, without the fields the project does not have. */
+function customFieldValues(raw: unknown, fields: ReadonlyMap<string, number>): string {
+  if (fields.size === 0 || !raw || typeof raw !== 'object') return '{}';
+  const mapped = Object.entries(raw).flatMap(([name, value]) => {
+    const id = fields.get(name);
+    return id === undefined ? [] : [[String(id), value]];
+  });
+  return mapped.length === 0 ? '{}' : JSON.stringify(Object.fromEntries(mapped));
+}
+
+/** The rows of an issue's checklists and of their items, by the positions the bundle gives them. */
+function appendChecklistRows(rows: IssueRows, k: number, checklists: unknown, people: People): void {
+  for (const [p, checklist] of (list(checklists) as (RequestBody | null)[]).entries()) {
+    if (!checklist || typeof checklist !== 'object') continue;
+    rows.checklists.push({ k, p, t: text(checklist.title) });
+    for (const [position, it] of (list(checklist.items) as (RequestBody | null)[]).entries()) {
+      if (!it || typeof it !== 'object') continue;
+      rows.items.push({
+        k,
+        cp: p,
+        c: text(it.content),
+        x: truthy(it.checked) ? 1 : 0,
+        a: people.linked(it.assignee_ref) ?? null,
+        sd: text(it.start_date),
+        dd: text(it.due_date),
+        sh: importedTime(it.start_time, it.start_date),
+        dh: importedTime(it.due_time, it.due_date),
+        p: position,
+      });
+    }
+  }
+}
+
 /** The rows of the issues themselves and of what hangs off them, comments aside. */
 export function buildIssueRows(keyed: readonly KeyedIssue[], lists: ProjectLists, people: People, now: string): IssueRows {
   const rows: IssueRows = { issues: [], assignees: [], categories: [], watchers: [], checklists: [], items: [] };
-  const hasCustomFields = lists.customFields.size > 0;
-  const customFieldValues = (raw: unknown): string => {
-    if (!hasCustomFields || !raw || typeof raw !== 'object') return '{}';
-    const mapped: Record<string, unknown> = {};
-    let count = 0;
-    for (const [name, value] of Object.entries(raw)) {
-      const id = lists.customFields.get(name);
-      if (id !== undefined) {
-        mapped[String(id)] = value;
-        count++;
-      }
-    }
-    return count === 0 ? '{}' : JSON.stringify(mapped);
-  };
-  const pushUnique = (target: number[], id: number | undefined) => {
-    if (id !== undefined && !target.includes(id)) target.push(id);
-  };
+  const linked = (refs: unknown[]) => uniqueIds(refs.map((ref) => people.linked(ref)));
   for (const { item, keyId: k, issueKey } of keyed) {
     // The single field leads: a bundle exported before the lists carried it can hold it with an empty list.
-    const categoryIds: number[] = [];
-    if (Array.isArray(item.category_refs) && lists.categoryRefs.size > 0) {
-      for (const ref of item.category_refs) pushUnique(categoryIds, lists.categoryRefs.get(String(ref)));
-    } else {
-      if (item.category_name) pushUnique(categoryIds, lists.categories.get(String(item.category_name)));
-      if (Array.isArray(item.category_names)) {
-        for (const n of item.category_names) {
-          if (n) pushUnique(categoryIds, lists.categories.get(String(n)));
-        }
-      }
-    }
-    const assigneeIds: number[] = [];
-    pushUnique(assigneeIds, people.linked(item.assignee_ref));
-    if (Array.isArray(item.assignee_refs)) {
-      for (const ref of item.assignee_refs) pushUnique(assigneeIds, people.linked(ref));
-    }
-    const creator = people.author(item.created_by_ref) ?? people.importerId;
+    const categoryIds = uniqueIds(
+      Array.isArray(item.category_refs) && lists.categoryRefs.size > 0
+        ? item.category_refs.map((ref: unknown) => lists.categoryRefs.get(String(ref)))
+        : [item.category_name, ...list(item.category_names)].filter(Boolean).map((name) => lists.categories.get(String(name)))
+    );
+    const assigneeIds = linked([item.assignee_ref, ...list(item.assignee_refs)]);
     const startDate = String(item.start_date || '');
     const dueDate = String(item.due_date || '');
     rows.issues.push({
@@ -539,42 +247,15 @@ export function buildIssueRows(keyed: readonly KeyedIssue[], lists: ProjectLists
       eh: item.estimated_hours ?? null,
       ah: item.actual_hours ?? null,
       r: [0, 1, 2, 3, 4].includes(item.resolution_id) ? item.resolution_id : null,
-      cf: customFieldValues(item.custom_fields),
-      by: creator,
+      cf: customFieldValues(item.custom_fields, lists.customFields),
+      by: people.author(item.created_by_ref) ?? people.importerId,
       ca: item.created_at || now,
       ua: item.updated_at ? String(item.updated_at) : now,
     });
-    for (const u of assigneeIds) rows.assignees.push({ k, u });
-    for (const c of categoryIds) rows.categories.push({ k, c });
-    if (Array.isArray(item.watcher_refs) && item.watcher_refs.length > 0) {
-      const watcherIds: number[] = [];
-      for (const ref of item.watcher_refs) pushUnique(watcherIds, people.linked(ref));
-      for (const u of watcherIds) rows.watchers.push({ k, u });
-    }
-    if (Array.isArray(item.checklists)) {
-      for (let p = 0; p < item.checklists.length; p++) {
-        const checklist = item.checklists[p] as RequestBody | null;
-        if (!checklist || typeof checklist !== 'object') continue;
-        rows.checklists.push({ k, p, t: text(checklist.title) });
-        if (!Array.isArray(checklist.items)) continue;
-        for (let position = 0; position < checklist.items.length; position++) {
-          const it = checklist.items[position] as RequestBody | null;
-          if (!it || typeof it !== 'object') continue;
-          rows.items.push({
-            k,
-            cp: p,
-            c: text(it.content),
-            x: truthy(it.checked) ? 1 : 0,
-            a: people.linked(it.assignee_ref) ?? null,
-            sd: text(it.start_date),
-            dd: text(it.due_date),
-            sh: importedTime(it.start_time, it.start_date),
-            dh: importedTime(it.due_time, it.due_date),
-            p: position,
-          });
-        }
-      }
-    }
+    rows.assignees.push(...assigneeIds.map((u) => ({ k, u })));
+    rows.categories.push(...categoryIds.map((c) => ({ k, c })));
+    rows.watchers.push(...linked(list(item.watcher_refs)).map((u) => ({ k, u })));
+    appendChecklistRows(rows, k, item.checklists, people);
   }
   return rows;
 }
@@ -600,13 +281,6 @@ export function appendCommentRows(out: CommentRow[], k: number, item: RequestBod
       at,
     });
   }
-}
-
-/** The comments of `item` worth keeping: those with text or a change log, by the author the import may record. */
-export function commentRows(k: number, item: RequestBody, people: People, now: string): CommentRow[] {
-  const out: CommentRow[] = [];
-  appendCommentRows(out, k, item, people, now);
-  return out;
 }
 
 function VALUE(field: string): string {

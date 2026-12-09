@@ -313,6 +313,23 @@ bunx void secret put APP_URL
 
 Void がリソース ID を記録した `void.lock.json` が生成された場合はコミットしてください。
 
+### リポジトリを clone せずにデプロイする
+
+npm の [`tasklog-cli`](https://www.npmjs.com/package/tasklog-cli) には、その版のビルドとマイグレーションが入っています。Node.js 20 以降があれば、clone もビルドもせずにデプロイできます（macOS と Linux。Windows では WSL から実行します）。
+
+```bash
+npx wrangler login              # 初回のみ。CI では CLOUDFLARE_API_TOKEN を設定
+npx tasklog-cli@latest deploy   # Worker「tasklog」と D1・R2 を作ってデプロイ
+```
+
+新しい版への更新も同じコマンドです。いま使っている D1 と R2 のまま、マイグレーションを適用してから Worker を更新します。版を固定するには `npx tasklog-cli@<版> deploy` と指定します。
+
+- Worker の名前は `--name` で変えられます。確認を省くには `--yes` を付けます。
+- デプロイした直後は、最初に開いた人が管理者になります。すぐに開いて管理者を登録してください。
+- `bun run deploy` でデプロイした環境も、このコマンドで更新できます。シークレットとダッシュボードで設定した変数は残ります。メール送信（`email.from`）や AI Search のように、同梱したビルドにないバインディングがある Worker は更新せずに止まります。その場合は今までどおり `bun run deploy` を使います。
+- このコマンドで更新した後に `bun run deploy` へ戻すときは、`void.config.ts` の `cloudflare` に `routes: []`・`workers_dev: true`・`preview_urls: true` を書きます。書かないと Void がデプロイを止めます。
+- カスタムドメインやルートを設定している環境は、今までどおり `bun run deploy` で更新してください。
+
 ### 新しい版への更新
 
 変更点は GitHub の [Releases](https://github.com/natsumeaurlia/Tasklog/releases) か `CHANGELOG.md` で確認します。新しいリリースのタグを取り込んでからデプロイします。D1 のマイグレーションは `bun run deploy` が適用します。

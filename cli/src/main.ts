@@ -3,6 +3,7 @@ import { VERSION } from '../../spec/version.ts';
 import { api } from './api.ts';
 import { auth } from './auth.ts';
 import { findCommand, runCommand } from './commands.ts';
+import { deploy } from './deploy.ts';
 import { download, upload } from './files.ts';
 import { NOUNS, commandsOf, mainHelp, nounHelp } from './help.ts';
 import { ConnectionError } from './http.ts';
@@ -25,6 +26,7 @@ async function run(argv: readonly string[], io: Io): Promise<number> {
   if (first === 'auth') return auth(argv.slice(1), io);
   if (first === 'api') return api(argv.slice(1), io);
   if (first === 'mcp') return mcp(argv.slice(1), io);
+  if (first === 'deploy') return deploy(argv.slice(1), io);
   if (first === 'file' && second === 'upload') return upload(argv.slice(2), io);
   if (first === 'file' && second === 'download') return download(argv.slice(2), io);
 

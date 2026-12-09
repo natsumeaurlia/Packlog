@@ -64,6 +64,7 @@ jobs:
       - name: Publish the CLI to npm
         if: steps.release.outputs.release_created == 'true' && vars.NPM_PUBLISH == 'true'
         run: |
+          bun run build:cli:server
           cp LICENSE cli/
           cd cli
           npm publish --access public

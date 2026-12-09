@@ -1,7 +1,8 @@
+import { spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { UsageError } from '../../spec/client.ts';
 import { fetchFrom, httpTransport } from './http.ts';
-import type { Io } from './io.ts';
+import type { Io, Ran } from './io.ts';
 
 /** Reads an answer without echoing it, for an API key typed or pasted at the terminal. */
 function askHidden(question: string): Promise<string> {
@@ -40,6 +41,16 @@ async function ask(question: string, hidden = false): Promise<string> {
   }
 }
 
+function run(program: string, args: readonly string[], capture: boolean): Ran {
+  // Windows starts npx through a shell, which would split an argument at its spaces.
+  if (process.platform === 'win32')
+    throw new UsageError('このコマンドは macOS と Linux で使えます（Windows では WSL から実行してください）');
+  const output = capture ? 'pipe' : 'inherit';
+  const ran = spawnSync(program, args, { stdio: ['ignore', output, output], encoding: 'utf8' });
+  if (ran.error) throw new UsageError(`${program} を実行できません: ${ran.error.message}`);
+  return { status: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr };
+}
+
 /** The real terminal, file system and network. */
 export function terminalIo(): Io {
   // A reader that stops early, such as `head`, closes the pipe: that ends the output, not the command, in error.
@@ -62,5 +73,6 @@ export function terminalIo(): Io {
     ask,
     connect: httpTransport,
     fetch: fetchFrom,
+    run,
   };
 }

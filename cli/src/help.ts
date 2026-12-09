@@ -145,6 +145,7 @@ export function mainHelp(): string {
       ['auth', '接続先と API キーを設定する（login / status / logout）'],
       ['api', '任意の API を呼び出す'],
       ['mcp', 'AI エージェント向けの MCP サーバーを標準入出力で起動する'],
+      ['deploy', '同梱した Tasklog を自分の Cloudflare アカウントにデプロイ・更新する'],
     ]),
     '',
     '共通のオプション:',

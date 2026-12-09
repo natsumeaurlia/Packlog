@@ -79,6 +79,9 @@ async function run(argv: string[], options: RunOptions = {}): Promise<Run> {
       };
     },
     fetch: () => Promise.reject(new Error('This test downloads nothing')),
+    run: () => {
+      throw new Error('This test runs no program');
+    },
   };
   const code = await main(argv, io);
   return { code, out: out.join('\n'), err: err.join('\n'), requests, connections };

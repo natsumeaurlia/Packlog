@@ -6,6 +6,13 @@ export interface Connection {
   apiKey: string;
 }
 
+/** How a program ended, and what it printed when its output was captured. */
+export interface Ran {
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
 /** Everything a command reaches outside the process, so that a test can stand in for the terminal and the server. */
 export interface Io {
   env: Readonly<Record<string, string | undefined>>;
@@ -24,4 +31,6 @@ export interface Io {
   connect(connection: Connection): Transport;
   /** Fetches a response as it is, for the downloads the JSON transport cannot carry. */
   fetch(connection: Connection, path: string): Promise<Response>;
+  /** Runs a program without a terminal to ask on, and waits for it. A captured run returns what it printed instead of showing it. */
+  run(program: string, args: readonly string[], capture: boolean): Ran;
 }

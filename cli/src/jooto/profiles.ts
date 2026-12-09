@@ -1,3 +1,5 @@
+import type { DatabaseSync } from 'node:sqlite';
+
 /**
  * How to read one shape of `export.sqlite`. Jooto does not publish the schema, so each profile states the tables and
  * columns it needs and the SQL that reads them. The column names of each query's result are the names the reader
@@ -169,4 +171,40 @@ export function matchProfile(schema: Schema, profiles: readonly SqliteProfile[] 
       return missing.tables.length === 0 && Object.keys(missing.columns).length === 0;
     }) ?? null
   );
+}
+
+export const quoteName = (name: string): string => `"${name.replaceAll('"', '""')}"`;
+
+/** The tables and views of a database with their columns. */
+export function readSchema(db: DatabaseSync): Schema {
+  const schema: Schema = new Map();
+  const tables = db
+    .prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name")
+    .all() as { name: string }[];
+  for (const { name } of tables) {
+    const columns = db.prepare(`PRAGMA table_info(${quoteName(name)})`).all() as { name: string; type: string }[];
+    schema.set(
+      name,
+      columns.map((column) => ({ name: column.name, type: column.type }))
+    );
+  }
+  return schema;
+}
+
+/** Why no profile fits the database, with the tables and columns it has, for the report a person sends back. */
+export function mismatchMessage(schema: Schema, input: string): string {
+  const lines = ['export.sqlite の形が、この CLI の知っているどの形とも合いません。何も取り込んでいません。'];
+  for (const profile of PROFILES) {
+    const missing = missingFor(profile, schema);
+    lines.push(`プロファイル ${profile.id} に足りないもの:`);
+    if (missing.tables.length > 0) lines.push(`  テーブル: ${missing.tables.join(', ')}`);
+    for (const [table, columns] of Object.entries(missing.columns)) lines.push(`  ${table} の列: ${columns.join(', ')}`);
+  }
+  lines.push('export.sqlite にあるテーブルと列:');
+  for (const [table, columns] of schema) lines.push(`  ${table}: ${columns.map((column) => column.name).join(', ')}`);
+  lines.push(
+    `tasklog import jooto ${JSON.stringify(input)} --inspect の出力を添えて、Tasklog の開発元に知らせてください。`,
+    'その出力は、データベースの値を含みません。入力のファイル名、最上位のファイル名とフォルダ名、README の本文はそのまま出るので、共有する前に氏名やメールアドレスが無いか確かめてください。'
+  );
+  return lines.join('\n');
 }

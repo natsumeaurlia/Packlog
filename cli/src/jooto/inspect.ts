@@ -1,8 +1,7 @@
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { PROFILES, matchProfile, missingFor } from './profiles.ts';
+import { PROFILES, matchProfile, missingFor, quoteName, readSchema } from './profiles.ts';
 import type { Schema } from './profiles.ts';
-import { readSchema } from './sqlite-source.ts';
 import type { LoadSqlite } from './sqlite-source.ts';
 import { openExport } from './zip.ts';
 
@@ -37,8 +36,6 @@ export const shapeOf = (value: string): string =>
     .slice(0, 40)
     .replace(/\d/g, '9')
     .replace(/[^9\s\-:/.+,()]/gu, 'a');
-
-const quoteName = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 
 function tablesOf(db: DatabaseSync, schema: Schema): InspectReport['tables'] {
   return [...schema].map(([name, columns]) => {

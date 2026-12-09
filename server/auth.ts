@@ -243,7 +243,7 @@ export async function resolveRequestGate(
     const row = keyRes.results[0] as (AuthUser & { key_id: number }) | undefined;
     if (row) {
       const { key_id: keyId, ...user } = row;
-      const minuteAgo = new Date(Date.now() - 60_000).toISOString().replace('T', ' ').slice(0, 19);
+      const minuteAgo = sqlTime(Date.now() - 60_000);
       await env.DB.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)')
         .bind(now, keyId, minuteAgo)
         .run();

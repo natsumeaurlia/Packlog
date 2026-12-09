@@ -129,6 +129,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
   let lastIssuedSharePath: string | null = null;
   let commentDraftSession: DraftSession | null = null;
   let descDraftSession: DraftSession | null = null;
+  let checklistHosts: HTMLElement[] | null = null;
 
   function cleanupScroll() {
     if (scrollHandler) {
@@ -1059,13 +1060,13 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
         load();
       };
     });
-    mountIssueChecklists(
-      container.querySelector<HTMLElement>('#issue-checklists-host')!,
-      container.querySelector<HTMLElement>('#issue-checklist-add-host')!,
-      i.issue_key,
-      data.checklists || [],
-      meta?.members || []
-    );
+    // The section is kept through a redraw of the issue, with its open forms and the changes it is still sending.
+    const hosts = ['#issue-checklists-host', '#issue-checklist-add-host'].map((id) => container.querySelector<HTMLElement>(id)!);
+    if (checklistHosts) hosts.forEach((host, n) => host.replaceWith(checklistHosts![n]));
+    else {
+      checklistHosts = hosts;
+      mountIssueChecklists(hosts[0], hosts[1], i.issue_key, data.checklists || [], meta?.members || []);
+    }
     container.querySelectorAll<HTMLElement>('[data-del-rel]').forEach((b) => {
       b.onclick = async () => {
         await api(`/api/issues/${encodeURIComponent(i.issue_key)}/relations/${b.dataset.delRel}`, { method: 'DELETE' });

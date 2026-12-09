@@ -18,12 +18,14 @@ const HELP = [
   '  --name <Worker 名>   デプロイ先の Worker（省略時は tasklog）',
   '  -y, --yes            確認せずに実行する',
   '',
-  'Cloudflare へのログインは wrangler のものを使います。先に npx wrangler login を実行するか、',
-  '環境変数 CLOUDFLARE_API_TOKEN（アカウントが複数あるときは CLOUDFLARE_ACCOUNT_ID も）を設定してください。',
+  'Node.js 22 以降が必要です。Cloudflare へのログインは wrangler のものを使います。',
+  '先に npx wrangler login を実行するか、環境変数 CLOUDFLARE_API_TOKEN を設定してください。',
+  '使えるアカウントが複数あるときは、どちらの方法でも環境変数 CLOUDFLARE_ACCOUNT_ID で指定してください。',
   '',
   '- Worker がなければ、Worker と D1・R2 を新しく作ります。',
   '- Worker があれば、いま使っている D1 と R2 のまま、マイグレーションを適用してから更新します。',
   '  workers.dev・カスタムドメイン・ルートと cron の設定は変えません。',
+  '- 最初のデプロイが途中で止まっていた場合は、同じ D1 と R2 でやり直し、workers.dev と cron も設定し直します。',
   '',
   '例:',
   '  npx tasklog-cli@latest deploy',
@@ -35,12 +37,18 @@ const WRANGLER = 'wrangler@4.142.0';
 const NO_SUCH_WORKER = '[code: 10007]';
 /** Bindings a deploy leaves as they are: secrets stay with the Worker, and `keep_vars` keeps the variables. */
 const KEPT_TYPES = ['secret_text', 'plain_text', 'json'];
-/** The type Cloudflare reports for each kind of binding in the shipped config. A kind not listed is matched by name alone. */
+/** The type Cloudflare reports for each kind of binding in the config. A kind not listed is matched by name alone. */
 const BINDING_TYPES: Record<string, string | undefined> = { ai: 'ai', assets: 'assets', d1_databases: 'd1', r2_buckets: 'r2_bucket' };
 /** Void adds this binding to check a version before it takes traffic. Tasklog runs without it. */
 const VOID_BINDING = { name: '__VOID_VERSION_METADATA', type: 'version_metadata' };
+/** Marks the version a first deploy uploads. An empty database alone does not tell a Tasklog install from another app. */
+const TAG = 'tasklog-cli';
+/** Tables every release has made. No other app is likely to have all three. */
+const SCHEMA = ['issues', 'space_settings', 'wiki_revisions'];
 const TABLES = "SELECT name FROM sqlite_master WHERE type = 'table'";
 const MIGRATE = ['d1', 'migrations', 'apply', 'DB', '--remote'];
+/** wrangler names the bucket it creates `<name>-storage`, and R2 takes 63 characters. */
+const LONGEST_NEW_NAME = 55;
 
 /** A reason to stop that the person can act on, shown without a stack trace. */
 class Stop extends Error {}
@@ -61,16 +69,32 @@ interface Binding {
   jurisdiction?: unknown;
 }
 
+/** The version that takes traffic. */
+interface Live {
+  versionId: string;
+  tag: unknown;
+  bindings: Binding[];
+}
+
 interface Resources {
   databaseId: string;
   bucketName: string;
   /** Set on a bucket kept in one jurisdiction. Its name alone would point at another bucket. */
-  jurisdiction: unknown;
+  jurisdiction: string | undefined;
 }
 
-/** One deploy: the config every wrangler command reads, and the file its steps report to. */
+interface Seen {
+  versionId?: string;
+  resources: Resources | null;
+  plan: Plan;
+}
+
 interface Job {
   io: Io;
+  name: string;
+  server: string;
+  shipped: Shipped;
+  dir: string;
   config: string;
   report: string;
 }
@@ -88,7 +112,6 @@ function parse(text: string): unknown {
   }
 }
 
-/** Follows keys and indexes into parsed JSON. Gives undefined where the data ends before the path does. */
 function dig(value: unknown, ...keys: (string | number)[]): unknown {
   let found = value;
   for (const key of keys) {
@@ -98,10 +121,20 @@ function dig(value: unknown, ...keys: (string | number)[]): unknown {
   return found;
 }
 
-function query({ io, config }: Job, ...args: string[]): Ran {
-  // Without --config, wrangler takes the account from any config it finds near the working directory.
-  return io.run('npx', ['--yes', WRANGLER, ...args, '--config', config], true);
+/**
+ * Left alone, wrangler takes its account from a config near the working directory, and its target from CLOUDFLARE_ENV
+ * and WRANGLER_CI_OVERRIDE_NAME, set in the shell or in a `.env` there. Each would send a command to another Worker
+ * than the one that was looked up, so every command gets its own config, its own folder and both variables.
+ */
+function wrangler({ io, name, dir, config, report }: Job, captured: boolean, args: readonly string[]): Ran {
+  return io.run('npx', ['--yes', WRANGLER, ...args, '--config', config, '--cwd', dir], captured, {
+    CLOUDFLARE_ENV: '',
+    WRANGLER_CI_OVERRIDE_NAME: name,
+    WRANGLER_OUTPUT_FILE_PATH: report,
+  });
 }
+
+const query = (job: Job, ...args: string[]): Ran => wrangler(job, true, args);
 
 function jsonOf(ran: Ran): unknown {
   if (ran.status !== 0) throw new Stop(`${ran.stdout}${ran.stderr}`.trim() || 'wrangler が失敗しました');
@@ -110,9 +143,8 @@ function jsonOf(ran: Ran): unknown {
   return json;
 }
 
-function step({ io, config, report }: Job, ...args: string[]): void {
-  const ran = io.run('npx', ['--yes', WRANGLER, ...args, '--config', config], false, { WRANGLER_OUTPUT_FILE_PATH: report });
-  if (ran.status !== 0) throw new Stop('デプロイを中止しました。上の wrangler のエラーを確認して、もう一度実行してください');
+function step(job: Job, args: readonly string[], failed = '上の wrangler のエラーを確認して、もう一度実行してください'): void {
+  if (wrangler(job, false, args).status !== 0) throw new Stop(`デプロイを中止しました。${failed}`);
 }
 
 /** The last thing a step reported under one type. wrangler appends one JSON object per line. */
@@ -121,8 +153,8 @@ function reported({ report }: Job, type: string): unknown {
   return lines.map(parse).findLast((entry) => dig(entry, 'type') === type);
 }
 
-/** The bindings of the version that takes traffic, or null when the account has no Worker of that name. */
-function fetchBindings(job: Job, name: string): Binding[] | null {
+function fetchLive(job: Job): Live | null {
+  const { name } = job;
   const status = query(job, 'deployments', 'status', '--name', name, '--json');
   if (status.status !== 0 && `${status.stdout}${status.stderr}`.includes(NO_SUCH_WORKER)) return null;
 
@@ -133,59 +165,15 @@ function fetchBindings(job: Job, name: string): Binding[] | null {
     throw new Stop(`Worker「${name}」の稼働中の版を 1 つに決められません。複数の版にトラフィックを分けているなら、1 つに戻してください`);
   }
 
-  const bindings = dig(jsonOf(query(job, 'versions', 'view', versionId, '--name', name, '--json')), 'resources', 'bindings');
+  const version = jsonOf(query(job, 'versions', 'view', versionId, '--name', name, '--json'));
+  const bindings = dig(version, 'resources', 'bindings');
   // Skipping a binding that cannot be read would hide a setting the update removes.
   if (!Array.isArray(bindings) || !bindings.every(isBinding)) throw new Stop(`Worker「${name}」の設定を読み取れませんでした`);
-  return bindings;
-}
-
-/** Finds the database and bucket to keep. Refuses a Worker that is not Tasklog, and one that would lose a binding. */
-function resourcesOf(live: readonly Binding[], shipped: Shipped, name: string): Resources {
-  const databaseId = live.find((binding) => binding.name === 'DB' && binding.type === 'd1')?.database_id;
-  const storage = live.find((binding) => binding.name === 'STORAGE' && binding.type === 'r2_bucket');
-  const bucketName = storage?.bucket_name;
-  if (!isText(databaseId) || !isText(bucketName)) {
-    throw new Stop(
-      `Worker「${name}」は Tasklog のものではないようです（D1 の DB と R2 の STORAGE がありません）。--name で別の名前を指定してください`
-    );
-  }
-  // The shipped config names each binding under `binding`, whether its kind holds one or a list.
-  const ours = Object.entries(shipped).flatMap(([kind, entries]) =>
-    [entries].flat().map((entry) => ({ name: dig(entry, 'binding'), type: BINDING_TYPES[kind] }))
-  );
-  // An update keeps a binding only when it binds the same name to the same kind of thing.
-  const lost = live
-    .filter((binding) => !KEPT_TYPES.includes(binding.type))
-    .filter((binding) => ![VOID_BINDING, ...ours].some((our) => our.name === binding.name && (our.type ?? binding.type) === binding.type))
-    .map((binding) => binding.name);
-  if (lost.length > 0) {
-    throw new Stop(
-      `Worker「${name}」には、このコマンドで更新すると外れる設定があります: ${lost.join('、')}。リポジトリを clone して bun run deploy で更新してください`
-    );
-  }
-  return { databaseId, bucketName, jurisdiction: storage?.jurisdiction };
-}
-
-/**
- * Tells an install from a first deploy that stopped, by the tables of the database. Migrating starts by making
- * `d1_migrations`, and comes after `wrangler deploy` has given the Worker its address and its schedule.
- */
-function fetchPlan(job: Job, name: string): Plan {
-  const rows = dig(jsonOf(query(job, 'd1', 'execute', 'DB', '--remote', '--json', '--command', TABLES)), 0, 'results');
-  const tables = Array.isArray(rows) ? rows.map((row) => dig(row, 'name')) : null;
-  if (!tables?.every(isText)) throw new Stop('データベースの状態を読み取れませんでした');
-  if (tables.includes('issues')) return 'update';
-  // D1 and SQLite keep tables of their own. Any other table was put there by another app.
-  if (tables.some((table) => !/^(_cf_|sqlite_|d1_migrations$)/.test(table))) {
-    throw new Stop(
-      `Worker「${name}」の DB は別アプリのものと判断しました（issues テーブルがありません）。--name で別の名前を使うか、Tasklog ならリポジトリを clone して bun run deploy で更新できます`
-    );
-  }
-  return tables.includes('d1_migrations') ? 'update' : 'resume';
+  return { versionId, tag: dig(version, 'annotations', 'workers/tag'), bindings };
 }
 
 /** The wrangler config of this deploy. JSON drops the undefined keys: without ids, wrangler creates the database and the bucket. */
-function configFor(server: string, shipped: Shipped, name: string, resources: Resources | null): unknown {
+function configFor({ name, server, shipped }: Job, resources: Resources | null): Record<string, unknown> {
   return {
     ...shipped,
     name,
@@ -199,19 +187,102 @@ function configFor(server: string, shipped: Shipped, name: string, resources: Re
   };
 }
 
-async function confirmed(io: Io, plan: Plan, name: string): Promise<boolean> {
+/** Every name the config binds, with the type Cloudflare reports for it. */
+function boundBy(config: Record<string, unknown>): { name: unknown; type: string | undefined }[] {
+  // The config names each binding under `binding`, whether its kind holds one or a list.
+  const bindings = Object.entries(config).flatMap(([kind, entries]) =>
+    [entries].flat().map((entry) => ({ name: dig(entry, 'binding'), type: BINDING_TYPES[kind] }))
+  );
+  const vars = Object.entries(isRecord(config.vars) ? config.vars : {}).map(([name, value]) => ({
+    name,
+    type: typeof value === 'string' ? 'plain_text' : 'json',
+  }));
+  return [...bindings, ...vars];
+}
+
+function resourcesOf(job: Job, { bindings }: Live): Resources {
+  const database = bindings.find((binding) => binding.name === 'DB' && binding.type === 'd1');
+  const storage = bindings.find((binding) => binding.name === 'STORAGE' && binding.type === 'r2_bucket');
+  if (!isText(database?.database_id) || !isText(storage?.bucket_name)) {
+    throw new Stop(
+      `Worker「${job.name}」は Tasklog のものではないようです（D1 の DB と R2 の STORAGE がそろっていません）。--name で別の名前を指定してください`
+    );
+  }
+  // A name the deploy binds stays only as the same kind of thing: a secret of that name would be replaced. Any other
+  // name stays as a secret or a variable.
+  const ours = [VOID_BINDING, ...boundBy(configFor(job, null))];
+  const kept = ({ name, type }: Binding) => {
+    const our = ours.find((binding) => binding.name === name);
+    return our ? (our.type ?? type) === type : KEPT_TYPES.includes(type);
+  };
+  const lost = bindings.filter((binding) => !kept(binding)).map((binding) => binding.name);
+  if (lost.length > 0) {
+    throw new Stop(
+      `Worker「${job.name}」を更新するとバインディング ${lost.join('、')} が外れるため中止しました。README の「Cloudflare Workers へのデプロイ」を見て bun run deploy で更新してください`
+    );
+  }
+  const { jurisdiction } = storage;
+  return {
+    databaseId: database.database_id,
+    bucketName: storage.bucket_name,
+    jurisdiction: isText(jurisdiction) ? jurisdiction : undefined,
+  };
+}
+
+function fetchPlan(job: Job, { tag }: Live): Plan {
+  const { name } = job;
+  const answer = dig(jsonOf(query(job, 'd1', 'execute', 'DB', '--remote', '--json', '--command', TABLES)), 0);
+  const rows = dig(answer, 'success') === true ? dig(answer, 'results') : undefined;
+  const tables = Array.isArray(rows) ? rows.map((row) => dig(row, 'name')) : null;
+  if (!tables?.every(isText)) throw new Stop('データベースの状態を読み取れませんでした');
+  if (SCHEMA.every((table) => tables.includes(table))) return 'update';
+  // D1 and SQLite keep tables of their own, and migrating starts by making `d1_migrations`.
+  if (!tables.every((table) => /^(_cf_|sqlite_|d1_migrations$)/.test(table))) {
+    throw new Stop(
+      `Worker「${name}」の D1 は別のアプリのもののため中止しました。--name で別名を指定するか、Tasklog なら README の「Cloudflare Workers へのデプロイ」を見て bun run deploy で更新してください`
+    );
+  }
+  if (tag !== TAG) {
+    throw new Stop(
+      `Worker「${name}」は D1 が空で、このコマンドで作ったか確認できないため中止しました。Tasklog の入れかけなら Worker と D1・R2 を削除して再実行し、別のアプリなら --name で別の名前を指定してください`
+    );
+  }
+  return 'resume';
+}
+
+function survey(job: Job): Seen {
+  const writeConfig = (resources: Resources | null) => writeFileSync(job.config, JSON.stringify(configFor(job, resources)));
+  // Looking the Worker up needs a config too. Its database and bucket are known only afterwards.
+  writeConfig(null);
+  const live = fetchLive(job);
+  if (!live) {
+    if (job.name.length > LONGEST_NEW_NAME) {
+      throw new Stop(
+        `Worker「${job.name}」の名前が長すぎます（新しく作るときは ${LONGEST_NEW_NAME} 文字まで）。--name で ${LONGEST_NEW_NAME} 文字以内の名前を指定してください`
+      );
+    }
+    return { resources: null, plan: 'install' };
+  }
+  const resources = resourcesOf(job, live);
+  writeConfig(resources);
+  return { versionId: live.versionId, resources, plan: fetchPlan(job, live) };
+}
+
+async function confirmed({ io, name }: Job, plan: Plan): Promise<boolean> {
   const what = {
     install: `Worker「${name}」と D1・R2 を新しく作り、Tasklog ${VERSION} をデプロイします`,
-    resume: `Worker「${name}」は最初のデプロイが終わっていません。Tasklog ${VERSION} のデプロイをやり直します`,
+    resume: `Worker「${name}」は初回デプロイ途中です。Tasklog ${VERSION} のデプロイと workers.dev・cron の設定をやり直します`,
     update: `Worker「${name}」を Tasklog ${VERSION} に更新します`,
   }[plan];
   return /^y(es)?$/i.test((await io.ask(`${what}。実行しますか？ [y/N] `)).trim());
 }
 
-function install(job: Job): string {
-  // A new install has no database until the first upload.
-  step(job, 'deploy');
-  step(job, ...MIGRATE);
+function install(job: Job, plan: Plan): string {
+  const { name } = job;
+  // wrangler creates the database and the bucket before it uploads the Worker, and a rerun cannot create them twice.
+  const leftovers = `上の wrangler のエラーを直し、D1「${name}-db」や R2「${name}-storage」ができていれば削除して再実行するか、--name で別の名前を指定してください`;
+  step(job, ['deploy', '--tag', TAG], plan === 'install' ? leftovers : undefined);
+  step(job, MIGRATE);
   // wrangler prints the address hundreds of lines above, before the migrations.
   const targets = dig(reported(job, 'deploy'), 'targets');
   const url = Array.isArray(targets)
@@ -222,14 +293,26 @@ function install(job: Job): string {
 
 function update(job: Job): string {
   // An update migrates first, so the new code never meets the old schema.
-  step(job, ...MIGRATE);
+  step(job, MIGRATE);
   // `wrangler deploy` also resets how the Worker is reached: it turns workers.dev back on for someone who turned it
   // off. Uploading a version and sending traffic to it leaves workers.dev, custom domains, routes and cron alone.
-  step(job, 'versions', 'upload');
+  step(job, ['versions', 'upload']);
   const versionId = dig(reported(job, 'version-upload'), 'version_id');
   if (!isText(versionId)) throw new Stop('アップロードした版を読み取れませんでした。もう一度実行してください');
-  step(job, 'versions', 'deploy', `${versionId}@100%`, '--yes');
+  step(job, ['versions', 'deploy', `${versionId}@100%`, '--yes']);
   return `Tasklog ${VERSION} に更新しました。`;
+}
+
+function readShipped(server: string): Shipped {
+  const file = path.join(server, 'ssr', 'wrangler.json');
+  if (!existsSync(file)) {
+    throw new UsageError(
+      'デプロイするビルドが同梱されていません。npm の tasklog-cli から実行してください（npx tasklog-cli@latest deploy）'
+    );
+  }
+  const shipped = parse(readFileSync(file, 'utf8'));
+  if (!isShipped(shipped)) throw new UsageError(`${file} を読み取れません`);
+  return shipped;
 }
 
 export async function deploy(argv: readonly string[], io: Io): Promise<number> {
@@ -244,45 +327,29 @@ export async function deploy(argv: readonly string[], io: Io): Promise<number> {
   }
   if (parsed.positionals.length > 0) throw new UsageError(`引数が多すぎます: ${parsed.positionals.join(' ')}`);
   const name = flagValue(parsed, 'name') ?? 'tasklog';
-  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) throw new UsageError('--name は英小文字・数字・ハイフンで指定してください');
+  if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name)) {
+    throw new UsageError('--name は英小文字・数字・ハイフンで 63 文字以内、先頭と末尾は英小文字か数字にしてください');
+  }
   const yes = flagOn(parsed, 'yes');
   if (!yes && !io.interactive) throw new UsageError('デプロイするには --yes を付けてください');
-
-  const server = io.env.TASKLOG_SERVER_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), 'server');
-  const shippedFile = path.join(server, 'ssr', 'wrangler.json');
-  if (!existsSync(shippedFile)) {
-    throw new UsageError(
-      'デプロイするビルドが同梱されていません。npm の tasklog-cli から実行してください（npx tasklog-cli@latest deploy）'
-    );
-  }
-  const shipped = parse(readFileSync(shippedFile, 'utf8'));
-  if (!isShipped(shipped)) throw new UsageError(`${shippedFile} を読み取れません`);
+  // wrangler reads the paths in its config from the folder of that config, not from here.
+  const server = path.resolve(io.env.TASKLOG_SERVER_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), 'server'));
+  const shipped = readShipped(server);
 
   const dir = mkdtempSync(path.join(tmpdir(), 'tasklog-deploy-'));
   try {
-    const job: Job = { io, config: path.join(dir, 'wrangler.json'), report: path.join(dir, 'report.ndjson') };
-    const writeConfig = (resources: Resources | null) =>
-      writeFileSync(job.config, JSON.stringify(configFor(server, shipped, name, resources)));
-
-    const survey = (): { resources: Resources | null; plan: Plan } => {
-      // Looking the Worker up needs a config too. Its database and bucket are known only afterwards.
-      writeConfig(null);
-      const live = fetchBindings(job, name);
-      const resources = live && resourcesOf(live, shipped, name);
-      writeConfig(resources);
-      return { resources, plan: resources ? fetchPlan(job, name) : 'install' };
-    };
-
-    const seen = survey();
+    const job: Job = { io, name, server, shipped, dir, config: path.join(dir, 'wrangler.json'), report: path.join(dir, 'report.ndjson') };
+    const seen = survey(job);
     if (!yes) {
-      if (!(await confirmed(io, seen.plan, name))) {
+      if (!(await confirmed(job, seen.plan))) {
         io.err('中止しました');
         return 1;
       }
       // The question can wait for minutes. A Worker that changed meanwhile is not the one that was agreed to.
-      if (!isDeepStrictEqual(survey(), seen)) throw new Stop('確認中に Worker の状態が変わったため中止しました。もう一度実行してください');
+      const changed = !isDeepStrictEqual(survey(job), seen);
+      if (changed) throw new Stop('確認中に Worker の状態が変わったため中止しました。もう一度実行してください');
     }
-    io.out(seen.plan === 'update' ? update(job) : install(job));
+    io.out(seen.plan === 'update' ? update(job) : install(job, seen.plan));
     return 0;
   } catch (err) {
     if (!(err instanceof Stop)) throw err;

@@ -21,6 +21,7 @@ const HELP = [
   'Node.js 22 以降が必要です。Cloudflare へのログインは wrangler のものを使います。',
   '先に npx wrangler login を実行するか、環境変数 CLOUDFLARE_API_TOKEN を設定してください。',
   '使えるアカウントが複数あるときは、どちらの方法でも環境変数 CLOUDFLARE_ACCOUNT_ID で指定してください。',
+  '実行したフォルダーの .env は読みません。上の 2 つの値はシェルの環境変数で設定してください。',
   '',
   '- Worker がなければ、Worker と D1・R2 を新しく作ります。',
   '- Worker があれば、いま使っている D1 と R2 のまま、マイグレーションを適用してから更新します。',
@@ -240,12 +241,14 @@ function refuseLostBindings(job: Job, { bindings }: Live): void {
   }
 }
 
-function fetchPlan(job: Job, tag: unknown, { databaseId, bucketName }: Resources): Plan {
+function fetchPlan(job: Job, tag: unknown, { databaseId, bucketName, jurisdiction }: Resources): Plan {
   const { name } = job;
   const answer = dig(jsonOf(query(job, 'd1', 'execute', 'DB', '--remote', '--json', '--command', TABLES)), 0);
   const rows = dig(answer, 'success') === true ? dig(answer, 'results') : undefined;
-  const tables = Array.isArray(rows) ? rows.map((row) => dig(row, 'name')) : null;
-  if (!tables?.every(isText)) throw new Stop('データベースの状態を読み取れませんでした');
+  const names = Array.isArray(rows) ? rows.map((row) => dig(row, 'name')) : null;
+  if (!names?.every(isText)) throw new Stop('データベースの状態を読み取れませんでした');
+  // SQLite tells no two table names apart by their case.
+  const tables = names.map((table) => table.toLowerCase());
   if (SCHEMA.every((table) => tables.includes(table))) {
     if (tables.includes(RECORD)) return 'update';
     throw new Stop(
@@ -260,7 +263,7 @@ function fetchPlan(job: Job, tag: unknown, { databaseId, bucketName }: Resources
   }
   if (tag !== TAG) {
     throw new Stop(
-      `Worker「${name}」は D1 が空で、このコマンドで作ったか確認できないため中止しました。Tasklog の初回デプロイが途中で止まったものなら、Worker「${name}」と R2「${bucketName}」、D1（ID: ${databaseId}）を削除して再実行し、別のアプリなら --name で別の名前を指定してください`
+      `Worker「${name}」は D1 が空で、このコマンドで作ったか確認できないため中止しました。Tasklog の初回デプロイが途中で止まったものなら、Worker「${name}」と R2「${bucketName}」${jurisdiction ? `（jurisdiction: ${jurisdiction}）` : ''}、D1（ID: ${databaseId}）を削除して再実行し、別のアプリなら --name で別の名前を指定してください`
     );
   }
   return 'resume';

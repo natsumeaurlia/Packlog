@@ -5,15 +5,14 @@ import { attachmentContentType, requireAttachment } from '#server/files.ts';
 import { error } from '#server/http.ts';
 
 /** Types a browser shows from the app's own origin without running anything the uploader wrote. */
-const SHOWN_INLINE = /^(image\/(png|jpeg|gif|webp|avif|bmp)|application\/pdf|text\/plain|(audio|video)\/[\w.+-]+)$/;
+const SHOWN_INLINE = /^(image\/(png|jpeg|gif|webp|avif|bmp)|application\/pdf|text\/plain|(audio|video)\/[\w.-]+)$/;
 
-// Rebuilt from the checked parts alone, so a browser cannot read another type out of the stored value. Other images
-// keep their type so `<img>` can draw an SVG, which runs no script there. Anything else goes out as a generic type,
-// which `nosniff` keeps a page of this origin from loading as script or style.
+// Rebuild from checked parts so parameters cannot carry a second type. SVG keeps its image type for `<img>`,
+// while other non-inline types use octet-stream so `nosniff` blocks `<script>` and `<link>`.
 function servedType(contentType: string): string {
-  const [essence, ...params] = contentType.split(';').map((part) => part.trim().toLowerCase());
+  const [essence, ...params] = contentType.split(';').map((s) => s.trim().toLowerCase());
   if (!SHOWN_INLINE.test(essence) && !/^image\/[\w.+-]+$/.test(essence)) return 'application/octet-stream';
-  const charset = params.find((param) => /^charset=("?)[\w.-]+\1$/.test(param))?.replaceAll('"', '');
+  const charset = params.find((p) => /^charset=("?)[\w.-]+\1$/.test(p))?.replaceAll('"', '');
   return charset ? `${essence}; ${charset}` : essence;
 }
 
@@ -21,14 +20,13 @@ const MISSING_IN_STORAGE = 'ストレージ上にファイルが見つかりま�
 
 // Download attachment. A `Range` header is answered with 206 so video players can seek.
 export const GET = defineHandler(async (c) => {
-  const { env } = apiContext(c);
+  const { env, url } = apiContext(c);
   const { denied, att } = await requireAttachment(c);
   if (denied) return denied;
   if (att.is_folder) return error('ファイルが見つかりません', 404);
 
   const contentType = servedType(attachmentContentType(att.content_type, att.filename));
-  const inline =
-    new URL(c.req.url).searchParams.get('download') !== '1' && SHOWN_INLINE.test(contentType.split(';')[0].trim().toLowerCase());
+  const inline = url.searchParams.get('download') !== '1' && SHOWN_INLINE.test(contentType.split(';')[0]);
   const headers = new Headers();
   headers.set('Content-Type', contentType);
   headers.set('X-Content-Type-Options', 'nosniff');

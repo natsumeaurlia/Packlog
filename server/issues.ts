@@ -437,10 +437,10 @@ export async function applyIssueUpdate(
   const textBody: RequestBody = { ...body, ...times.value };
   for (const { field, label } of TEXT_FIELD_SPECS) {
     if (textBody[field] === undefined) continue;
-    const setSql =
-      field === 'start_time' || field === 'due_time'
-        ? timeSetSql(field, body[field === 'start_time' ? 'start_date' : 'due_date'] !== undefined)
-        : undefined;
+    const pair = DATE_TIME_PAIRS.find((p) => p.time === field);
+    // A date comes before its time in the specs, so a change to the date is staged by now.
+    const dateWritten = pendingChanges.some((ch) => ch.field === pair?.date);
+    const setSql = pair && timeSetSql(pair.time, dateWritten);
     stageChange(field, label, textBody[field], String(textBody[field] || ''), undefined, setSql);
   }
   // Emptying a date takes its time off even when the time read empty: another request may have set one since. Only a

@@ -65,9 +65,9 @@ export function resolveTimes(
  * The SET clause of a time column, with one `?` for the time. A write that leaves the date alone sets the time only
  * while the date is still there, as another request may have emptied it since the date was read.
  */
-export function timeSetSql(time: TimeField, dateSent: boolean): string {
+export function timeSetSql(time: TimeField, dateWritten: boolean): string {
   const date = time === 'start_time' ? 'start_date' : 'due_date';
-  return dateSent ? `${time} = ?` : `${time} = CASE WHEN ${date} = '' THEN '' ELSE ? END`;
+  return dateWritten ? `${time} = ?` : `${time} = CASE WHEN ${date} = '' THEN '' ELSE ? END`;
 }
 
 /** For imported data: the time when it is `HH:MM` and its date is set, otherwise ''. */

@@ -1,6 +1,6 @@
 import { defineHandler } from 'void';
 import { apiContext, rawParam } from '#server/context.ts';
-import { handlePublicFileShareGet } from '#server/file-share.ts';
+import { handlePublicFileShareGet } from '#server/file-share-public.ts';
 
 // GET /api/share/files/:token
 export const GET = defineHandler(async (c) => {

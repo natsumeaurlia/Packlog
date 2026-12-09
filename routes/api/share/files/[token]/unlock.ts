@@ -1,6 +1,6 @@
 import { defineHandler } from 'void';
 import { apiContext, rawParam } from '#server/context.ts';
-import { handlePublicFileShareUnlock } from '#server/file-share.ts';
+import { handlePublicFileShareUnlock } from '#server/file-share-public.ts';
 import { parseBody } from '#server/http.ts';
 
 // POST /api/share/files/:token/unlock

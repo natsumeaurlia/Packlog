@@ -1,24 +1,35 @@
 import type { CloudContext } from 'void';
 import {
   buildPeopleSyncStatements,
+  currentIssuePeopleStatements,
   formatUserNames,
   hydrateIssuesWithPeople,
   loadUserNameMap,
+  parseCurrentIssuePeople,
   parsePeopleInput,
-  readCurrentIssuePeople,
   sameIdList,
   validatePeopleMembership,
 } from './assignees.ts';
 import type { CurrentIssuePeople, HydratedIssue, ParsedPeopleInput } from './assignees.ts';
 import { requireAuth } from './auth.ts';
+import {
+  attachCategories,
+  buildCategorySyncStatements,
+  categoryHydrationStatement,
+  parseCategoryIds,
+  sameCategories,
+} from './categories.ts';
+import type { CategoryHydrationRow } from './categories.ts';
 import { apiContext, rawParam } from './context.ts';
 import { CONFLICT_MESSAGE, conflict, error, extractMentions, json, nextUpdatedAt, nowSql, parseBody, safeJsonParse } from './http.ts';
 import { recordActivity, notifyUsersAndEmail, PRIORITIES, RESOLUTIONS } from './db.ts';
-import type { BackgroundContext } from './db.ts';
+import type { BackgroundContext, WriteGuard } from './db.ts';
 import { claimInlineAttachments } from './files.ts';
 import { reindexIssue, touchIssueSearchUpdatedAt, upsertSearchIndex } from './jp-search.ts';
 import { gatherIssueParticipants } from './notification-prefs.ts';
 import { isGuestRole, isProjectGuest, parseBoolFlag, projectRole } from './projects.ts';
+import { DATE_TIME_PAIRS, resolveTimes, timeSetSql } from './time-of-day.ts';
+import type { TimeField } from './time-of-day.ts';
 import { dispatchProjectWebhooks } from './webhooks.ts';
 import type {
   AuthUser,
@@ -135,7 +146,6 @@ export async function parentIssueError(
 const PROJECT_OWNED = [
   { field: 'status_id', table: 'statuses', label: '状態' },
   { field: 'issue_type_id', table: 'issue_types', label: '種別' },
-  { field: 'category_id', table: 'categories', label: 'カテゴリー' },
   { field: 'milestone_id', table: 'milestones', label: 'マイルストーン' },
 ] as const;
 
@@ -150,7 +160,9 @@ async function issueReferenceError(
   body: RequestBody,
   current: IssueRow | null,
   people: ParsedPeopleInput,
-  currentPeople: CurrentIssuePeople | null
+  currentPeople: CurrentIssuePeople | null,
+  categoryIds: number[] | undefined,
+  currentCategoryIds: readonly number[]
 ): Promise<string | null> {
   const checks: { stmt: D1PreparedStatement; message: string }[] = [];
   for (const { field, table, label } of PROJECT_OWNED) {
@@ -161,6 +173,18 @@ async function issueReferenceError(
         message: `${label}にはこのプロジェクトのものを指定してください`,
       });
     }
+  }
+  const newCategoryIds = (categoryIds ?? []).filter((id) => !currentCategoryIds.includes(id));
+  if (newCategoryIds.length > 0) {
+    // The query answers a row only when every named category is one of the project's.
+    checks.push({
+      stmt: db
+        .prepare(
+          'SELECT 1 WHERE (SELECT COUNT(*) FROM categories WHERE project_id = ?1 AND id IN (SELECT value FROM json_each(?2))) = json_array_length(?2)'
+        )
+        .bind(projectId, JSON.stringify(newCategoryIds)),
+      message: 'カテゴリーにはこのプロジェクトのものを指定してください',
+    });
   }
   if (checks.length > 0) {
     const results = await db.batch(checks.map((c) => c.stmt));
@@ -182,7 +206,9 @@ export async function checkIssueInput(
 ): Promise<{ error: string; input: null } | { error: null; input: CheckedIssueInput }> {
   const parsedPeople = parsePeopleInput(body);
   if (parsedPeople.error !== null) return { error: parsedPeople.error, input: null };
-  const referenceError = await issueReferenceError(db, projectId, body, null, parsedPeople.value, null);
+  const parsedCategories = parseCategoryIds(body);
+  if (parsedCategories.error !== null) return { error: parsedCategories.error, input: null };
+  const referenceError = await issueReferenceError(db, projectId, body, null, parsedPeople.value, null, parsedCategories.ids, []);
   if (referenceError) return { error: referenceError, input: null };
   if (body.parent_issue_id) {
     const parentError = await parentIssueError(db, projectId, Number(body.parent_issue_id), null);
@@ -312,7 +338,6 @@ type LookupTable = 'statuses' | 'issue_types' | 'users' | 'categories' | 'milest
 const FK_FIELD_SPECS: { field: keyof IssueRow; label: string; table?: LookupTable }[] = [
   { field: 'status_id', label: '状態', table: 'statuses' },
   { field: 'issue_type_id', label: '種別', table: 'issue_types' },
-  { field: 'category_id', label: 'カテゴリー', table: 'categories' },
   { field: 'milestone_id', label: 'マイルストーン', table: 'milestones' },
   { field: 'parent_issue_id', label: '親課題' },
 ];
@@ -321,8 +346,12 @@ const TEXT_FIELD_SPECS: { field: keyof IssueRow; label: string }[] = [
   { field: 'summary', label: '件名' },
   { field: 'description', label: '詳細' },
   { field: 'start_date', label: '開始日' },
+  { field: 'start_time', label: '開始時刻' },
   { field: 'due_date', label: '期限日' },
+  { field: 'due_time', label: '期限時刻' },
 ];
+
+const FIELDS_BEFORE_CATEGORY = new Set<keyof IssueRow>([...TEXT_FIELD_SPECS.map((spec) => spec.field), 'status_id', 'issue_type_id']);
 
 const NULLABLE_NUM_FIELDS: { field: keyof IssueRow; label: string; format?: (v: unknown) => unknown }[] = [
   { field: 'resolution_id', label: '完了理由', format: (v) => (v == null ? '未設定' : RESOLUTION_MAP[v as number] || String(v)) },
@@ -367,9 +396,27 @@ export async function applyIssueUpdate(
   const parsedPeople = parsePeopleInput(body);
   if (parsedPeople.error !== null) return { error: parsedPeople.error, issue: null, changeLog: null, commentId: null };
   const people = parsedPeople.value;
-  const currentPeople = await readCurrentIssuePeople(env.DB, issue);
+  const parsedCategories = parseCategoryIds(body);
+  if (parsedCategories.error !== null) return { error: parsedCategories.error, issue: null, changeLog: null, commentId: null };
+  const nextCategoryIds = parsedCategories.ids;
+  const peopleStmts = currentIssuePeopleStatements(env.DB, issue.id);
+  const currentRes = await env.DB.batch(
+    nextCategoryIds === undefined ? peopleStmts : [...peopleStmts, categoryHydrationStatement(env.DB, JSON.stringify([issue.id]))]
+  );
+  const currentPeople = parseCurrentIssuePeople(issue, currentRes[0], currentRes[1]);
+  const currentCategoryIds =
+    nextCategoryIds === undefined ? [] : attachCategories([issue], currentRes[2].results as CategoryHydrationRow[])[0].category_ids;
 
-  const referenceError = await issueReferenceError(env.DB, issue.project_id, body, issue, people, currentPeople);
+  const referenceError = await issueReferenceError(
+    env.DB,
+    issue.project_id,
+    body,
+    issue,
+    people,
+    currentPeople,
+    nextCategoryIds,
+    currentCategoryIds
+  );
   if (referenceError) return { error: referenceError, issue: null, changeLog: null, commentId: null };
   if (body.parent_issue_id && Number(body.parent_issue_id) !== issue.parent_issue_id) {
     const parentError = await parentIssueError(env.DB, issue.project_id, Number(body.parent_issue_id), issue.id);
@@ -392,21 +439,41 @@ export async function applyIssueUpdate(
     label: string,
     newVal: unknown,
     storeVal: unknown,
-    opts?: { table?: LookupTable; format?: (v: unknown) => unknown }
+    opts?: { table?: LookupTable; format?: (v: unknown) => unknown },
+    setSql = `${field} = ?`
   ) => {
     if (newVal === undefined) return;
     const rawOld = issue[field];
     const normNew = newVal === '' ? null : newVal;
     const normOld = rawOld === '' ? null : rawOld;
     if (String(normNew ?? '') !== String(normOld ?? '')) {
-      updates.push(`${field} = ?`);
+      updates.push(setSql);
       vals.push(storeVal);
       pendingChanges.push({ field, label, oldVal: normOld, newVal: normNew, ...opts });
     }
   };
 
+  // The times are settled first: emptying a date takes its time off, and that is logged like any change.
+  const times = resolveTimes(issue, body);
+  if (times.error !== null) {
+    return { error: times.error.message, status: 400, code: times.error.code, issue: null, changeLog: null, commentId: null };
+  }
+  const textBody: RequestBody = { ...body, ...times.value };
   for (const { field, label } of TEXT_FIELD_SPECS) {
-    if (body[field] !== undefined) stageChange(field, label, body[field], String(body[field] || ''));
+    if (textBody[field] === undefined) continue;
+    const setSql =
+      field === 'start_time' || field === 'due_time'
+        ? timeSetSql(field, body[field === 'start_time' ? 'start_date' : 'due_date'] !== undefined)
+        : undefined;
+    stageChange(field, label, textBody[field], String(textBody[field] || ''), undefined, setSql);
+  }
+  // Emptying a date takes its time off even when the time read empty: another request may have set one since. Only a
+  // time that changed from what was read goes into the change log.
+  for (const { date, time } of DATE_TIME_PAIRS) {
+    const emptied = textBody[date] !== undefined && String(textBody[date] ?? '') === '';
+    if (emptied && pendingChanges.some((ch) => ch.field === date) && !pendingChanges.some((ch) => ch.field === time)) {
+      updates.push(`${time} = ''`);
+    }
   }
   for (const { field, label, table } of FK_FIELD_SPECS) {
     if (body[field] !== undefined) {
@@ -436,6 +503,13 @@ export async function applyIssueUpdate(
     updates.push('assignee_id = ?');
     vals.push(nextPrimaryAssigneeId);
   }
+  const categoriesChanged = nextCategoryIds !== undefined && !sameCategories(currentCategoryIds, nextCategoryIds);
+  // The column is written with the list, even when it already holds that category: another request may have changed it
+  // since it was read, and the column must lead the list this request writes.
+  if (categoriesChanged) {
+    updates.push('category_id = ?');
+    vals.push(nextCategoryIds[0] ?? null);
+  }
 
   const extraCustomLogs: ChangeLogEntry[] = [];
   if (body.custom_fields !== undefined) {
@@ -457,7 +531,7 @@ export async function applyIssueUpdate(
 
   const peopleChanged = assigneesChanged || reviewersChanged || ballChanged;
   const commentText = String(body.comment || '').trim();
-  const hasActivity = pendingChanges.length > 0 || peopleChanged || extraCustomLogs.length > 0 || Boolean(commentText);
+  const hasActivity = pendingChanges.length > 0 || peopleChanged || categoriesChanged || extraCustomLogs.length > 0 || Boolean(commentText);
   const statusIdForWebhook = body.status_id ?? issue.status_id;
   const needWebhookStatus = hasActivity && !pendingChanges.some((c) => c.field === 'status_id') && Boolean(statusIdForWebhook);
 
@@ -472,6 +546,7 @@ export async function applyIssueUpdate(
     }
   }
   if (needWebhookStatus) queueLookup('statuses', statusIdForWebhook);
+  if (categoriesChanged) for (const id of [...currentCategoryIds, ...nextCategoryIds]) queueLookup('categories', id);
 
   const nameMap = new Map<string, string>();
   if (lookupKeys.size > 0) {
@@ -517,33 +592,39 @@ export async function applyIssueUpdate(
   }
 
   const resolveFk = (table: LookupTable, v: unknown) => (v ? (nameMap.get(`${table}:${String(v)}`) ?? String(v)) : '未設定');
-  const changeLog: ChangeLogEntry[] = [
-    ...pendingChanges.map((ch) => ({
-      field: ch.field,
-      label: ch.label,
-      old: ch.table ? resolveFk(ch.table, ch.oldVal) : ch.format ? ch.format(ch.oldVal) : (ch.oldVal ?? '未設定'),
-      new: ch.table ? resolveFk(ch.table, ch.newVal) : ch.format ? ch.format(ch.newVal) : (ch.newVal ?? '未設定'),
-    })),
-    ...peopleChangeLogs,
-    ...extraCustomLogs,
-  ];
+  const categoryNames = (ids: readonly number[]) => (ids.length ? ids.map((id) => resolveFk('categories', id)).join('、') : '未設定');
+  const fieldChangeLogs: ChangeLogEntry[] = pendingChanges.map((ch) => ({
+    field: ch.field,
+    label: ch.label,
+    old: ch.table ? resolveFk(ch.table, ch.oldVal) : ch.format ? ch.format(ch.oldVal) : (ch.oldVal ?? '未設定'),
+    new: ch.table ? resolveFk(ch.table, ch.newVal) : ch.format ? ch.format(ch.newVal) : (ch.newVal ?? '未設定'),
+  }));
+  if (categoriesChanged) {
+    // The category entry keeps its place among the fields: after the text fields, the status and the type.
+    const at = pendingChanges.filter((ch) => FIELDS_BEFORE_CATEGORY.has(ch.field)).length;
+    fieldChangeLogs.splice(at, 0, {
+      field: 'category_id',
+      label: 'カテゴリー',
+      old: categoryNames(currentCategoryIds),
+      new: categoryNames(nextCategoryIds),
+    });
+  }
+  const changeLog: ChangeLogEntry[] = [...fieldChangeLogs, ...peopleChangeLogs, ...extraCustomLogs];
 
   const now = nextUpdatedAt(issue.updated_at);
   let updated: IssueRow = issue;
-  if (updates.length > 0 || peopleChanged) {
+  if (updates.length > 0 || peopleChanged || categoriesChanged) {
     updates.push('updated_by = ?', 'updated_at = ?');
     vals.push(user.id, now, issue.id);
     const whereClause = expectedUpdatedAt !== null ? 'WHERE id = ? AND updated_at = ?' : 'WHERE id = ?';
     if (expectedUpdatedAt !== null) vals.push(expectedUpdatedAt);
-    const saved = await env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} ${whereClause} RETURNING *`)
-      .bind(...vals)
-      .first<IssueRow>();
-    if (!saved) {
-      const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
-      return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
-    }
-    updated = saved;
-    const peopleStmts = buildPeopleSyncStatements(
+    // The lists go first, each under the condition the row is updated on, and the row last: in one batch they all
+    // apply, or none do when the issue changed in the meantime or a statement fails.
+    const guard: WriteGuard =
+      expectedUpdatedAt !== null
+        ? { sql: 'EXISTS (SELECT 1 FROM issues WHERE id = ? AND updated_at = ?)', binds: [issue.id, expectedUpdatedAt] }
+        : { sql: 'EXISTS (SELECT 1 FROM issues WHERE id = ?)', binds: [issue.id] };
+    const listStmts = buildPeopleSyncStatements(
       env.DB,
       issue.id,
       {
@@ -551,9 +632,20 @@ export async function applyIssueUpdate(
         reviewerIds: reviewersChanged ? nextReviewerIds : undefined,
         ballHolderId: ballChanged ? nextBallHolderId : undefined,
       },
-      now
+      now,
+      guard
     );
-    if (peopleStmts.length > 0) await env.DB.batch(peopleStmts);
+    if (categoriesChanged) listStmts.push(...buildCategorySyncStatements(env.DB, issue.id, nextCategoryIds, guard));
+    const written = await env.DB.batch([
+      ...listStmts,
+      env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} ${whereClause} RETURNING *`).bind(...vals),
+    ]);
+    const saved = (written[written.length - 1].results[0] as IssueRow | undefined) ?? null;
+    if (!saved) {
+      const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
+      return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
+    }
+    updated = saved;
   }
   if (body.description !== undefined) {
     await claimInlineAttachments(env.DB, {
@@ -678,7 +770,9 @@ export async function createIssue(
   body: CheckedIssueInput,
   /** The site origin that links in notification mail point to. */
   origin: string,
-  customFields: CustomFieldValues = {}
+  customFields: CustomFieldValues = {},
+  /** The times of the dates, from `resolveTimes`. Only the issue form sends them, so other ways in pass none. */
+  times: Partial<Record<TimeField, string>> = {}
 ): Promise<HydratedIssue<IssueRow>> {
   const summary = String(body.summary || '').trim();
   const description = String(body.description || '');
@@ -688,6 +782,7 @@ export async function createIssue(
   const reviewerIds = parsedPeople.value?.reviewerIds ?? [];
   const ballHolderId = parsedPeople.value?.ballHolderId ?? null;
   const primaryAssigneeId = assigneeIds[0] ?? null;
+  const categoryIds = parseCategoryIds(body).ids ?? [];
 
   let issueTypeId = body.issue_type_id ? Number(body.issue_type_id) : null;
   let statusId = body.status_id ? Number(body.status_id) : null;
@@ -713,9 +808,9 @@ export async function createIssue(
     `INSERT INTO issues (
       project_id, key_id, issue_key, parent_issue_id, issue_type_id, summary, description,
       status_id, priority_id, assignee_id, category_id, milestone_id,
-      start_date, due_date, estimated_hours, actual_hours, custom_fields_json,
+      start_date, due_date, start_time, due_time, estimated_hours, actual_hours, custom_fields_json,
       created_by, updated_by, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING *`
   )
     .bind(
@@ -729,10 +824,12 @@ export async function createIssue(
       statusId,
       body.priority_id ? Number(body.priority_id) : 3,
       primaryAssigneeId,
-      body.category_id ? Number(body.category_id) : null,
+      categoryIds[0] ?? null,
       body.milestone_id ? Number(body.milestone_id) : null,
       String(body.start_date || ''),
       String(body.due_date || ''),
+      times.start_time ?? '',
+      times.due_time ?? '',
       hours(body.estimated_hours),
       hours(body.actual_hours),
       JSON.stringify(customFields),
@@ -754,6 +851,7 @@ export async function createIssue(
     },
     now
   );
+  if (categoryIds.length > 0) syncStmts.push(...buildCategorySyncStatements(env.DB, issueId, categoryIds));
   if (syncStmts.length > 0) await env.DB.batch(syncStmts);
 
   await upsertSearchIndex(env.DB, {

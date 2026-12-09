@@ -1,5 +1,7 @@
 import { defineHandler } from 'void';
-import { hydrateIssuesWithPeople } from '#server/assignees.ts';
+import { applyPeopleHydration, peopleHydrationStatements } from '#server/assignees.ts';
+import type { HydratedIssue } from '#server/assignees.ts';
+import { ANY_CATEGORY_SQL } from '#server/categories.ts';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json } from '#server/http.ts';
@@ -15,6 +17,8 @@ type GanttIssue = Pick<
   | 'summary'
   | 'start_date'
   | 'due_date'
+  | 'start_time'
+  | 'due_time'
   | 'estimated_hours'
   | 'actual_hours'
   | 'priority_id'
@@ -30,6 +34,7 @@ type GanttIssue = Pick<
   issue_type_name: string | null;
   issue_type_color: string | null;
   assignee_id: number | null;
+  assignee_handle?: string | null;
   assignee_name: string | null;
   assignee_color: string | null;
   milestone_id: number | null;
@@ -41,6 +46,42 @@ type GanttIssue = Pick<
 
 const MAX_BARS = 1000;
 const MAX_UNDATED = 50;
+const MAX_ITEMS = 1000;
+
+/** A dated checklist item, drawn as a bar under its issue. */
+type GanttChecklistItem = {
+  id: number;
+  issue_id: number;
+  checklist_title: string;
+  content: string;
+  checked: number;
+  start_date: string;
+  due_date: string;
+  start_time: string;
+  due_time: string;
+  assignee_id: number | null;
+  assignee_handle?: string | null;
+  assignee_name: string | null;
+  assignee_color: string | null;
+};
+
+/** An issue counts as dated when it, or with `checklistItems`, one of its checklist items, has a start or due date. */
+const DATED = "(COALESCE(i.start_date, '') != '' OR COALESCE(i.due_date, '') != '')";
+const DATED_WITH_ITEMS = `(COALESCE(i.start_date, '') != '' OR COALESCE(i.due_date, '') != ''
+  OR EXISTS (SELECT 1 FROM issue_checklists cl
+               JOIN issue_checklist_items ci ON ci.checklist_id = cl.id
+              WHERE cl.issue_id = i.id AND (ci.start_date != '' OR ci.due_date != '')))`;
+
+const ITEMS_SQL = `SELECT ci.id, cl.issue_id, cl.title AS checklist_title, ci.content, ci.checked,
+         ci.start_date, ci.due_date, ci.start_time, ci.due_time,
+         ci.assignee_id, u.name AS assignee_name, u.avatar_color AS assignee_color
+    FROM issue_checklists cl
+    JOIN issue_checklist_items ci ON ci.checklist_id = cl.id
+    LEFT JOIN users u ON u.id = ci.assignee_id
+   WHERE cl.issue_id IN (SELECT value FROM json_each(?))
+     AND (ci.start_date != '' OR ci.due_date != '')
+   ORDER BY cl.issue_id, cl.position, cl.id, ci.position, ci.id
+   LIMIT ${MAX_ITEMS + 1}`;
 
 // Gantt endpoint (Single project & Cross-Project)
 export const GET = defineHandler(async (c) => {
@@ -58,6 +99,7 @@ export const GET = defineHandler(async (c) => {
   const milestoneId = sp.get('milestoneId');
   const statusIds = (sp.get('statusIds') || '').split(',').map(Number).filter(Boolean);
   const includeClosed = sp.get('includeClosed') !== 'false';
+  const withItems = sp.get('checklistItems') === 'true';
 
   const visible = visibleProjects(user, 'p.id');
   const where = ['p.archived = 0', 'p.chart_enabled = 1', visible.sql];
@@ -83,8 +125,9 @@ export const GET = defineHandler(async (c) => {
     params.push(Number(issueTypeId));
   }
   if (categoryId) {
-    where.push('i.category_id = ?');
-    params.push(Number(categoryId));
+    const ids = JSON.stringify([Number(categoryId)]);
+    where.push(ANY_CATEGORY_SQL);
+    params.push(ids, ids);
   }
   if (milestoneId) {
     where.push('i.milestone_id = ?');
@@ -97,12 +140,12 @@ export const GET = defineHandler(async (c) => {
     where.push('COALESCE(st.is_closed, 0) = 0');
   }
 
-  const columns = `i.id, i.project_id, i.issue_key, i.parent_issue_id, i.summary, i.start_date, i.due_date,
+  const columns = `i.id, i.project_id, i.issue_key, i.parent_issue_id, i.summary, i.start_date, i.due_date, i.start_time, i.due_time,
               i.estimated_hours, i.actual_hours, i.priority_id,
               p.project_key, p.name as project_name, p.icon_color as project_color,
               st.id as status_id, st.name as status_name, st.color as status_color, st.is_closed,
               it.id as issue_type_id, it.name as issue_type_name, it.color as issue_type_color,
-              u.id as assignee_id, u.name as assignee_name, u.avatar_color as assignee_color,
+              u.id as assignee_id, u.user_id as assignee_handle, u.name as assignee_name, u.avatar_color as assignee_color,
               m.id as milestone_id, m.name as milestone_name,
               c.id as category_id, c.name as category_name`;
   const joins = `FROM issues i
@@ -116,7 +159,7 @@ export const GET = defineHandler(async (c) => {
     statusIds.length === 0 && !includeClosed
       ? 'FROM issues i JOIN projects p ON p.id = i.project_id LEFT JOIN statuses st ON st.id = i.status_id'
       : 'FROM issues i JOIN projects p ON p.id = i.project_id';
-  const dated = "(COALESCE(i.start_date, '') != '' OR COALESCE(i.due_date, '') != '')";
+  const dated = withItems ? DATED_WITH_ITEMS : DATED;
 
   const stmts: D1PreparedStatement[] = [
     env.DB.prepare(
@@ -147,20 +190,32 @@ export const GET = defineHandler(async (c) => {
   const undatedCount = (batchRes[2].results[0] as { c: number } | undefined)?.c ?? 0;
   const milestones = projectKeys.length > 0 ? (batchRes[3].results as (MilestoneRow & { project_key: string })[]) : [];
 
-  const allShownIds = [...datedIssues, ...undatedIssues].map((i) => i.id);
+  const allShown = [...datedIssues, ...undatedIssues];
   const childCountMap = new Map<number, number>();
-  if (allShownIds.length > 0) {
-    const { results: childCounts } = await env.DB.prepare(
-      'SELECT parent_issue_id, COUNT(*) AS c FROM issues WHERE parent_issue_id IN (SELECT value FROM json_each(?)) GROUP BY parent_issue_id'
-    )
-      .bind(JSON.stringify(allShownIds))
-      .all<{ parent_issue_id: number; c: number }>();
-    for (const row of childCounts) childCountMap.set(row.parent_issue_id, row.c);
+  let items: GanttChecklistItem[] = [];
+  let hydratedAll: Omit<HydratedIssue<GanttIssue>, 'assignee_handle'>[] = [];
+  if (allShown.length > 0) {
+    const allShownIdsJson = JSON.stringify(allShown.map((i) => i.id));
+    const secondBatch: D1PreparedStatement[] = [
+      env.DB.prepare(
+        'SELECT parent_issue_id, COUNT(*) AS c FROM issues WHERE parent_issue_id IN (SELECT value FROM json_each(?)) GROUP BY parent_issue_id'
+      ).bind(allShownIdsJson),
+      ...peopleHydrationStatements(env.DB, allShownIdsJson),
+    ];
+    const includeItems = withItems && datedIssues.length > 0;
+    if (includeItems) {
+      secondBatch.push(env.DB.prepare(ITEMS_SQL).bind(JSON.stringify(datedIssues.map((i) => i.id))));
+    }
+    const [childRes, roleRes, ballRes, categoryRes, itemRes] = await env.DB.batch(secondBatch);
+    for (const row of childRes.results as { parent_issue_id: number; c: number }[]) {
+      childCountMap.set(row.parent_issue_id, row.c);
+    }
+    if (includeItems) items = itemRes.results as GanttChecklistItem[];
+    for (const issue of allShown) issue.child_count = childCountMap.get(issue.id) ?? 0;
+    hydratedAll = (await applyPeopleHydration(env.DB, allShown, [roleRes, ballRes, categoryRes])).map(
+      ({ assignee_handle: _handle, ...rest }) => rest
+    );
   }
-  for (const issue of datedIssues) issue.child_count = childCountMap.get(issue.id) ?? 0;
-  for (const issue of undatedIssues) issue.child_count = childCountMap.get(issue.id) ?? 0;
-
-  const hydratedAll = await hydrateIssuesWithPeople(env.DB, [...datedIssues, ...undatedIssues]);
   const hydratedDated = hydratedAll.slice(0, datedIssues.length);
   const hydratedUndated = hydratedAll.slice(datedIssues.length);
 
@@ -172,5 +227,6 @@ export const GET = defineHandler(async (c) => {
     undatedCount,
     undatedIssues: hydratedUndated,
     milestones,
+    ...(withItems ? { checklistItems: items.slice(0, MAX_ITEMS), checklistItemsTruncated: items.length > MAX_ITEMS } : {}),
   });
 });

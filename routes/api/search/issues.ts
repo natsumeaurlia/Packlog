@@ -1,11 +1,14 @@
 import { defineHandler } from 'void';
 import { hydrateIssuesWithPeople } from '#server/assignees.ts';
+import { ANY_CATEGORY_SQL } from '#server/categories.ts';
 import { requireAuth } from '#server/auth.ts';
+import { CHECKLIST_COUNT_COLUMNS, CHECKLIST_COUNTS_JOIN } from '#server/checklists.ts';
 import { apiContext } from '#server/context.ts';
 import { csvEscape, error, json } from '#server/http.ts';
 import { PRIORITY_MAP, RESOLUTION_MAP } from '#server/issues.ts';
 import { buildFtsQuery, containsLikePattern, ensureSearchIndexBackfilled } from '#server/jp-search.ts';
 import { visibleInternalSql, visibleProjects } from '#server/projects.ts';
+import { DUE_TIME_ORDER } from '#server/time-of-day.ts';
 import type { AuthUser, IssueRow } from '#server/types.ts';
 
 type SqlValue = string | number;
@@ -28,6 +31,8 @@ type SearchHit = Pick<
   | 'milestone_id'
   | 'start_date'
   | 'due_date'
+  | 'start_time'
+  | 'due_time'
   | 'estimated_hours'
   | 'actual_hours'
   | 'created_by'
@@ -51,6 +56,8 @@ type SearchHit = Pick<
   child_count: number;
   child_closed_count: number;
   attachment_count: number;
+  checklist_total?: number;
+  checklist_done?: number;
 };
 
 interface CommentLine {
@@ -111,8 +118,15 @@ const SORTS: Record<string, { expr: string; nullable: boolean }[]> = {
   priority: [{ expr: '-i.priority_id', nullable: false }],
   milestone: [{ expr: 'm.name', nullable: true }],
   created: [{ expr: 'i.created_at', nullable: false }],
-  startDate: [{ expr: "NULLIF(i.start_date, '')", nullable: true }],
-  dueDate: [{ expr: "NULLIF(i.due_date, '')", nullable: true }],
+  // Within one day, a start without a time comes first and a due date without a time comes last.
+  startDate: [
+    { expr: "NULLIF(i.start_date, '')", nullable: true },
+    { expr: 'i.start_time', nullable: false },
+  ],
+  dueDate: [
+    { expr: "NULLIF(i.due_date, '')", nullable: true },
+    { expr: DUE_TIME_ORDER, nullable: false },
+  ],
   estimatedHours: [{ expr: 'i.estimated_hours', nullable: true }],
   actualHours: [{ expr: 'i.actual_hours', nullable: true }],
   updated: [{ expr: 'i.updated_at', nullable: false }],
@@ -135,7 +149,7 @@ const DETAIL_JOINS = `LEFT JOIN issue_types it ON it.id = i.issue_type_id
   LEFT JOIN issues pi ON pi.id = i.parent_issue_id`;
 
 const HIT_BASE_COLUMNS = `i.id, i.project_id, i.key_id, i.issue_key, i.parent_issue_id, i.summary, i.status_id, i.priority_id,
-  i.resolution_id, i.assignee_id, i.category_id, i.milestone_id, i.start_date, i.due_date, i.estimated_hours,
+  i.resolution_id, i.assignee_id, i.category_id, i.milestone_id, i.start_date, i.due_date, i.start_time, i.due_time, i.estimated_hours,
   i.actual_hours, i.created_by, i.created_at, i.updated_at,
   p.project_key, p.name AS project_name,
   st.name AS status_name, st.color AS status_color, st.is_closed,
@@ -208,10 +222,12 @@ function parseFilter(sp: URLSearchParams, user: AuthUser): ParseResult<SearchFil
     if (ids.some((v) => !/^\d+$/.test(v)) || (!allowsNone && ids.length < values.length)) {
       return { value: null, problem: `${param} には${allowsNone ? '数値か none' : '数値'}を指定してください` };
     }
-    const terms = ids.length ? [`${column} ${IN_JSON_LIST}`] : [];
+    // An issue matches a category when that category is any of its categories.
+    const isCategory = param === 'categoryId';
+    const terms = ids.length ? [isCategory ? ANY_CATEGORY_SQL : `${column} ${IN_JSON_LIST}`] : [];
     if (ids.length < values.length) terms.push(`${column} IS NULL`);
     where.push(`(${terms.join(' OR ')})`);
-    if (ids.length) params.push(JSON.stringify(ids.map(Number)));
+    if (ids.length) params.push(...Array<string>(isCategory ? 2 : 1).fill(JSON.stringify(ids.map(Number))));
   }
 
   const assigneeValues = sp.getAll('assigneeId');
@@ -443,6 +459,9 @@ async function csvResponse(
     '更新日',
     '親課題',
     ...Array.from({ length: commentColumns }, (_, n) => `コメント${n + 1}`),
+    // Last, so a reader that takes the columns by position finds the others where they were.
+    '開始時刻',
+    '期限時刻',
   ];
   const rows = issues.map((r) => {
     const comments = commentsByIssue.get(r.id) ?? [];
@@ -467,6 +486,8 @@ async function csvResponse(
       csvDate(r.updated_at),
       r.parent_issue_key ?? '',
       ...Array.from({ length: commentColumns }, (_, n) => comments[n] ?? ''),
+      r.start_time,
+      r.due_time,
     ];
   });
   const body = [header, ...rows].map((cells) => cells.map(csvEscape).join(',')).join('\r\n');
@@ -516,7 +537,8 @@ export const GET = defineHandler(async (c) => {
        SELECT ${HIT_BASE_COLUMNS},
               COALESCE(chc.child_count, 0) AS child_count,
               COALESCE(chc.child_closed_count, 0) AS child_closed_count,
-              COALESCE(att.attachment_count, 0) AS attachment_count
+              COALESCE(att.attachment_count, 0) AS attachment_count,
+              ${CHECKLIST_COUNT_COLUMNS}
          FROM page
          JOIN issues i ON i.id = page.id
          JOIN projects p ON p.id = i.project_id
@@ -524,6 +546,7 @@ export const GET = defineHandler(async (c) => {
          ${DETAIL_JOINS}
          ${CHILD_COUNTS_JOIN}
          ${ATTACHMENT_COUNTS_JOIN}
+         ${CHECKLIST_COUNTS_JOIN}
          ORDER BY ${order.value.orderBy}`
     ).bind(...params, order.value.count, order.value.offset),
   ]);

@@ -13,9 +13,10 @@ import {
   ICONS,
   priorityIconHtml,
   priorityLabel,
+  categoryNamesHtml,
   avatarHtml,
   formatDateTime,
-  formatDateShort,
+  formatDateWithTime,
   isOverdue,
   flameIconHtml,
   canManageProject,
@@ -45,6 +46,7 @@ import {
   resolveIssueReviewers,
 } from './assignee-ui.ts';
 import { customFieldDetailRowsHtml } from './custom-fields.ts';
+import { mountIssueChecklists } from './issue-checklists.ts';
 
 function shareApprovalBadgeHtml(share: ApiData | null): string {
   if (!share) return '';
@@ -413,8 +415,8 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
             <button type="button" class="btn-circle" id="copy-issue-key" title="課題キーと件名をコピー">${ICONS.copy}</button>
           </div>
           <div class="flex items-center gap-3" style="position:relative;">
-            <span class="text-xs text-muted">開始日 <strong style="color:#333;">${esc(formatDateShort(i.start_date) || '-')}</strong></span>
-            <span class="text-xs ${overdue ? 'due-overdue' : 'text-muted'}">期限日 <strong>${esc(formatDateShort(i.due_date) || '-')}</strong>${overdue ? flameIconHtml() : ''}</span>
+            <span class="text-xs text-muted">開始日 <strong style="color:#333;">${esc(formatDateWithTime(i.start_date, i.start_time) || '-')}</strong></span>
+            <span class="text-xs ${overdue ? 'due-overdue' : 'text-muted'}">期限日 <strong>${esc(formatDateWithTime(i.due_date, i.due_time) || '-')}</strong>${overdue ? flameIconHtml() : ''}</span>
             <button type="button" class="pill pill-status-lg" id="inline-status-btn" style="border:none;cursor:pointer;--pill:${safeColor(i.status_color, '#E5484D')}" title="クリックして状態を変更">
               ${esc(i.status_name || '未対応')}
             </button>
@@ -511,7 +513,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
                 ['担当者', renderPersonChipsHtml(resolveIssueAssignees(i), { variant: 'assignee', showPrimaryTag: true })],
                 ['確認者', renderPersonChipsHtml(resolveIssueReviewers(i), { variant: 'reviewer' })],
                 ['ボール持ち', renderBallPillHtml(i)],
-                ['カテゴリー', esc(i.category_name || '')],
+                ['カテゴリー', categoryNamesHtml(i)],
                 ['マイルストーン', esc(i.milestone_name || '')],
                 ['予定時間', i.estimated_hours != null ? `${i.estimated_hours} h` : ''],
                 ['実績時間', i.actual_hours != null ? `${i.actual_hours} h` : ''],
@@ -543,6 +545,8 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
           </div>
         </div>
 
+        <div id="issue-checklists-host"></div>
+
         <!-- Parent/Child Subtasks Pill & Expandable Panel -->
         <div class="mb-3">
           <div class="flex items-center gap-2 mb-2">
@@ -552,6 +556,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
               <span class="board-count-pill">${doneChildren}/${data.children.length}</span>
             </button>
             ${meta?.project.subtasking_enabled ? `<a href="/projects/${esc(i.project_key)}/add?parentId=${i.id}" data-nav="/projects/${esc(i.project_key)}/add?parentId=${i.id}" class="btn-pill" style="height:30px;">+ 子課題を追加</a>` : ''}
+            <span id="issue-checklist-add-host"></span>
           </div>
           ${subtasksOpen ? `<div class="card">${childRows}</div>` : ''}
         </div>
@@ -700,7 +705,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
         if (passed) {
           subLeft.innerHTML = `<strong style="font-size:13px;color:#333;">${esc(i.issue_key)}</strong> <span style="font-weight:700;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(i.summary)}</span>`;
           subRight.innerHTML = `
-            ${i.due_date ? `<span class="text-xs ${overdue ? 'due-overdue' : 'text-muted'}">期限日 ${esc(formatDateShort(i.due_date))}${overdue ? flameIconHtml() : ''}</span>` : ''}
+            ${i.due_date ? `<span class="text-xs ${overdue ? 'due-overdue' : 'text-muted'}">期限日 ${esc(formatDateWithTime(i.due_date, i.due_time))}${overdue ? flameIconHtml() : ''}</span>` : ''}
             <span class="pill pill-status" style="--pill:${safeColor(i.status_color, '#E5484D')}">${esc(i.status_name || '')}</span>
             <a href="/projects/${esc(i.project_key)}/edit/${esc(i.issue_key)}" data-nav="/projects/${esc(i.project_key)}/edit/${esc(i.issue_key)}" class="btn-circle" title="編集">${ICONS.edit}</a>
           `;
@@ -1054,6 +1059,13 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
         load();
       };
     });
+    mountIssueChecklists(
+      container.querySelector<HTMLElement>('#issue-checklists-host')!,
+      container.querySelector<HTMLElement>('#issue-checklist-add-host')!,
+      i.issue_key,
+      data.checklists || [],
+      meta?.members || []
+    );
     container.querySelectorAll<HTMLElement>('[data-del-rel]').forEach((b) => {
       b.onclick = async () => {
         await api(`/api/issues/${encodeURIComponent(i.issue_key)}/relations/${b.dataset.delRel}`, { method: 'DELETE' });

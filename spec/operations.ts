@@ -51,10 +51,13 @@ const issueFields: Fields = {
   reviewer_ids: lk('integer[]', '確認者（複数指定可）', 'user', 'reviewers'),
   ball_holder_id: lk('integer', 'ボール持ち', 'user', 'ball_holder'),
   category_id: lk('integer', 'カテゴリー', 'category', 'category'),
+  category_ids: lk('integer[]', 'カテゴリー（複数指定可。先頭が主カテゴリー。category_id より優先）', 'category', 'categories'),
   milestone_id: lk('integer', 'マイルストーン', 'milestone', 'milestone'),
   parent_issue_id: lk('integer', '親課題', 'issue', 'parent_issue'),
   start_date: str('開始日（YYYY-MM-DD）'),
   due_date: str('期限日（YYYY-MM-DD）'),
+  start_time: str('開始時刻（HH:MM。開始日があるときだけ。空文字で外す）'),
+  due_time: str('期限時刻（HH:MM。期限日があるときだけ。空文字で外す）'),
   estimated_hours: num('予定時間'),
   actual_hours: num('実績時間'),
   custom_fields: obj('カスタム属性の値（属性ID をキーにしたオブジェクト）'),
@@ -80,6 +83,16 @@ const P_WIKI: Fields = { project, wiki };
 const P_DOC: Fields = { project, document: id('ドキュメント') };
 const AT: Fields = { attachment: id('ファイル') };
 const P_COMMENT: Fields = { issue, comment: id('コメント') };
+const P_CHECKLIST: Fields = { issue, checklist: id('チェックリスト（課題詳細の checklists[].id）') };
+const P_CHECKLIST_ITEM: Fields = { issue, item: id('チェックリストの項目（課題詳細の checklists[].items[].id）') };
+const checklistItemFields: Fields = {
+  checked: bool('完了にする'),
+  assignee_id: lk('integer', '担当者（null で未設定）', 'user', 'assignee'),
+  start_date: str('開始日（YYYY-MM-DD。空文字で未設定）'),
+  due_date: str('期限日（YYYY-MM-DD。空文字で未設定）'),
+  start_time: str('開始時刻（HH:MM。開始日があるときだけ。空文字で外す）'),
+  due_time: str('期限時刻（HH:MM。期限日があるときだけ。空文字で外す）'),
+};
 const TEAM_P: Fields = { team: id('チーム') };
 
 const AUTH = '/api/auth';
@@ -342,6 +355,10 @@ const SECTIONS = [
         milestoneId: int('マイルストーンID', { arg: 'milestone_id' }),
         statusIds: str('状態IDをカンマ区切りで指定', { arg: 'status_ids' }),
         includeClosed: str('false を指定すると完了した課題を除く', { arg: 'include_closed', enum: ['true', 'false'] }),
+        checklistItems: str(
+          'true を指定すると、日付のあるチェックリストの項目も checklistItems に返す（1,000 件まで）。日付の無い課題でも、日付のある項目を持つものは issues に入る',
+          { arg: 'checklist_items', enum: ['true', 'false'] }
+        ),
       },
       cli: 'gantt',
       tool: 'get_gantt',
@@ -440,9 +457,20 @@ const SECTIONS = [
       cli: 'member remove',
     }),
     pj('POST', 'categories.create', '/categories', 'カテゴリーを追加する', {
-      body: { name: reqStr('カテゴリー名') },
+      body: { name: reqStr('カテゴリー名'), color: str('色（#RRGGBB）。省略時は色なし') },
       cli: 'category add',
       tool: 'add_category',
+    }),
+    pj('PATCH', 'categories.update', '/categories/{category}', 'カテゴリーを編集する', {
+      description: '送った項目だけを変える。',
+      params: { project, category: id('カテゴリー', 'category') },
+      body: { name: str('カテゴリー名'), color: str('色（#RRGGBB）。空文字で色なし'), display_order: int('並び順') },
+      cli: 'category edit',
+    }),
+    pj('PUT', 'categories.reorder', '/categories/order', 'カテゴリーを並べ替える', {
+      description: 'プロジェクトの全部のカテゴリーを、上から順に 1 回で並べ替える。一覧と合わなければ 409 で、何も変えない。',
+      body: { ids: lk('integer[]', '上から順に並べた、全部のカテゴリー', 'category', 'ids', { required: true }) },
+      cli: 'category reorder',
     }),
     pj('DELETE', 'categories.delete', '/categories/{category}', 'カテゴリーを削除する', {
       params: { project, category: id('カテゴリー', 'category') },
@@ -463,8 +491,30 @@ const SECTIONS = [
       cli: 'milestone remove',
     }),
     pj('POST', 'statuses.create', '/statuses', '状態を追加する', {
-      body: { name: reqStr('状態名'), color: str('色（#RRGGBB）'), is_closed: bool('完了として扱う') },
+      body: {
+        name: reqStr('状態名'),
+        color: str('色（#RRGGBB）'),
+        is_closed: bool('完了として扱う'),
+        hidden_on_board: bool('ボードに列を出さない'),
+      },
       cli: 'status add',
+    }),
+    pj('PATCH', 'statuses.update', '/statuses/{status}', '状態を編集する', {
+      description: '送った項目だけを変える。完了扱いを変えると、期限切れの表示と未完了の件数が変わる。',
+      params: { project, status: id('状態', 'status') },
+      body: {
+        name: str('状態名'),
+        color: str('色（#RRGGBB）'),
+        is_closed: bool('完了として扱う'),
+        hidden_on_board: bool('ボードに列を出さない'),
+        display_order: int('並び順'),
+      },
+      cli: 'status edit',
+    }),
+    pj('PUT', 'statuses.reorder', '/statuses/order', '状態を並べ替える', {
+      description: 'プロジェクトの全部の状態を、上から順に 1 回で並べ替える。一覧と合わなければ 409 で、何も変えない。',
+      body: { ids: lk('integer[]', '上から順に並べた、全部の状態', 'status', 'ids', { required: true }) },
+      cli: 'status reorder',
     }),
     pj('DELETE', 'statuses.delete', '/statuses/{status}', '状態を削除する', {
       params: { project, status: id('状態', 'status') },
@@ -696,6 +746,37 @@ const SECTIONS = [
     }),
     del('relations.delete', `${ISS}/relations/{relation}`, '関連課題を外す', {
       params: { issue, relation: id('関連（課題詳細の relations[].relation_id）') },
+    }),
+    post('issues.checklists.create', `${ISS}/checklists`, 'チェックリストを追加する', {
+      description: '課題の最後にチェックリストを追加する。返り値の checklists は課題のチェックリスト全体。',
+      params: IS,
+      body: { title: reqStr('チェックリスト名', { arg: 'title' }) },
+      cli: 'issue checklist add',
+    }),
+    patch('issues.checklists.update', `${ISS}/checklists/{checklist}`, 'チェックリストを編集する', {
+      params: P_CHECKLIST,
+      body: { title: str('チェックリスト名'), position: int('並び順（0 から）') },
+      cli: 'issue checklist edit',
+    }),
+    del('issues.checklists.delete', `${ISS}/checklists/{checklist}`, 'チェックリストを項目ごと削除する', {
+      params: P_CHECKLIST,
+      cli: 'issue checklist delete',
+    }),
+    post('issues.checklists.items.create', `${ISS}/checklists/{checklist}/items`, 'チェックリストに項目を追加する', {
+      description: 'チェックリストの最後に項目を追加する。課題の更新日時・変更履歴・通知は変わらない。',
+      params: P_CHECKLIST,
+      body: { content: reqStr('項目の内容', { arg: 'content' }), ...checklistItemFields },
+      cli: 'issue checklist add-item',
+    }),
+    patch('issues.checklists.items.update', `${ISS}/checklist-items/{item}`, 'チェックリストの項目を編集する', {
+      description: '送った項目だけを変える。完了の切り替えでは課題の更新日時・変更履歴・通知は変わらない。',
+      params: P_CHECKLIST_ITEM,
+      body: { content: str('項目の内容'), ...checklistItemFields, position: int('並び順（0 から）') },
+      cli: 'issue checklist edit-item',
+    }),
+    del('issues.checklists.items.delete', `${ISS}/checklist-items/{item}`, 'チェックリストの項目を削除する', {
+      params: P_CHECKLIST_ITEM,
+      cli: 'issue checklist delete-item',
     }),
     post('issues.watch', `${ISS}/watch`, '課題のウォッチを切り替える', {
       params: IS,

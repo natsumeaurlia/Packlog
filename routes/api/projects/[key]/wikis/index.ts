@@ -56,7 +56,8 @@ export const GET = defineHandler(async (c) => {
     sql += ' AND w.tags_json LIKE ?';
     params.push(`%"${tag}"%`);
   }
-  sql += " ORDER BY CASE WHEN w.name = 'Home' THEN 0 ELSE 1 END, w.name ASC";
+  // char(1) for `/` sorts a page's descendants before siblings such as `a-b` and `a b`.
+  sql += " ORDER BY CASE WHEN w.name = 'Home' OR w.name GLOB 'Home/*' THEN 0 ELSE 1 END, replace(w.name, '/', char(1)) ASC";
 
   const needsFullTagScan = Boolean(q || tag);
   const stmts: D1PreparedStatement[] = [env.DB.prepare(sql).bind(...params)];

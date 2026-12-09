@@ -19,6 +19,25 @@ Cloudflare Workers + D1 + R2 のみで完結する軽量構成を採用し、**�
 
 ---
 
+## クイックスタート
+
+リポジトリの clone やビルドなしで、[`tasklog-cli`](https://www.npmjs.com/package/tasklog-cli) から Cloudflare へデプロイできます。Node.js 20 以降が必要です（macOS・Linux 対応、Windows は WSL）。
+
+```bash
+# 初回のみ（CI では CLOUDFLARE_API_TOKEN を設定）
+npx wrangler login
+
+# tasklog の Worker と D1・R2 を作成してデプロイ
+npx tasklog-cli@latest deploy
+```
+
+- 最後に Worker の URL を表示します。最初に登録した人が管理者になるため、すぐ開いて登録します。
+- 更新も同じコマンドです。いまの D1・R2 のままマイグレーションを適用し、`workers.dev`・カスタムドメイン・ルート・cron は変えません。
+- 版固定は `npx tasklog-cli@<版> deploy`、名前変更は `--name`、確認省略は `--yes` を使います。
+- 失敗したら原因を直して再実行します。
+
+---
+
 ## 主な機能
 
 - **画面と操作**:
@@ -313,23 +332,11 @@ bunx void secret put APP_URL
 
 Void がリソース ID を記録した `void.lock.json` が生成された場合はコミットしてください。
 
-### リポジトリを clone せずにデプロイする
+### `bun run deploy` で運用中の場合
 
-npm の [`tasklog-cli`](https://www.npmjs.com/package/tasklog-cli) には、その版のビルドとマイグレーションが入っています。Node.js 20 以降があれば、clone もビルドもせずにデプロイできます（macOS と Linux。Windows では WSL から実行します）。
-
-```bash
-npx wrangler login              # 初回のみ。CI では CLOUDFLARE_API_TOKEN を設定
-npx tasklog-cli@latest deploy   # Worker「tasklog」と D1・R2 を作ってデプロイ
-```
-
-新しい版への更新も同じコマンドです。いま使っている D1 と R2 のまま、マイグレーションを適用してから Worker を更新します。更新では workers.dev・カスタムドメイン・ルート・cron の設定を変えません。版を固定するには `npx tasklog-cli@<版> deploy` と指定します。
-
-- Worker の名前は `--name` で変えられます。確認を省くには `--yes` を付けます。
-- 途中で失敗したときは、原因を直してからもう一度実行します。最初のデプロイが終わっていなかった場合は、そのデプロイをやり直します。
-- デプロイした直後は、最初に登録した人が管理者になります。コマンドが最後に表示する URL をすぐに開いて、管理者を登録してください。
-- `bun run deploy` でデプロイした環境も、このコマンドで更新できます。シークレットとダッシュボードで設定した変数は残ります。メール送信（`email.from`）や AI Search のように、同梱したビルドにないバインディングがある Worker は更新せずに止まります。その場合は今までどおり `bun run deploy` を使います。
-- カスタムドメインやルートは Cloudflare のダッシュボードで設定します。workers.dev を無効にした設定も含めて、更新しても残ります。
-- このコマンドで更新した後に `bun run deploy` へ戻すときは、`void.config.ts` の `cloudflare` に `routes`・`workers_dev`・`preview_urls` の 3 つを書きます。書かないと Void がデプロイを止めます。`routes` には使っているカスタムドメインとルートを書き、なければ `[]` にします。
+- `npx tasklog-cli@latest deploy` で更新でき、シークレットとダッシュボードの変数は残ります。
+- `email.from` や AI Search などビルドにないバインディングがあると、`tasklog-cli` は Worker を更新せずに止まります。その場合は `bun run deploy` を使います。
+- `tasklog-cli` で更新後に `bun run deploy` へ戻すときは、`void.config.ts` の `cloudflare` に `routes`（カスタムドメインとルート、なければ `[]`）・`workers_dev`・`preview_urls` を書きます（ないと Void が止めます）。
 
 ### 新しい版への更新
 

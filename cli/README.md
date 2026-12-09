@@ -49,7 +49,7 @@ npx wrangler login
 npx tasklog-cli@latest deploy
 ```
 
-同梱した Tasklog を、自分の Cloudflare アカウントにデプロイします。同じコマンドで新しい版に更新できます。条件と注意は [README](https://github.com/natsumeaurlia/Tasklog#リポジトリを-clone-せずにデプロイする) を参照してください。
+同梱した Tasklog を、自分の Cloudflare アカウントにデプロイします。同じコマンドで新しい版に更新できます。条件と注意は [README](https://github.com/natsumeaurlia/Tasklog#クイックスタート) を参照してください。
 
 ## ライセンス
 

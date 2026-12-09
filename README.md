@@ -122,7 +122,7 @@ BACKLOG_API_KEY=... tasklog import backlog --domain example.backlog.com --all-pr
 
 ### 4. Jooto からの移行
 
-Jooto は 2027 年 7 月 31 日にサービスを終了します。Tasklog が取り込むのは、Jooto が公式に出力するデータ（組織情報のエクスポート ZIP と CSV エクスポート）です。手元の端末で `tasklog import jooto` を実行してファイルを読み、Tasklog へは変換した JSON と添付ファイルだけを送ります。Jooto の 1 プロジェクトが Tasklog の 1 プロジェクトになります。
+Jooto は 2027 年 7 月 31 日にサービスを終了します（[Jooto サービス終了に関するご案内](https://tayori.com/q/jooto-closed/)）。Tasklog が取り込むのは、Jooto が公式に出力するデータ（組織情報のエクスポート ZIP と CSV エクスポート）です。手元の端末で `tasklog import jooto` を実行してファイルを読み、Tasklog へは変換した JSON と添付ファイルだけを送ります。Jooto の 1 プロジェクトが Tasklog の 1 プロジェクトになります。
 
 #### 組織情報のエクスポート ZIP（おすすめ）
 

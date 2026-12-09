@@ -1,5 +1,6 @@
 import { UNGUARDED, type WriteGuard } from './db.ts';
 import { groupBy } from './http.ts';
+import type { ChangeLogEntry } from './issues.ts';
 import type { RequestBody } from './types.ts';
 
 /** One category of an issue, as the issue payloads carry it. `color` is empty for a category without one. */
@@ -118,15 +119,42 @@ export function attachCategories<T extends { id: number; category_id?: number | 
   });
 }
 
-/** The category ids of one issue, the primary category first. */
-export async function readIssueCategoryIds(db: D1Database, issue: { id: number; category_id: number | null }): Promise<number[]> {
-  const { results } = await categoryHydrationStatement(db, JSON.stringify([issue.id])).all<CategoryHydrationRow>();
-  return attachCategories([issue], results)[0].category_ids;
+/** Whether two category lists set the same primary category and the same categories. */
+function sameCategories(a: readonly number[], b: readonly number[]): boolean {
+  return a[0] === b[0] && a.length === b.length && a.every((id) => b.includes(id));
 }
 
-/** Whether two category lists set the same primary category and the same categories. */
-export function sameCategories(a: readonly number[], b: readonly number[]): boolean {
-  return a[0] === b[0] && a.length === b.length && a.every((id) => b.includes(id));
+/** What a PATCH does to the categories of an issue: those it has, those it gets, and those of these it did not have. */
+export interface CategoryChange {
+  current: number[];
+  next: number[];
+  added: number[];
+}
+
+/**
+ * Runs `stmts` in one batch with the read of the categories of `issue` when `body` names some, and returns their
+ * results with the change. The change is null when the body names no categories or the ones the issue has.
+ */
+export async function readCategoryChange(
+  db: D1Database,
+  issue: { id: number; category_id: number | null },
+  body: RequestBody,
+  stmts: D1PreparedStatement[]
+): Promise<{ error: string; results: null; change: null } | { error: null; results: D1Result[]; change: CategoryChange | null }> {
+  const parsed = parseCategoryIds(body);
+  if (parsed.error !== null) return { error: parsed.error, results: null, change: null };
+  const next = parsed.ids;
+  if (next === undefined) return { error: null, results: await db.batch(stmts), change: null };
+  const results = await db.batch([...stmts, categoryHydrationStatement(db, JSON.stringify([issue.id]))]);
+  const current = attachCategories([issue], results.pop()!.results as CategoryHydrationRow[])[0].category_ids;
+  const change = sameCategories(current, next) ? null : { current, next, added: next.filter((id) => !current.includes(id)) };
+  return { error: null, results, change };
+}
+
+/** The change log entry of a category change, each category named by `nameOf`. */
+export function categoryChangeLog({ current, next }: CategoryChange, nameOf: (table: 'categories', id: number) => string): ChangeLogEntry {
+  const names = (ids: readonly number[]) => (ids.length ? ids.map((id) => nameOf('categories', id)).join('、') : '未設定');
+  return { field: 'category_id', label: 'カテゴリー', old: names(current), new: names(next) };
 }
 
 /**

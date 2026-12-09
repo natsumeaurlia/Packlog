@@ -694,6 +694,16 @@ describe('importing a Tasklog JSON bundle', () => {
     const byName = await send([{ name: '画面' }, { name: 'API' }], { category_name: 'API' });
     assert.equal(byName.status, 201, JSON.stringify(byName.data));
     assert.deepEqual(linked(byName.data.project.id), [{ name: 'API', primary_one: 1 }]);
+    // A category saved with a blank name is left out as before, and so are the refs to it.
+    const unnamed = await send(
+      [
+        { name: '', ref: 'c0' },
+        { name: 'API', ref: 'c2' },
+      ],
+      { category_refs: ['c0', 'c2'] }
+    );
+    assert.equal(unnamed.status, 201, JSON.stringify(unnamed.data));
+    assert.deepEqual(linked(unnamed.data.project.id), [{ name: 'API', primary_one: 1 }]);
   });
 
   it('gives an issue without a type or status the first type and status named by an integer, as before', async () => {

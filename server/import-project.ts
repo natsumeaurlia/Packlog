@@ -91,11 +91,12 @@ const named = (items: unknown) => (list(items) as (RequestBody | null)[]).filter
 
 /**
  * When the categories carry refs, issues name their categories by ref: each ref names one category, and every ref an
- * issue gives is one of them. A bundle without refs names categories by name, as before.
+ * issue gives is one of them. A bundle without refs names categories by name, as before. A category without a name
+ * is not imported, and a ref to it is dropped like one to a name the project lacks.
  */
 function categoryRefsError(bundle: RequestBody): string | null {
   const refs = new Set<string>();
-  for (const category of named(bundle.categories)) {
+  for (const category of list(bundle.categories) as RequestBody[]) {
     const ref = refOf(category.ref);
     if (ref === null) continue;
     if (refs.has(ref)) return `categories の ref が重複しています: ${ref}`;

@@ -11,6 +11,8 @@ interface Section {
   /** The checklist or item open in its edit form, at most one at a time. */
   editing: { kind: 'list' | 'item'; id: number } | null;
   adding: boolean;
+  /** The last change sent. Each waits for the one before, so an older answer never draws over a newer one. */
+  sending: Promise<unknown>;
 }
 
 const doneCount = (list: ApiData) => (list.items || []).filter((it: ApiData) => it.checked).length;
@@ -88,6 +90,7 @@ function render(section: Section) {
   const { host, addHost, checklists, adding } = section;
   // Without checklists the section is only an add button beside 子課題を追加, so an issue that has none looks as before.
   const empty = checklists.length === 0 && !adding;
+  const focused = (document.activeElement as HTMLElement | null)?.dataset.clCheck;
   addHost.innerHTML = empty
     ? '<button type="button" class="btn-pill" style="height:30px;" data-cl-add>+ チェックリストを追加</button>'
     : '';
@@ -101,21 +104,31 @@ function render(section: Section) {
           ${checklists.map((list) => listHtml(section, list)).join('')}
           ${adding ? ADD_FORM : ''}
         </div>`;
+  if (focused) host.querySelector<HTMLElement>(`[data-cl-check="${focused}"]`)?.focus();
 }
 
-/** Sends a change, which answers with the issue's whole checklist list, and renders the section again. */
-async function send(section: Section, path: string, method: 'POST' | 'PATCH' | 'DELETE', body?: Record<string, unknown>) {
-  try {
-    const res = await api(`${section.base}${path}`, { method, body });
-    section.checklists = res.checklists ?? section.checklists;
-    section.editing = null;
-    return true;
-  } catch (err) {
-    toast((err as Error).message, 'error');
-    return false;
-  } finally {
-    render(section);
-  }
+/**
+ * Sends a change once the ones before it are answered. It answers with the issue's whole checklist list, and the section
+ * is drawn again only then, so a failed form keeps what was typed in it.
+ */
+function send(section: Section, path: string, method: 'POST' | 'PATCH' | 'DELETE', body?: Record<string, unknown>, closesAdd = false) {
+  const sent = section.sending
+    .then(() => api(`${section.base}${path}`, { method, body }))
+    .then(
+      (res) => {
+        section.checklists = res.checklists ?? section.checklists;
+        section.editing = null;
+        if (closesAdd) section.adding = false;
+        render(section);
+        return true;
+      },
+      (err: Error) => {
+        toast(err.message, 'error');
+        return false;
+      }
+    );
+  section.sending = sent;
+  return sent;
 }
 
 function onClick(section: Section, e: MouseEvent) {
@@ -142,9 +155,11 @@ function onClick(section: Section, e: MouseEvent) {
 function onSubmit(section: Section, e: SubmitEvent) {
   e.preventDefault();
   const form = e.target as HTMLFormElement;
+  if (form.dataset.sending) return;
+  form.dataset.sending = '1';
   const [path, method, body] = formRequest(form);
-  if (form.id === 'cl-add-form') section.adding = false;
-  void send(section, path, method, body).then((ok) => {
+  void send(section, path, method, body, form.id === 'cl-add-form').then((ok) => {
+    delete form.dataset.sending;
     const list = form.dataset.clItemForm;
     if (ok && list) section.host.querySelector<HTMLInputElement>(`[data-cl-item-form="${list}"] input`)?.focus();
   });
@@ -152,8 +167,10 @@ function onSubmit(section: Section, e: SubmitEvent) {
 
 function onChange(section: Section, e: Event) {
   const input = e.target as HTMLInputElement;
-  if (input.dataset.clCheck) void send(section, `/checklist-items/${input.dataset.clCheck}`, 'PATCH', { checked: input.checked });
-  else if (input.name === 'due_date' && !input.value) input.form!.querySelector<HTMLInputElement>('input[name="due_time"]')!.value = '';
+  if (input.dataset.clCheck) {
+    const checked = input.checked;
+    void send(section, `/checklist-items/${input.dataset.clCheck}`, 'PATCH', { checked }).then((ok) => ok || (input.checked = !checked));
+  } else if (input.name === 'due_date' && !input.value) input.form!.querySelector<HTMLInputElement>('input[name="due_time"]')!.value = '';
 }
 
 /** The request a submitted form sends: its path below the issue, its method and its body. */
@@ -186,7 +203,7 @@ function toggleTime(button: HTMLElement) {
  */
 export function mountIssueChecklists(host: HTMLElement, addHost: HTMLElement, issueKey: string, initial: ApiData[], members: ApiData[]) {
   const base = `/api/issues/${encodeURIComponent(issueKey)}`;
-  const section: Section = { host, addHost, base, members, checklists: initial, editing: null, adding: false };
+  const section: Section = { host, addHost, base, members, checklists: initial, editing: null, adding: false, sending: Promise.resolve() };
   host.onclick = (e) => onClick(section, e);
   addHost.onclick = (e) => onClick(section, e);
   host.onsubmit = (e) => onSubmit(section, e);

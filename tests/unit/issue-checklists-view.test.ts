@@ -85,6 +85,55 @@ async function mount(window: Dom, items: Item[], held: (() => void)[], sent: unk
 }
 
 describe('the checklist section of an issue', () => {
+  it('shows every quick check once their answers are in, whatever order they come back in', async () => {
+    await withSection([item(1), item(2)], async (page) => {
+      page.check(1);
+      page.check(2);
+      await page.answerNewestFirst();
+      assert.deepEqual([page.box(1).checked, page.box(2).checked], [true, true]);
+    });
+  });
+
+  it('keeps the focus on a checkbox through the redraw after its change is saved', async () => {
+    await withSection([item(1), item(2)], async (page) => {
+      page.box(2).focus();
+      page.check(2);
+      await page.answerNewestFirst();
+      assert.equal(page.window.document.activeElement, page.box(2));
+    });
+  });
+
+  it('sends a form once while its answer is awaited', async () => {
+    await withSection([item(1)], async (page) => {
+      const form = page.host.querySelector<Form>('[data-cl-item-form="1"]')!;
+      form.querySelector('input')!.value = '資料を配る';
+      page.submit(form);
+      page.submit(form);
+      await page.answerNewestFirst();
+      assert.equal(page.sent.length, 1);
+    });
+  });
+
+  it('keeps what was typed when a save fails, and unchecks a box whose save failed', async () => {
+    const refused = () => ({ status: 400, data: { error: { code: 'TIME_WITHOUT_DATE', message: '期限日を入れてください' } } });
+    await withSection(
+      [item(1)],
+      async (page) => {
+        page.check(1);
+        await page.answerNewestFirst();
+        assert.equal(page.box(1).checked, false);
+
+        page.click('[data-cl-item-edit="1"]');
+        const form = page.host.querySelector<Form>('[data-cl-item-edit-form="1"]')!;
+        form.querySelector<Input>('input[name="content"]')!.value = '直した内容';
+        page.submit(form);
+        await page.answerNewestFirst();
+        assert.equal(page.host.querySelector<Input>('[data-cl-item-edit-form="1"] input[name="content"]')!.value, '直した内容');
+      },
+      refused
+    );
+  });
+
   it('keeps an assignee who is not a member of the project selected in the edit form', async () => {
     await withSection([item(1, { assignee_id: 9, assignee_name: 'スペース管理者' })], async (page) => {
       page.click('[data-cl-item-edit="1"]');

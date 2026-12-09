@@ -136,7 +136,7 @@ export interface CategoryChange {
  */
 export async function readCategoryChange(
   db: D1Database,
-  issue: { id: number; category_id: number | null },
+  issue: { id: number },
   body: RequestBody,
   stmts: D1PreparedStatement[]
 ): Promise<{ error: string; results: null; change: null } | { error: null; results: D1Result[]; change: CategoryChange | null }> {
@@ -144,8 +144,13 @@ export async function readCategoryChange(
   if (parsed.error !== null) return { error: parsed.error, results: null, change: null };
   const next = parsed.ids;
   if (next === undefined) return { error: null, results: await db.batch(stmts), change: null };
-  const results = await db.batch([...stmts, categoryHydrationStatement(db, JSON.stringify([issue.id]))]);
-  const current = attachCategories([issue], results.pop()!.results as CategoryHydrationRow[])[0].category_ids;
+  const results = await db.batch([
+    ...stmts,
+    db.prepare('SELECT id, category_id FROM issues WHERE id = ?').bind(issue.id),
+    categoryHydrationStatement(db, JSON.stringify([issue.id])),
+  ]);
+  const [stored, rows] = results.splice(-2);
+  const current = attachCategories(stored.results as { id: number }[], rows.results as CategoryHydrationRow[])[0]?.category_ids ?? [];
   const change = sameCategories(current, next) ? null : { current, next, added: next.filter((id) => !current.includes(id)) };
   return { error: null, results, change };
 }

@@ -355,6 +355,24 @@ describe('multiple categories per issue', () => {
       assert.deepEqual([created.data.issue.category_ids, listed.map((r) => (r as { category_id: number }).category_id)], [kept, kept]);
     }
   });
+  it('compares a new list with the primary category read alongside the stored list', async () => {
+    const { DB, sqlite, app, admin, addCategory } = await workspace();
+    const [a, b, c] = [await addCategory('分類A'), await addCategory('分類B'), await addCategory('分類C')];
+    const created = await app.request('/api/projects/TASK/issues', {
+      method: 'POST',
+      headers: admin,
+      body: { summary: '主分類を入れ替える課題', category_ids: [a] },
+    });
+    const key = created.data.issue.issue_key as string;
+    const hold = holdNextWrite(DB, /JOIN categories c ON c.id = ic.category_id/);
+    const slow = app.request(`/api/issues/${key}`, { method: 'PATCH', headers: admin, body: { category_ids: [b, c] } });
+    await hold.parked;
+    const fast = await app.request(`/api/issues/${key}`, { method: 'PATCH', headers: admin, body: { category_ids: [c, b] } });
+    assert.equal(fast.status, 200);
+    hold.release();
+    assert.equal((await slow).status, 200);
+    assert.equal((sqlite.prepare('SELECT category_id FROM issues WHERE issue_key = ?').get(key) as { category_id: number }).category_id, b);
+  });
   it('leads the stored list with the primary column when another edit of the categories lands between read and write', async () => {
     const { DB, sqlite, app, admin, addCategory } = await workspace();
     const [a, b, c] = [await addCategory('分類A'), await addCategory('分類B'), await addCategory('分類C')];

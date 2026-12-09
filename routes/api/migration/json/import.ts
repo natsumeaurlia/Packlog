@@ -2,7 +2,7 @@ import { defineHandler } from 'void';
 import { requireNonGuest } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
-import { bundleListsError } from '#server/import-bundle.ts';
+import { bundleListsError } from '#server/import-project.ts';
 import { importTasklogBundle, linkBundleUsers, parseBundleUsers } from '#server/import-export.ts';
 import type { ImportedProject } from '#server/import-export.ts';
 import type { RequestBody } from '#server/types.ts';

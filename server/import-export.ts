@@ -1,9 +1,7 @@
 import {
   appendCommentRows,
   buildIssueRows,
-  bundleListsError,
   commentRowStatements,
-  createImportedProject,
   hasAuthorRef,
   issueRowStatements,
   parentStatements,
@@ -12,6 +10,7 @@ import {
   type CommentRow,
   type KeyedIssue,
 } from './import-bundle.ts';
+import { bundleListsError, createImportedProject } from './import-project.ts';
 import { nowSql } from './http.ts';
 import type { AuthUser, RequestBody, UserRole, UserRow } from './types.ts';
 import { AVATAR_COLORS, validEmail } from './users.ts';

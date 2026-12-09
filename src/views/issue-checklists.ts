@@ -187,13 +187,11 @@ function formRequest(form: HTMLFormElement): [string, 'POST' | 'PATCH', Record<s
   if (clItemForm) return [`/checklists/${clItemForm}/items`, 'POST', { content: fd.get('content') }];
   if (clRenameForm) return [`/checklists/${clRenameForm}`, 'PATCH', { title: fd.get('title') }];
   if (!clItemEditForm) return ['/checklists', 'POST', { title: fd.get('title') }];
-  const assignee = String(fd.get('assignee_id') || '');
+  const select = form.querySelector('select')!;
+  // An assignee left as it was is not sent, so one who can no longer be assigned stays while the rest is saved.
+  const assignee = select.selectedOptions[0]?.defaultSelected ? {} : { assignee_id: select.value ? Number(select.value) : null };
   const due = { due_date: fd.get('due_date') || '', due_time: fd.get('due_time') || '' };
-  return [
-    `/checklist-items/${clItemEditForm}`,
-    'PATCH',
-    { content: fd.get('content'), assignee_id: assignee ? Number(assignee) : null, ...due },
-  ];
+  return [`/checklist-items/${clItemEditForm}`, 'PATCH', { content: fd.get('content'), ...assignee, ...due }];
 }
 
 /** Shows or hides the time input of an item's edit form, emptying it when hidden. */

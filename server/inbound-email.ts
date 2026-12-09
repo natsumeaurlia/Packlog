@@ -1,3 +1,4 @@
+import { Parser } from 'htmlparser2';
 import { recordActivity } from './db.ts';
 import { nowSql, extractIssueKeys } from './http.ts';
 import { reindexIssue, upsertSearchIndex } from './jp-search.ts';
@@ -17,35 +18,33 @@ export interface InboundEmail {
 
 /** HTML past this length is not read: the body keeps 10,000 characters, and markup takes far more room than text. */
 const MAX_HTML_LENGTH = 200_000;
-const LINE_BREAK_TAG = /^(br|\/p|\/div|\/li)\b/i;
+/** Tags nested past this depth are not read: the parser searches its open tags for every end tag, and no real mail nests this deep. */
+const MAX_DEPTH = 500;
+const SKIPPED = new Set(['script', 'style', 'head']);
+const LINE_END = new Set(['p', 'div', 'li']);
 
-/** The text of an HTML part: one pass over the markup, a line break for each block end, no tags. */
+/** The text of an HTML part: a line break for each block end, no tags, and none of the script or style text. */
 function htmlToText(html: string): string {
-  const src = html.slice(0, MAX_HTML_LENGTH);
   let out = '';
-  let at = 0;
-  while (at < src.length) {
-    const open = src.indexOf('<', at);
-    const close = open === -1 ? -1 : src.indexOf('>', open + 1);
-    if (close === -1) {
-      out += src.slice(at);
-      break;
-    }
-    if (close === open + 1) {
-      // `<>` is text, not a tag.
-      out += src.slice(at, close + 1);
-      at = close + 1;
-      continue;
-    }
-    out += src.slice(at, open);
-    if (LINE_BREAK_TAG.test(src.slice(open + 1, Math.min(close, open + 6)))) out += '\n';
-    at = close + 1;
-  }
-  return out
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&');
+  let skipped = 0;
+  let depth = 0;
+  const parser = new Parser({
+    onopentag(name) {
+      if (++depth > MAX_DEPTH) parser.pause();
+      if (SKIPPED.has(name)) skipped++;
+      else if (name === 'br') out += '\n';
+    },
+    ontext(text) {
+      if (!skipped) out += text;
+    },
+    onclosetag(name) {
+      depth--;
+      if (SKIPPED.has(name)) skipped--;
+      else if (LINE_END.has(name)) out += '\n';
+    },
+  });
+  parser.end(html.slice(0, MAX_HTML_LENGTH));
+  return out.replace(/\u00a0/g, ' ');
 }
 
 /** The decoded fields of a parsed message. A mail with only an HTML part keeps its text without the tags. */

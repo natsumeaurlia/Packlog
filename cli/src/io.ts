@@ -31,6 +31,9 @@ export interface Io {
   connect(connection: Connection): Transport;
   /** Fetches a response as it is, for the downloads the JSON transport cannot carry. */
   fetch(connection: Connection, path: string): Promise<Response>;
-  /** Runs a program without a terminal to ask on, and waits for it. A captured run returns what it printed instead of showing it. */
-  run(program: string, args: readonly string[], capture: boolean): Ran;
+  /**
+   * Runs a program without a terminal to ask on, and waits for it. A captured run returns what it printed instead of
+   * showing it. `env` adds variables to the ones the program inherits.
+   */
+  run(program: string, args: readonly string[], capture: boolean, env?: Readonly<Record<string, string>>): Ran;
 }

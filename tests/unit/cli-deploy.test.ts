@@ -64,9 +64,17 @@ interface Deploy {
   calls: Call[];
 }
 
+/** What wrangler writes to its report file after each command that changes the Worker. */
+const REPORTS: Record<string, unknown> = {
+  deploy: { type: 'deploy', targets: ['https://tasklog.example.workers.dev', 'schedule: 0 * * * *'] },
+  'versions upload': { type: 'version-upload', version_id: 'version-2' },
+};
+
 interface Options {
   /** What wrangler answers, by the command it was given. Unlisted commands succeed. */
   wrangler?: Record<string, Ran>;
+  /** What wrangler writes to its report file, by command, in place of REPORTS. */
+  reports?: Record<string, unknown>;
   interactive?: boolean;
   answer?: string;
 }
@@ -88,7 +96,7 @@ async function deploy(argv: string[], options: Options = {}): Promise<Deploy> {
     ask: () => Promise.resolve(options.answer ?? ''),
     connect: refuse,
     fetch: refuse,
-    run(program, args) {
+    run(program, args, _capture, env) {
       assert.equal(program, 'npx');
       assert.deepEqual(args.slice(0, 2), ['--yes', 'wrangler@4.142.0']);
       const rest = args.slice(2);
@@ -96,7 +104,13 @@ async function deploy(argv: string[], options: Options = {}): Promise<Deploy> {
       const command = (at < 0 ? rest : rest.slice(0, at)).join(' ');
       const config = at < 0 ? undefined : (JSON.parse(fs.readFileSync(rest[at + 1], 'utf8')) as Record<string, unknown>);
       calls.push({ command, config });
-      return options.wrangler?.[command] ?? OK;
+      const ran = options.wrangler?.[command] ?? OK;
+      const report = (options.reports ?? REPORTS)[command];
+      if (ran.status === 0 && report !== undefined) {
+        assert.ok(env?.WRANGLER_OUTPUT_FILE_PATH, `${command} runs without a report file`);
+        fs.appendFileSync(env.WRANGLER_OUTPUT_FILE_PATH, `${JSON.stringify({ type: 'wrangler-session' })}\n${JSON.stringify(report)}\n`);
+      }
+      return ran;
     },
   };
   const code = await main(['deploy', ...argv], io);
@@ -106,6 +120,8 @@ async function deploy(argv: string[], options: Options = {}): Promise<Deploy> {
 const STATUS_COMMAND = 'deployments status --name tasklog --json';
 const VIEW_COMMAND = 'versions view version-1 --name tasklog --json';
 const MIGRATE = 'd1 migrations apply DB --remote';
+const UPLOAD = 'versions upload';
+const SWITCH = 'versions deploy version-2@100% --yes';
 const existing = (bindings: unknown[] = TASKLOG_BINDINGS) => ({ [STATUS_COMMAND]: STATUS, [VIEW_COMMAND]: view(bindings) });
 
 describe('tasklog deploy', () => {
@@ -130,16 +146,20 @@ describe('tasklog deploy', () => {
     assert.deepEqual(config.triggers, { crons: ['0 * * * *'] });
     assert.equal(config.keep_vars, true);
     assert.equal('account_id' in config, false);
-    assert.match(run.out, new RegExp(`Tasklog ${VERSION} をデプロイしました。最初に開いた人が管理者になります`));
+    assert.equal(
+      run.out,
+      `Tasklog ${VERSION} をデプロイしました。最初に登録した人が管理者になります。すぐに https://tasklog.example.workers.dev を開いて、管理者を登録してください。`
+    );
   });
 
   it('updates an install on the database and bucket it already uses, migrating before the upload', async () => {
     const run = await deploy(['--yes'], { wrangler: existing() });
 
     assert.equal(run.code, 0);
+    // No `wrangler deploy` here: it would turn workers.dev back on for an install that turned it off.
     assert.deepEqual(
       run.calls.map((call) => call.command),
-      [STATUS_COMMAND, VIEW_COMMAND, MIGRATE, 'deploy']
+      [STATUS_COMMAND, VIEW_COMMAND, MIGRATE, UPLOAD, SWITCH]
     );
     for (const call of run.calls.slice(2)) {
       assert.deepEqual(call.config!.d1_databases, [
@@ -199,6 +219,14 @@ describe('tasklog deploy', () => {
     assert.match(run.err, /デプロイを中止しました/);
   });
 
+  it('sends no traffic to a version it cannot identify', async () => {
+    const run = await deploy(['--yes'], { wrangler: existing(), reports: {} });
+
+    assert.equal(run.code, 1);
+    assert.equal(run.calls.at(-1)!.command, UPLOAD);
+    assert.match(run.err, /アップロードした版を読み取れませんでした/);
+  });
+
   it('asks before deploying at a terminal, and deploys nothing on any answer but yes', async () => {
     const declined = await deploy([], { wrangler: existing(), interactive: true, answer: 'n' });
     assert.equal(declined.code, 1);
@@ -207,7 +235,7 @@ describe('tasklog deploy', () => {
 
     const agreed = await deploy([], { wrangler: existing(), interactive: true, answer: 'y' });
     assert.equal(agreed.code, 0);
-    assert.equal(agreed.calls.length, 4);
+    assert.equal(agreed.calls.length, 5);
   });
 
   it('needs --yes away from a terminal', async () => {

@@ -22,6 +22,7 @@ const HELP = [
   '',
   '- Worker がなければ、Worker と D1・R2 を新しく作ります。',
   '- Worker があれば、いま使っている D1 と R2 のまま、マイグレーションを適用してから更新します。',
+  '  workers.dev・カスタムドメイン・ルートと cron の設定は変えません。',
   '',
   '例:',
   '  npx tasklog-cli@latest deploy',
@@ -54,8 +55,24 @@ interface Resources {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-function wrangler(io: Io, args: readonly string[], capture: boolean) {
-  return io.run('npx', ['--yes', WRANGLER, ...args], capture);
+/** Runs wrangler. With `report`, wrangler also appends what it did to that file, one JSON object per line. */
+function wrangler(io: Io, args: readonly string[], capture: boolean, report?: string): Ran {
+  return io.run('npx', ['--yes', WRANGLER, ...args], capture, report ? { WRANGLER_OUTPUT_FILE_PATH: report } : undefined);
+}
+
+/** The last thing of one kind that wrangler wrote to its report, or nothing when it wrote none. */
+function reported(report: string, type: string): Record<string, unknown> {
+  const lines = existsSync(report) ? readFileSync(report, 'utf8').split('\n').reverse() : [];
+  for (const line of lines) {
+    let entry: unknown;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (isRecord(entry) && entry.type === type) return entry;
+  }
+  return {};
 }
 
 /** What a captured wrangler run printed, as JSON. A failed run stops the deploy with wrangler's own words. */
@@ -180,21 +197,39 @@ export async function deploy(argv: readonly string[], io: Io): Promise<number> {
     const dir = mkdtempSync(path.join(tmpdir(), 'tasklog-deploy-'));
     try {
       const config = writeConfig(dir, server, shipped, name, resources);
-      const migrate = ['d1', 'migrations', 'apply', 'DB', '--remote', '--config', config];
-      const upload = ['deploy', '--config', config];
-      // An update migrates first, so the new code never meets the old schema. A new install has no database until the first upload.
-      for (const step of resources ? [migrate, upload] : [upload, migrate]) {
-        if (wrangler(io, step, false).status !== 0)
+      const report = path.join(dir, 'report.ndjson');
+      const step = (...args: string[]) => {
+        if (wrangler(io, [...args, '--config', config], false, report).status !== 0)
           throw new Stop('デプロイを中止しました。上の wrangler のエラーを確認して、もう一度実行してください');
+      };
+      const migrate = () => step('d1', 'migrations', 'apply', 'DB', '--remote');
+
+      if (resources) {
+        // An update migrates first, so the new code never meets the old schema.
+        migrate();
+        // `wrangler deploy` also resets how the Worker is reached: it turns workers.dev back on for someone who turned it
+        // off. Uploading a version and sending traffic to it leaves workers.dev, custom domains, routes and cron alone.
+        step('versions', 'upload');
+        const versionId = reported(report, 'version-upload').version_id;
+        if (typeof versionId !== 'string') throw new Stop('アップロードした版を読み取れませんでした。もう一度実行してください');
+        step('versions', 'deploy', `${versionId}@100%`, '--yes');
+        io.out(`Tasklog ${VERSION} に更新しました。`);
+      } else {
+        // A new install has no database until the first upload.
+        step('deploy');
+        migrate();
+        // wrangler prints the address hundreds of lines above, before the migrations.
+        const targets = reported(report, 'deploy').targets;
+        const url = (Array.isArray(targets) ? (targets as unknown[]) : []).find(
+          (target): target is string => typeof target === 'string' && target.startsWith('https://')
+        );
+        io.out(
+          `Tasklog ${VERSION} をデプロイしました。最初に登録した人が管理者になります。すぐに${url ? ` ${url} ` : '上の URL '}を開いて、管理者を登録してください。`
+        );
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-    io.out(
-      resources
-        ? `Tasklog ${VERSION} に更新しました。`
-        : `Tasklog ${VERSION} をデプロイしました。最初に開いた人が管理者になります。上の URL をすぐに開いて、管理者を登録してください。`
-    );
     return 0;
   } catch (err) {
     if (!(err instanceof Stop)) throw err;

@@ -2,6 +2,7 @@ import { defineHandler } from 'void';
 import { requireNonGuest } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
+import { bundleListsError } from '#server/import-bundle.ts';
 import { importTasklogBundle, linkBundleUsers, parseBundleUsers } from '#server/import-export.ts';
 import type { ImportedProject } from '#server/import-export.ts';
 import type { RequestBody } from '#server/types.ts';
@@ -19,6 +20,11 @@ export const POST = defineHandler(async (c) => {
   if (bundles.length === 0) return error('有効なTasklogエクスポートJSONを指定してください', 400);
   const choices = body.user_links && typeof body.user_links === 'object' ? body.user_links : {};
   try {
+    // Every project is checked before anyone is invited or any project is made.
+    for (const bundle of bundles) {
+      const listsError = bundleListsError(bundle);
+      if (listsError) return error(listsError, 400, 'IMPORT_FAILED');
+    }
     const links = await linkBundleUsers(
       env.DB,
       user,

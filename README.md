@@ -334,7 +334,7 @@ Void がリソース ID を記録した `void.lock.json` が生成された場�
 
 ### `bun run deploy` で運用中の場合
 
-- `npx tasklog-cli@latest deploy` で更新でき、シークレットとダッシュボードの変数は残ります。
+- `npx tasklog-cli@latest deploy` で更新でき、シークレットとダッシュボードで追加した変数は残ります（`WORKERS_AI_MODEL` は同梱の値に戻ります）。
 - `email.from` や AI Search などビルドにないバインディングがあると、`tasklog-cli` は Worker を更新せずに止まります。その場合は `bun run deploy` を使います。
 - `tasklog-cli` で更新後に `bun run deploy` へ戻すときは、`void.config.ts` の `cloudflare` に `routes`（カスタムドメインとルート、なければ `[]`）・`workers_dev`・`preview_urls` を書きます（ないと Void が止めます）。
 

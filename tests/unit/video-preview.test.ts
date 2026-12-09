@@ -314,6 +314,15 @@ describe('attachment download with Range', () => {
     }
   });
 
+  it('plays a video stored with parameters inline under its bare type', async () => {
+    const download = await uploaded('clip.webm', 'video/webm;codecs=vp9');
+    const res = await download('bytes=0-3');
+    assert.equal(res.status, 206);
+    assert.equal(res.data, '0123');
+    assert.equal(res.headers.get('Content-Type'), 'video/webm');
+    assert.equal(res.headers.get('Content-Disposition'), "inline; filename*=UTF-8''clip.webm");
+  });
+
   it('serves an .mp4 stored as application/octet-stream inline as video/mp4', async () => {
     const download = await uploaded('upload.mp4', 'application/octet-stream');
     const res = await download();

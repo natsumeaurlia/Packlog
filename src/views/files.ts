@@ -1,5 +1,106 @@
-import { api, state, esc, toast, formatDateTime, optionsHtml, ICONS } from '../api.ts';
+import '../css/share.css';
+import { api, state, esc, toast, formatDateTime, optionsHtml, ICONS, openModal, copyText } from '../api.ts';
 import type { ApiData } from '../api.ts';
+
+const sharesPath = (projectKey: string) => `/api/projects/${encodeURIComponent(projectKey)}/files/shares`;
+
+function showShareUrl(url: string, withPassword: boolean): void {
+  const body = `
+    <div class="share-modal-body">
+      <div class="share-url-box">
+        <strong style="font-size:12px;color:#334155;">共有URL</strong>
+        <div class="share-url-row">
+          <input class="form-control" readonly value="${esc(url)}" aria-label="共有URL" />
+          <button type="button" class="btn btn-sm" id="fshare-copy">${ICONS.copy} コピー</button>
+        </div>
+        <div class="text-xs text-muted">このURLは今だけ表示されます。閉じると再表示できません。${withPassword ? 'パスワードは別の方法で伝えてください。' : ''}</div>
+      </div>
+    </div>
+  `;
+  openModal('共有リンクを作成しました', body, (dlg) => {
+    dlg.querySelector<HTMLElement>('#fshare-copy')!.onclick = () => void copyText(url, '共有URLをコピーしました');
+  });
+}
+
+function openShareCreateDialog(projectKey: string, files: ApiData[]): void {
+  const body = `
+    <div class="share-modal-body">
+      <div>
+        <div class="form-label">共有するファイル（${files.length} 件）</div>
+        <div class="text-sm">${files.map((f) => esc(f.filename)).join('<br>')}</div>
+      </div>
+      <div class="share-toggle-list">
+        <label class="share-toggle-item"><input type="radio" name="fshare-access" value="open" checked /><span>リンクを知っている全員</span></label>
+        <label class="share-toggle-item"><input type="radio" name="fshare-access" value="password" /><span>パスワードを知っている人</span></label>
+        <input class="form-control" type="password" id="fshare-password" placeholder="パスワード（8〜128文字）" maxlength="128" autocomplete="new-password" hidden />
+      </div>
+      <div class="share-modal-actions">
+        <button type="button" class="btn btn-sm" id="fshare-cancel">閉じる</button>
+        <button type="button" class="btn btn-primary btn-sm" id="fshare-create">${ICONS.link} 共有リンクを作成</button>
+      </div>
+    </div>
+  `;
+  openModal('共有リンクを作成', body, (dlg, close) => {
+    const password = dlg.querySelector<HTMLInputElement>('#fshare-password')!;
+    const locked = () => dlg.querySelector<HTMLInputElement>('input[name="fshare-access"]:checked')!.value === 'password';
+    dlg.querySelectorAll<HTMLInputElement>('input[name="fshare-access"]').forEach((radio) => {
+      radio.onchange = () => {
+        password.hidden = !locked();
+      };
+    });
+    dlg.querySelector<HTMLElement>('#fshare-cancel')!.onclick = close;
+    const create = dlg.querySelector<HTMLButtonElement>('#fshare-create')!;
+    create.onclick = async () => {
+      const withPassword = locked();
+      create.disabled = true;
+      try {
+        const created = await api(sharesPath(projectKey), {
+          method: 'POST',
+          body: { attachment_ids: files.map((f) => f.id), ...(withPassword ? { password: password.value } : {}) },
+        });
+        // A new dialog, so the URL still shows when the person closed this one while it was being created.
+        showShareUrl(`${location.origin}/${created.share_path}`, withPassword);
+      } catch (err) {
+        create.disabled = false;
+        toast((err as Error).message, 'error');
+      }
+    };
+  });
+}
+
+function openShareListDialog(projectKey: string): void {
+  openModal('共有リンク', '<div class="share-modal-body text-sm text-muted">読み込み中です...</div>', (dlg) => {
+    const body = dlg.querySelector<HTMLElement>('.modal-body')!;
+    const render = async () => {
+      const { links } = await api(sharesPath(projectKey));
+      const rows = links.map(
+        (l: ApiData) => `
+          <tr>
+            <td class="text-xs text-muted">#${l.id}</td>
+            <td class="text-sm">${l.filenames.map((name: string) => esc(name)).join('<br>') || '<span class="text-muted">（ファイルは削除されました）</span>'}</td>
+            <td class="text-sm">${l.has_password ? `${ICONS.lock} パスワード` : 'リンクを知っている全員'}</td>
+            <td class="text-xs text-muted">${esc(l.created_by_name || '')}<br>${esc(formatDateTime(l.created_at).slice(0, 16))}</td>
+            <td><button type="button" class="btn btn-xs share-btn-danger" data-unshare="${l.id}">${ICONS.trash} 削除</button></td>
+          </tr>
+        `
+      );
+      body.innerHTML = `
+        <div class="share-modal-body">
+          ${rows.length ? `<table class="data-table"><tbody>${rows.join('')}</tbody></table>` : '<div class="empty-state">共有リンクはまだありません</div>'}
+        </div>
+      `;
+      body.querySelectorAll<HTMLElement>('[data-unshare]').forEach((btn) => {
+        btn.onclick = async () => {
+          if (!confirm('この共有リンクを削除しますか？URLを知っている人も開けなくなります。')) return;
+          await api(`${sharesPath(projectKey)}/${btn.dataset.unshare}`, { method: 'DELETE' });
+          toast('共有リンクを削除しました');
+          await render();
+        };
+      });
+    };
+    render().catch((err: Error) => toast(err.message, 'error'));
+  });
+}
 
 function fileBadgeHtml(filename: string | null | undefined, isFolder: boolean): string {
   if (isFolder) {
@@ -28,6 +129,7 @@ export async function renderFiles(container: HTMLElement, projectKey: string) {
   let searchQ = '';
   let uploaderId = '';
   let selectedIds = new Set<number>();
+  const canShare = !(state.user?.role === 'guest' || meta?.project?.my_role === 'guest');
 
   async function load() {
     const q = new URLSearchParams({ folder: currentFolder });
@@ -57,6 +159,7 @@ export async function renderFiles(container: HTMLElement, projectKey: string) {
           <button type="button" class="btn btn-xs file-act-rename" ${selectedIds.size !== 1 ? 'disabled' : ''}>名前を変更</button>
           <button type="button" class="btn btn-xs file-act-delete" ${selectedIds.size === 0 ? 'disabled' : ''}>削除</button>
           <button type="button" class="btn btn-xs file-act-download" ${selectedIds.size === 0 ? 'disabled' : ''}>ダウンロード</button>
+          ${canShare ? `<button type="button" class="btn btn-xs file-act-share" ${selectedIds.size === 0 ? 'disabled' : ''}>${ICONS.link} 共有リンクを作成</button>` : ''}
         </div>
       </div>
     `;
@@ -67,6 +170,7 @@ export async function renderFiles(container: HTMLElement, projectKey: string) {
           <div class="bl-section-head">
             <div style="font-size:15px;font-weight:700;">${crumbHtml}</div>
             <div class="flex gap-2">
+              ${canShare ? `<button type="button" class="btn-pill" id="file-share-links">${ICONS.link} 共有リンク</button>` : ''}
               <button type="button" class="btn-pill" id="file-new-folder">${ICONS.folderPlus} 新しいフォルダ</button>
               <label class="btn-pill" style="cursor:pointer;">
                 ${ICONS.filePlus} 新しいファイル
@@ -263,6 +367,19 @@ export async function renderFiles(container: HTMLElement, projectKey: string) {
         if (files.length < selectedIds.size) toast('選択中のフォルダはダウンロードの対象外です');
       };
     });
+
+    container.querySelectorAll<HTMLElement>('.file-act-share').forEach((btn) => {
+      btn.onclick = () => {
+        const chosen = items.filter((x: ApiData) => selectedIds.has(x.id));
+        if (chosen.some((x: ApiData) => x.is_folder)) {
+          toast('フォルダは共有できません。ファイルだけを選択してください', 'error');
+          return;
+        }
+        openShareCreateDialog(projectKey, chosen);
+      };
+    });
+    const shareLinks = container.querySelector<HTMLElement>('#file-share-links');
+    if (shareLinks) shareLinks.onclick = () => openShareListDialog(projectKey);
 
     // Create folder & upload
     container.querySelector<HTMLElement>('#file-new-folder')!.onclick = async () => {

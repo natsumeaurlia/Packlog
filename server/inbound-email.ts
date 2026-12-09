@@ -34,7 +34,8 @@ function htmlToText(html: string): string {
     if (out.length > MAX_TEXT_LENGTH) parser.pause();
   };
   const parser = new Parser({
-    onopentag(name) {
+    // By name alone: `onopentag` would have the parser collect every attribute first.
+    onopentagname(name) {
       if (++depth > MAX_DEPTH) parser.pause();
       if (SKIPPED.has(name)) skipped++;
       else if (name === 'br') add('\n');

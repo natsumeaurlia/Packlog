@@ -513,8 +513,8 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
                 ['ボール持ち', renderBallPillHtml(i)],
                 ['カテゴリー', esc(i.category_name || '')],
                 ['マイルストーン', esc(i.milestone_name || '')],
-                ['予定時間', i.estimated_hours != null ? `${i.estimated_hours} h` : ''],
-                ['実績時間', i.actual_hours != null ? `${i.actual_hours} h` : ''],
+                ['予定時間', i.estimated_hours != null ? `${esc(i.estimated_hours)} h` : ''],
+                ['実績時間', i.actual_hours != null ? `${esc(i.actual_hours)} h` : ''],
                 ['完了理由', i.resolution_id != null ? esc(state.resolutions.find((r) => r.id === i.resolution_id)?.name || '') : ''],
               ] as [string, string][]
             )

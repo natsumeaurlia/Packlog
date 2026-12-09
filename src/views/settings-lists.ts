@@ -68,7 +68,7 @@ function formColor(form: HTMLFormElement): string {
 export function bindSettingsLists(container: HTMLElement, projectKey: string, meta: ApiData, refresh: () => Promise<void>) {
   const base = `/api/projects/${encodeURIComponent(projectKey)}`;
 
-  /** Saves a change and draws the tab again, except after a refused form, which stays open with what was typed. */
+  /** A refused form is not drawn again, so it stays open with what was typed. */
   async function patch(path: string, body: Record<string, unknown>, fromForm = false): Promise<void> {
     try {
       await api(`${base}${path}`, { method: 'PATCH', body });

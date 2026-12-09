@@ -446,7 +446,7 @@ export async function applyIssueUpdate(
   // Emptying a date takes its time off even when the time read empty: another request may have set one since. Only a
   // time that changed from what was read goes into the change log.
   for (const { date, time } of DATE_TIME_PAIRS) {
-    const emptied = textBody[date] !== undefined && String(textBody[date] ?? '') === '';
+    const emptied = textBody[date] !== undefined && String(textBody[date] || '') === '';
     if (emptied && pendingChanges.some((ch) => ch.field === date) && !pendingChanges.some((ch) => ch.field === time)) {
       updates.push(`${time} = ''`);
     }

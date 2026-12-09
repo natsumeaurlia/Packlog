@@ -22,8 +22,9 @@ export function isTimeOfDay(value: unknown): value is string {
   return typeof value === 'string' && TIME_RE.test(value);
 }
 
+/** As the issue writes store a date: false and 0 as no date too. */
 function isEmptyDate(date: unknown): boolean {
-  return String(date ?? '') === '';
+  return String(date || '') === '';
 }
 
 /** `undefined` when the time was not sent, '' to take it off, or the time. Anything else is `INVALID_TIME`. */

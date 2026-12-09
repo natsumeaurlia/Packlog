@@ -89,6 +89,10 @@ describe('issue times', () => {
     assert.equal(noDate.status, 400);
     assert.equal(noDate.data.error.code, 'TIME_WITHOUT_DATE');
     assert.equal(noDate.data.error.message, '開始時刻を付けるには開始日を入力してください');
+    // A date of false or 0 is saved as no date, so it carries no time either.
+    for (const due_date of [false, 0]) {
+      assert.equal((await create({ due_date, due_time: '09:30' })).data.error?.code, 'TIME_WITHOUT_DATE', String(due_date));
+    }
 
     const issue = (await create({})).data.issue;
     const later = await patch(issue.issue_key, { due_time: '18:00' });
@@ -117,6 +121,10 @@ describe('issue times', () => {
       ['期限日', '2026-12-13', '未設定'],
       ['期限時刻', '18:00', '未設定'],
     ]);
+
+    const zero = (await create({ due_date: '2026-12-12', due_time: '18:00' })).data.issue.issue_key;
+    assert.equal((await patch(zero, { due_date: 0 })).status, 200);
+    assert.deepEqual([stored(zero).due_date, stored(zero).due_time], ['', '']);
 
     const offTime = await patch(key, { start_time: '' });
     assert.deepEqual(stored(key), { start_date: '2026-12-02', start_time: '', due_date: '', due_time: '' });

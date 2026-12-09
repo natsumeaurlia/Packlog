@@ -34,15 +34,11 @@ export function parseCategoryIds(body: RequestBody): { ids: number[] | undefined
           : [];
   if (raw === undefined) return { ids: undefined, error: null };
   if (!Array.isArray(raw)) return { ids: null, error: 'カテゴリーはカテゴリーIDの配列で指定してください' };
-  const ids: number[] = [];
-  for (const item of raw) {
-    const n = Number(item);
-    if (item === null || item === '' || !Number.isInteger(n) || n <= 0) {
-      return { ids: null, error: 'カテゴリーには正しいカテゴリーIDを指定してください' };
-    }
-    if (!ids.includes(n)) ids.push(n);
+  const ids = raw.map(Number);
+  if (raw.some((item, i) => item === null || item === '' || !Number.isInteger(ids[i]) || ids[i] <= 0)) {
+    return { ids: null, error: 'カテゴリーには正しいカテゴリーIDを指定してください' };
   }
-  return { ids, error: null };
+  return { ids: [...new Set(ids)], error: null };
 }
 
 /**

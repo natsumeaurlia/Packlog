@@ -7,6 +7,7 @@ import * as categoriesRoute from '../../routes/api/projects/[key]/categories/ind
 import * as bulkRoute from '../../routes/api/projects/[key]/issues/bulk.ts';
 import * as issuesRoute from '../../routes/api/projects/[key]/issues/index.ts';
 import * as searchIssuesRoute from '../../routes/api/search/issues.ts';
+import { parseCategoryIds } from '../../server/categories.ts';
 import type { Env } from '../../server/types.ts';
 import { createMemoryDb, holdNextWrite, seededApiKey } from '../helpers/memory-db.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
@@ -216,6 +217,13 @@ describe('multiple categories per issue', () => {
     assert.equal(deletedLast.status, 200);
     const cleared = sqlite.prepare('SELECT category_id FROM issues WHERE id = ?').get(id) as { category_id: number | null };
     assert.equal(cleared.category_id, null);
+  });
+
+  it('reads as many category ids as a request body holds in well under a second', () => {
+    const ids = Array.from({ length: 290_000 }, (_, i) => i + 1);
+    const started = performance.now();
+    assert.equal(parseCategoryIds({ category_ids: [...ids, 1] }).ids?.length, ids.length);
+    assert.ok(performance.now() - started < 1000);
   });
 
   it('takes the no-category values older callers send as no category, on create, edit and bulk edit', async () => {

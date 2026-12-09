@@ -16,8 +16,8 @@ export interface InboundEmail {
   text: string;
 }
 
-/** HTML past this length is not read: the body keeps 10,000 characters, and markup takes far more room than text. */
-const MAX_HTML_LENGTH = 200_000;
+/** Text past this length is not read: the body keeps 10,000 characters of it. The markup before it has no limit. */
+const MAX_TEXT_LENGTH = 200_000;
 /** Tags nested past this depth are not read: the parser searches its open tags for every end tag, and no real mail nests this deep. */
 const MAX_DEPTH = 500;
 /** `title` and not `head`: a document may leave `</head>` out, and the parser then keeps `head` open over the body. */
@@ -29,22 +29,26 @@ function htmlToText(html: string): string {
   let out = '';
   let skipped = 0;
   let depth = 0;
+  const add = (text: string) => {
+    out += text;
+    if (out.length > MAX_TEXT_LENGTH) parser.pause();
+  };
   const parser = new Parser({
     onopentag(name) {
       if (++depth > MAX_DEPTH) parser.pause();
       if (SKIPPED.has(name)) skipped++;
-      else if (name === 'br') out += '\n';
+      else if (name === 'br') add('\n');
     },
     ontext(text) {
-      if (!skipped) out += text;
+      if (!skipped) add(text);
     },
     onclosetag(name) {
       depth--;
       if (SKIPPED.has(name)) skipped--;
-      else if (LINE_END.has(name)) out += '\n';
+      else if (LINE_END.has(name)) add('\n');
     },
   });
-  parser.end(html.slice(0, MAX_HTML_LENGTH));
+  parser.end(html);
   return out.replace(/\u00a0/g, ' ');
 }
 

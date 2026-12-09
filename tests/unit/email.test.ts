@@ -281,17 +281,20 @@ describe('inbound email', () => {
     assert.equal(description(), '送信元: sato@tasklog.example\n\nipt>二行目\n三行目\n a <> b');
   });
 
-  it('reads the body of a whole HTML document without its title, with or without </head> and <body>', async () => {
+  it('reads the visible body of an HTML document, whatever markup comes before it', async () => {
     const { env, sqlite } = await seededEnv();
     const harness = createInboundTestHarness({ routes: { _default: inboundHandler }, env, slug: null });
     const documents = [
       '<!doctype html><html><head><title>件名</title><style>p { color: red }</style></head><body><p>見える本文</p></body></html>',
+      // No </head> and no <body>.
       '<!doctype html><html><head><title>件名</title><p>見える本文</p></html>',
+      `<!--${'x'.repeat(300_000)}--><p>見える本文</p>`,
+      `<img src="data:image/png;base64,${'A'.repeat(300_000)}"><p>見える本文</p>`,
     ];
     for (const html of documents) {
       await harness.deliver({ from: 'sato@tasklog.example', to: 'TASK@tasklog.example.com', subject: 'HTML 文書', html });
       const { description } = sqlite.prepare('SELECT description FROM issues ORDER BY id DESC LIMIT 1').get() as { description: string };
-      assert.equal(description, '送信元: sato@tasklog.example\n\n見える本文', html);
+      assert.equal(description, '送信元: sato@tasklog.example\n\n見える本文', html.slice(0, 60));
     }
   });
 

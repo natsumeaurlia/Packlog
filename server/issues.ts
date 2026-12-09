@@ -618,6 +618,11 @@ export async function applyIssueUpdate(
       const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
       return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
     }
+    // A time whose date another edit emptied meanwhile is not written (`timeSetSql`), so it is not logged either.
+    for (const { time } of DATE_TIME_PAIRS) {
+      const at = changeLog.findIndex((ch) => ch.field === time);
+      if (at !== -1 && saved[time] !== String(textBody[time] || '')) changeLog.splice(at, 1);
+    }
     updated = saved;
   }
   if (body.description !== undefined) {

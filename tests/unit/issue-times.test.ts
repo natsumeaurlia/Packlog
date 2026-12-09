@@ -183,7 +183,7 @@ describe('issue times', () => {
   });
 
   it('leaves no time on a date another edit emptied while a time-only edit was under way', async () => {
-    const { DB, app, admin, create, patch, stored } = await workspace();
+    const { DB, app, admin, create, patch, stored, changes } = await workspace();
     // The issue form sends the date it read along with the time, so an unchanged date counts as left alone.
     for (const edit of [{ due_time: '09:00' }, { due_date: '2026-12-12', due_time: '09:00' }]) {
       const { issue_key: key } = (await create({ due_date: '2026-12-12' })).data.issue;
@@ -192,8 +192,10 @@ describe('issue times', () => {
       await hold.parked;
       assert.equal((await patch(key, { due_date: '' })).status, 200);
       hold.release();
-      assert.equal((await timeOnly).status, 200);
+      const answer = await timeOnly;
+      assert.equal(answer.status, 200);
       assert.deepEqual([stored(key).due_date, stored(key).due_time], ['', ''], JSON.stringify(edit));
+      assert.deepEqual(changes(answer), [], JSON.stringify(edit));
     }
     const { issue_key: key } = (await create({})).data.issue;
 

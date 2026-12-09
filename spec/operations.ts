@@ -87,7 +87,7 @@ const P_CHECKLIST: Fields = { issue, checklist: id('チェックリスト（課�
 const P_CHECKLIST_ITEM: Fields = { issue, item: id('チェックリストの項目（課題詳細の checklists[].items[].id）') };
 const checklistItemFields: Fields = {
   checked: bool('完了にする'),
-  assignee_id: lk('integer', '担当者（null で未設定）', 'user', 'assignee'),
+  assignee_id: lk('integer', '担当者（0 で未設定）', 'user', 'assignee'),
   start_date: str('開始日（YYYY-MM-DD。空文字で未設定）'),
   due_date: str('期限日（YYYY-MM-DD。空文字で未設定）'),
   start_time: str('開始時刻（HH:MM。開始日があるときだけ。空文字で外す）'),

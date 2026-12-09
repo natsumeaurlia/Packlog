@@ -231,6 +231,14 @@ describe('tasklog CLI: commands', () => {
     assert.equal(result.err, '全 40 件のうち 2 件を表示しています');
   });
 
+  it('clears the assignee of a checklist item with the value its help names', async () => {
+    const help = await run(['issue', 'checklist', 'edit-item', '--help']);
+    assert.match(help.out, /--assignee .*担当者（0 で未設定）/);
+    const cleared = await run(['issue', 'checklist', 'edit-item', 'TASK-1', '5', '--assignee', '0']);
+    assert.equal(cleared.code, 0, cleared.err);
+    assert.deepEqual(cleared.requests.at(-1)?.body, { assignee_id: 0 });
+  });
+
   it('takes the project from -p, from a leading argument, or from the default', async () => {
     const paths = async (argv: string[], env: Record<string, string> = {}) =>
       (await run(argv, { env, respond: listIssues })).requests.map((request) => request.path);

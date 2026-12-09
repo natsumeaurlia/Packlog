@@ -8,7 +8,7 @@ import { csvEscape, error, json } from '#server/http.ts';
 import { PRIORITY_MAP, RESOLUTION_MAP } from '#server/issues.ts';
 import { buildFtsQuery, containsLikePattern, ensureSearchIndexBackfilled } from '#server/jp-search.ts';
 import { visibleInternalSql, visibleProjects } from '#server/projects.ts';
-import { DUE_TIME_ORDER } from '#server/time-of-day.ts';
+import { CSV_TIME_COLUMNS, DUE_TIME_ORDER } from '#server/time-of-day.ts';
 import type { AuthUser, IssueRow } from '#server/types.ts';
 
 type SqlValue = string | number;
@@ -406,6 +406,9 @@ async function csvResponse(
         `SELECT ${HIT_BASE_COLUMNS}, i.description ${FROM} ${DETAIL_JOINS} ${attSortJoin} WHERE ${filter.where} ORDER BY ${order.orderBy}`
       )
       .bind(...filter.params),
+    db
+      .prepare(`SELECT DISTINCT name FROM custom_fields WHERE project_id IN (SELECT i.project_id ${FROM} WHERE ${filter.where})`)
+      .bind(...filter.params),
   ];
   if (withComments) {
     const commentVis = visibleInternalSql(user, 'i.project_id', 'cm.is_internal');
@@ -430,13 +433,16 @@ async function csvResponse(
 
   const commentsByIssue = new Map<number, string[]>();
   if (withComments) {
-    for (const cm of batchRes[1].results as CommentLine[]) {
+    for (const cm of batchRes[2].results as CommentLine[]) {
       const lines = commentsByIssue.get(cm.issue_id) ?? [];
       lines.push(`${cm.created_at.replace(/-/g, '/')} ${cm.author ?? ''}\n${cm.content}`);
       commentsByIssue.set(cm.issue_id, lines);
     }
   }
   const commentColumns = Math.max(0, ...[...commentsByIssue.values()].map((lines) => lines.length));
+  // An import gives a column named like a custom field to that field, so each time goes under a name no field here has.
+  const fieldNames = new Set((batchRes[1].results as { name: string }[]).map((f) => f.name));
+  const [startTime, dueTime] = Object.values(CSV_TIME_COLUMNS).map((names) => names.find((name) => !fieldNames.has(name)) ?? names[0]);
 
   const header = [
     'キー',
@@ -460,8 +466,8 @@ async function csvResponse(
     '親課題',
     ...Array.from({ length: commentColumns }, (_, n) => `コメント${n + 1}`),
     // Last, so a reader that takes the columns by position finds the others where they were.
-    '開始時刻',
-    '期限時刻',
+    startTime,
+    dueTime,
   ];
   const rows = issues.map((r) => {
     const comments = commentsByIssue.get(r.id) ?? [];

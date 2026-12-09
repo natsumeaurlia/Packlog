@@ -4,7 +4,7 @@ import { apiContext } from '#server/context.ts';
 import { RESOLUTIONS } from '#server/db.ts';
 import { json, error, parseBody, nowSql } from '#server/http.ts';
 import { checkCustomFields, PRIORITY_MAP } from '#server/issues.ts';
-import { isTimeOfDay } from '#server/time-of-day.ts';
+import { CSV_TIME_COLUMNS, isTimeOfDay } from '#server/time-of-day.ts';
 import type { CustomFieldValues } from '#server/issues.ts';
 import { requireProject } from '#server/projects.ts';
 import { parseCsvRows } from '../../../../../importers/csv.ts';
@@ -27,12 +27,6 @@ const COLUMNS = {
   estimated: ['予定時間', 'Estimated Hours', 'estimated_hours'],
   actual: ['実績時間', 'Actual Hours', 'actual_hours'],
   parent: ['親課題', '親課題キー', 'Parent Issue', 'parent_issue_key'],
-};
-
-/** The time columns, read after the custom fields so a custom field with the same name keeps its column. */
-const TIME_COLUMNS = {
-  startTime: ['開始時刻', 'Start Time', 'start_time'],
-  dueTime: ['期限時刻', 'Due Time', 'due_time'],
 };
 
 /** `2024/1/5` or `2024-01-05 10:00` as `2024-01-05`; null when the text is not a date. */
@@ -100,9 +94,10 @@ export const POST = defineHandler(async (c) => {
   const resolutionIds = new Map(RESOLUTIONS.map((r) => [r.name, r.id]));
   const fieldColumns = cfRows.map((f) => ({ field: f, at: header.indexOf(f.name) })).filter((f) => f.at !== -1);
   const fieldAt = new Set(fieldColumns.map((f) => f.at));
+  // The time columns are read after the custom fields, so a custom field with the same name keeps its column.
   const timeCol = Object.fromEntries(
-    Object.entries(TIME_COLUMNS).map(([k, names]) => [k, header.findLastIndex((h, i) => names.includes(h) && !fieldAt.has(i))])
-  ) as Record<keyof typeof TIME_COLUMNS, number>;
+    Object.entries(CSV_TIME_COLUMNS).map(([k, names]) => [k, header.findLastIndex((h, i) => names.includes(h) && !fieldAt.has(i))])
+  ) as Record<keyof typeof CSV_TIME_COLUMNS, number>;
 
   // Values that cannot be used are left empty and reported once per column and value.
   const unmatched = new Map<string, number>();

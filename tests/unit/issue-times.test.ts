@@ -349,6 +349,25 @@ describe('issue times', () => {
     assert.deepEqual(Object.values(JSON.parse(row.custom_fields_json)), ['午前']);
   });
 
+  it('imports the times of a search CSV back as times in a project whose custom fields are named like the time columns', async () => {
+    const { app, admin, create, sqlite } = await workspace();
+    const project = sqlite.prepare("SELECT id FROM projects WHERE project_key = 'TASK'").get() as { id: number };
+    sqlite
+      .prepare(
+        "INSERT INTO custom_fields (project_id, name, field_type, options_json) VALUES (?, '開始時刻', 'number', '[]'), (?, '期限時刻', 'text', '[]')"
+      )
+      .run(project.id, project.id);
+    const times = { start_date: '2026-12-01', start_time: '09:30', due_date: '2026-12-12', due_time: '18:00' };
+    assert.equal((await create({ summary: '往復する時刻', ...times })).status, 201);
+    const csv = await app.request(`/api/search/issues?projectId=${project.id}&keyword=往復する時刻&format=csv`, { headers: admin });
+    const res = await app.request('/api/projects/TASK/import/csv', { method: 'POST', headers: admin, body: { csv: csv.data } });
+    assert.deepEqual([res.status, res.data.imported, res.data.warnings], [201, 1, []], JSON.stringify(res.data));
+    const copy = sqlite
+      .prepare("SELECT start_time, due_time, custom_fields_json FROM issues WHERE summary = '往復する時刻' ORDER BY id DESC")
+      .get();
+    assert.deepEqual({ ...(copy as object) }, { start_time: '09:30', due_time: '18:00', custom_fields_json: '{}' });
+  });
+
   it('carries the times of issues and checklist items through a bundle, and imports a bundle without them', async () => {
     const { app, admin, create, sqlite } = await workspace();
     const { issue_key: key } = (await create({ summary: '束の課題', due_date: '2026-12-12', due_time: '18:00' })).data.issue;

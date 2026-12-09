@@ -16,6 +16,12 @@ export const DATE_TIME_PAIRS = [
   { date: 'due_date', time: 'due_time', label: '期限' },
 ] as const;
 
+/** The CSV column names of the start and due times. */
+export const CSV_TIME_COLUMNS = {
+  startTime: ['開始時刻', 'Start Time', 'start_time'],
+  dueTime: ['期限時刻', 'Due Time', 'due_time'],
+};
+
 const INVALID_TIME: TimeError = { code: 'INVALID_TIME', message: '時刻は HH:MM の形式で入力してください（例: 09:30）' };
 
 export function isTimeOfDay(value: unknown): value is string {

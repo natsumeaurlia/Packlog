@@ -1,6 +1,7 @@
 import { parseCookies, error, nowSql } from './http.ts';
 import { checkIpRestriction, evaluateIpRestriction } from './ip-guard.ts';
 import { ssoReady } from './sso.ts';
+import { constantTimeEqual } from './totp.ts';
 import type { AuthUser, Env, OrgSettingsRow, SessionRow, UserRole } from './types.ts';
 
 const enc = new TextEncoder();
@@ -60,13 +61,7 @@ export async function verifyPassword(password: string, storedHash: string | null
     keyMaterial,
     256
   );
-  const actualHex = toHex(bits);
-  if (actualHex.length !== expectedHex.length) return false;
-  let diff = 0;
-  for (let i = 0; i < actualHex.length; i++) {
-    diff |= actualHex.charCodeAt(i) ^ expectedHex.charCodeAt(i);
-  }
-  return diff === 0;
+  return constantTimeEqual(toHex(bits), expectedHex);
 }
 
 export async function verifyHmacSha256(
@@ -78,13 +73,7 @@ export async function verifyHmacSha256(
   const sigHex = signatureHeader.replace(/^sha256=/, '').trim();
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const mac = await crypto.subtle.sign('HMAC', key, enc.encode(payloadText));
-  const expected = toHex(mac);
-  if (expected.length !== sigHex.length) return false;
-  let diff = 0;
-  for (let i = 0; i < expected.length; i++) {
-    diff |= expected.charCodeAt(i) ^ sigHex.charCodeAt(i);
-  }
-  return diff === 0;
+  return constantTimeEqual(toHex(mac), sigHex);
 }
 
 export type AuthMethod = SessionRow['auth_method'];

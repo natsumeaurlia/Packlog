@@ -6,7 +6,7 @@ import { JSDOM } from 'jsdom';
 // Computed paths keep the root type check out of the client code, which has its own tsconfig with the DOM types.
 const markdownModulePath = '../../src/markdown.ts';
 const diagramModulePath = '../../src/mermaid-diagram.ts';
-const { renderMarkdown } = await import(markdownModulePath);
+const { drawDiagram, renderMarkdown } = await import(markdownModulePath);
 
 const { window } = new JSDOM('<!doctype html><html><body></body></html>');
 const purify = createDOMPurify(window);
@@ -19,12 +19,11 @@ Object.assign(window.SVGElement.prototype, {
 });
 
 let diagramSvg: (svg: string) => { outerHTML: string };
-let renderDiagram: (code: unknown) => Promise<void>;
 
 beforeAll(async () => {
   for (const key of BROWSER_GLOBALS) Object.assign(globalThis, { [key]: window[key] });
   Object.assign(createDOMPurify, purify);
-  ({ diagramSvg, renderDiagram } = await import(diagramModulePath));
+  ({ diagramSvg } = await import(diagramModulePath));
 });
 
 afterAll(() => {
@@ -32,11 +31,21 @@ afterAll(() => {
   for (const key of Object.keys(purify)) Reflect.deleteProperty(createDOMPurify, key);
 });
 
-async function draw(source: string) {
-  const host = window.document.createElement('div');
+function block(source: string) {
+  const host = window.document.body.appendChild(window.document.createElement('div'));
   const code = host.appendChild(window.document.createElement('pre')).appendChild(window.document.createElement('code'));
   code.textContent = source;
-  await renderDiagram(code);
+  return { host, code };
+}
+
+async function draw(source: string) {
+  const { host, code } = block(source);
+  await drawDiagram(code);
+  host.remove();
+  return drawn(host);
+}
+
+function drawn(host: ReturnType<typeof block>['host']) {
   const img = host.querySelector('img');
   return {
     host,
@@ -130,5 +139,82 @@ describe('Mermaid diagrams in Markdown', () => {
       '<pre><code>flowchart LR\n  A --&gt;\n  ??? broken (((</code></pre><p class="text-sm text-muted">Mermaid の図を表示できません: Parse error on line 3:</p>'
     );
     assert.equal(window.document.body.innerHTML, '');
+  });
+
+  it('refuses every way of giving a diagram an image, which loads while it is drawn', async () => {
+    const url = 'https://images.example/a.png';
+    const sources = [
+      `flowchart LR\n  A@{ img: "${url}" }`,
+      `graph TD\n  A@{ 'img': ${url}, label: x }`,
+      `flowchart LR\n  A@{ "\\x69mg": "${url}" }`,
+      `flowchart LR\n  A@{\n    label: x\n    img: ${url}\n  }`,
+      `flowchart-elk LR\n  A@{ img: "${url}" } --> B`,
+      `swimlane-beta LR\n  subgraph Lane\n    A@{ img: "${url}" }\n  end`,
+      `sequenceDiagram\n  participant A\n  properties A: {"icon": "${url}"}\n  A->>A: hi`,
+      `sequenceDiagram\n  participant A\n  properties A: {"\\u0069con": "${url}"}\n  A->>A: hi`,
+    ];
+    for (const source of sources) {
+      const { img, error } = await draw(source);
+      assert.equal(img, null, source);
+      assert.equal(error, 'Mermaid の図を表示できません: 画像や数式を含む図は表示できません', source);
+    }
+    assert.ok((await draw('flowchart LR\n  A@{ shape: rect, label: "img" } --> B[icon]')).img);
+  });
+
+  it('refuses KaTeX, whose HTML labels load images while drawn and are dropped from the image', async () => {
+    const img = '<img src="https://images.example/a.png">';
+    const sources = [
+      `classDiagram\n  class A["$$x^2$$ ${img}"]`,
+      `sequenceDiagram\n  A->>B: $$x^2$$ ${img}`,
+      `sequenceDiagram\n  participant A@{ "type": "participant", "alias": "\\x24\\x24x^2\\x24\\x24 ${img}" }\n  A->>A: hi`,
+    ];
+    for (const source of sources) {
+      const katex = await draw(source);
+      assert.equal(katex.img, null, source);
+      assert.equal(katex.error, 'Mermaid の図を表示できません: 画像や数式を含む図は表示できません', source);
+    }
+    assert.ok((await draw('flowchart LR\n  A[$5] --> B[$x$]')).img);
+  });
+
+  it('refuses a text over maxTextSize before parsing it, even when comments make up the length', async () => {
+    const padded = await draw(`flowchart LR\n  A@{ img: "https://images.example/a.png" }\n%% ${'x'.repeat(50_000)}`);
+    assert.equal(padded.img, null);
+    assert.equal(padded.error, 'Mermaid の図を表示できません: 図が長すぎます');
+  });
+
+  it('draws only the blocks still on the page when their turn comes', async () => {
+    let finishFirst = () => {};
+    const first = block('flowchart LR\n  A[First]');
+    const old = block('flowchart LR\n  A[OldVersion]');
+    const current = block('flowchart LR\n  A[NewVersion]');
+    drawDiagram(first.code, () => new Promise<void>((r) => (finishFirst = r)).then(() => import(diagramModulePath)));
+    drawDiagram(old.code);
+    const done = drawDiagram(current.code);
+    await new Promise((r) => setTimeout(r));
+    old.host.remove();
+    finishFirst();
+    await done;
+    first.host.remove();
+    current.host.remove();
+    assert.equal(old.host.innerHTML, '<pre><code>flowchart LR\n  A[OldVersion]</code></pre>');
+    assert.ok(drawn(current.host).svg?.includes('NewVersion'));
+  });
+
+  it('skips a block that leaves the page while its renderer loads', async () => {
+    const gone = block('flowchart LR\n  A[GoneVersion]');
+    await drawDiagram(gone.code, () => {
+      gone.host.remove();
+      return import(diagramModulePath);
+    });
+    assert.equal(gone.host.innerHTML, '<pre><code>flowchart LR\n  A[GoneVersion]</code></pre>');
+  });
+
+  it('shows the reason when the renderer cannot be loaded, and still draws the blocks after it', async () => {
+    const failed = block('flowchart LR\n  A --> B');
+    drawDiagram(failed.code, () => Promise.reject(new Error('Failed to fetch dynamically imported module')));
+    const next = await draw('flowchart LR\n  A --> B');
+    failed.host.remove();
+    assert.equal(drawn(failed.host).error, 'Mermaid の図を表示できません: Failed to fetch dynamically imported module');
+    assert.ok(next.img);
   });
 });

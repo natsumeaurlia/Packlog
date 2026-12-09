@@ -30,11 +30,25 @@ marked.use({
 });
 marked.use(videoEmbedExtension);
 
+let drawing = Promise.resolve();
+
+export function drawDiagram(code: Element, load = () => import('./mermaid-diagram.ts')) {
+  // One diagram at a time, so the page check in renderDiagram happens at the block's own turn.
+  drawing = drawing
+    .then(() => load())
+    .then((m) => m.renderDiagram(code))
+    .catch((err: Error) => {
+      const textContent = `Mermaid の図を表示できません: ${err.message.split('\n')[0]}`;
+      (code.closest('pre') ?? code).after(Object.assign(document.createElement('p'), { className: 'text-sm text-muted', textContent }));
+    });
+  return drawing;
+}
+
 if (typeof document !== 'undefined') {
   new MutationObserver(() => {
     for (const code of document.querySelectorAll('code.language-mermaid')) {
       code.classList.remove('language-mermaid');
-      import('./mermaid-diagram.ts').then((m) => m.renderDiagram(code));
+      drawDiagram(code);
     }
   }).observe(document.documentElement, { childList: true, subtree: true });
 }

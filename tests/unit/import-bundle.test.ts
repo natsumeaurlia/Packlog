@@ -368,10 +368,10 @@ describe('importing a Tasklog JSON bundle', () => {
       categories: [cats[0].name, cats[1].name].sort(),
     });
 
-    // A bundle written before the export put the primary into the lists, with both lists empty.
+    // A bundle written before the export put the primary into the lists, with both lists empty and no category refs.
     const earlier = await copyOf(
       'EARLY',
-      bundle.issues.map((i) => (i.key_id === older.key_id ? { ...i, assignee_refs: [], category_names: [] } : i))
+      bundle.issues.map((i) => (i.key_id === older.key_id ? { ...i, assignee_refs: [], category_names: [], category_refs: undefined } : i))
     );
     assert.deepEqual(earlier(older.key_id), {
       assignee: userId('sato'),

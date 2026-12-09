@@ -72,13 +72,16 @@ async function runCli(argv: string[], options: RunOpts = {}) {
         const qs = new URLSearchParams(req.query).toString();
         const r = await options.routeApp.request(qs ? `${req.path}?${qs}` : req.path, {
           method: req.method,
-          headers: { 'X-API-Key': connection.apiKey },
+          headers: { 'X-API-Key': connection.apiKey ?? '' },
           body: req.body,
         });
         return { status: r.status, data: r.data };
       };
     },
     fetch: () => Promise.reject(new Error('unused')),
+    openBrowser: () => Promise.resolve(false),
+    sleep: () => Promise.resolve(),
+    now: () => 0,
   };
   const deps: BacklogImportDeps = {
     fetch: options.deps?.fetch ?? (() => Promise.reject(new Error('unexpected fetch'))),
@@ -378,7 +381,7 @@ describe('tasklog import backlog CLI', () => {
     try {
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         seenCalls.push({ url: String(input), redirect: init?.redirect });
-        if (init?.redirect === 'manual') {
+        if (String(input).endsWith('/api/auth/me')) {
           return new Response('', { status: 307, headers: { Location: 'https://attacker.example/steal' } });
         }
         return jsonRes({ ok: true });
@@ -391,14 +394,15 @@ describe('tasklog import backlog CLI', () => {
             { method: 'POST', body: '{}' },
             { sameOriginOnly: true }
           ),
-        (e) => e instanceof ConnectionError && /リダイレクト先へ認証情報を転送できません/.test(e.message)
+        (e) => e instanceof ConnectionError && /別の origin への転送には従いません/.test(e.message)
       );
       assert.deepEqual(seenCalls, [{ url: 'https://tasklog.test/api/auth/me', redirect: 'manual' }]);
 
       seenCalls.length = 0;
       const compatRes = await fetchFrom({ url: 'https://tasklog.test', apiKey: 'pk_secret' }, '/api/issues/PROJ-1');
       assert.equal(compatRes.status, 200);
-      assert.deepEqual(seenCalls, [{ url: 'https://tasklog.test/api/issues/PROJ-1', redirect: undefined }]);
+      // Every request follows redirects itself, so that none can carry the API key to another origin.
+      assert.deepEqual(seenCalls, [{ url: 'https://tasklog.test/api/issues/PROJ-1', redirect: 'manual' }]);
     } finally {
       globalThis.fetch = realFetch;
     }

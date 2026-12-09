@@ -1,9 +1,9 @@
 import type { Transport } from '../../spec/client.ts';
 
-/** The server a command talks to, and the API key it talks with. */
+/** The server a command talks to, and the API key it talks with. Signing in talks to it without one. */
 export interface Connection {
   url: string;
-  apiKey: string;
+  apiKey?: string;
 }
 
 /** Everything a command reaches outside the process, so that a test can stand in for the terminal and the server. */
@@ -28,4 +28,11 @@ export interface Io {
   connect(connection: Connection, options?: { sameOriginOnly?: boolean }): Transport;
   /** Fetches a response as it is, for the downloads the JSON transport cannot carry. */
   fetch(connection: Connection, path: string): Promise<Response>;
+  /** Sends a request as it is, for the uploads the JSON transport cannot carry. */
+  fetch(connection: Connection, path: string, init: RequestInit, options?: { sameOriginOnly?: boolean }): Promise<Response>;
+  /** Opens a web page in the browser of this machine. Answers whether a browser was started. */
+  openBrowser(url: string): Promise<boolean>;
+  sleep(ms: number): Promise<void>;
+  /** Milliseconds on a clock that only moves forward, for deadlines. */
+  now(): number;
 }

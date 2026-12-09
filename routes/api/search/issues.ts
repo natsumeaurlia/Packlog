@@ -440,9 +440,9 @@ async function csvResponse(
     }
   }
   const commentColumns = Math.max(0, ...[...commentsByIssue.values()].map((lines) => lines.length));
-  // An import gives a column named like a custom field to that field, so each time goes under a name no field here has.
+  // An import gives a column named like a custom field to that field, so each time goes under a name no field here has, or is left out.
   const fieldNames = new Set((batchRes[1].results as { name: string }[]).map((f) => f.name));
-  const [startTime, dueTime] = Object.values(CSV_TIME_COLUMNS).map((names) => names.find((name) => !fieldNames.has(name)) ?? names[0]);
+  const [startTime, dueTime] = Object.values(CSV_TIME_COLUMNS).map((names) => names.filter((name) => !fieldNames.has(name)).slice(0, 1));
 
   const header = [
     'キー',
@@ -466,8 +466,8 @@ async function csvResponse(
     '親課題',
     ...Array.from({ length: commentColumns }, (_, n) => `コメント${n + 1}`),
     // Last, so a reader that takes the columns by position finds the others where they were.
-    startTime,
-    dueTime,
+    ...startTime,
+    ...dueTime,
   ];
   const rows = issues.map((r) => {
     const comments = commentsByIssue.get(r.id) ?? [];
@@ -492,8 +492,8 @@ async function csvResponse(
       csvDate(r.updated_at),
       r.parent_issue_key ?? '',
       ...Array.from({ length: commentColumns }, (_, n) => comments[n] ?? ''),
-      r.start_time,
-      r.due_time,
+      ...startTime.map(() => r.start_time),
+      ...dueTime.map(() => r.due_time),
     ];
   });
   const body = [header, ...rows].map((cells) => cells.map(csvEscape).join(',')).join('\r\n');

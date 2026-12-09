@@ -331,7 +331,7 @@ describe('issue times', () => {
     ]);
   });
 
-  it('leaves a custom field named like a time column to that field, and says so', async () => {
+  it('leaves a custom field named like a time column to that field', async () => {
     const { app, admin, sqlite } = await workspace();
     const project = sqlite.prepare("SELECT id FROM projects WHERE project_key = 'TASK'").get() as { id: number };
     sqlite
@@ -340,9 +340,7 @@ describe('issue times', () => {
     const csv = ['件名,開始日,開始時刻', '項目の時刻,2026-12-01,午前'].join('\n');
     const res = await app.request('/api/projects/TASK/import/csv', { method: 'POST', headers: admin, body: { csv } });
     assert.equal(res.status, 201, JSON.stringify(res.data));
-    assert.deepEqual(res.data.warnings, [
-      '「開始時刻」列はカスタム属性として読みました。標準の開始時刻として読むには、列名を Start Time / start_time のうちカスタム属性と重ならない名前に変えてください',
-    ]);
+    assert.deepEqual(res.data.warnings, []);
     const row = sqlite.prepare("SELECT start_time, custom_fields_json FROM issues WHERE summary = '項目の時刻'").get() as {
       start_time: string;
       custom_fields_json: string;
@@ -370,7 +368,7 @@ describe('issue times', () => {
     assert.deepEqual({ ...(copy as object) }, { start_time: '09:30', due_time: '18:00', custom_fields_json: '{}' });
   });
 
-  it('warns that a time column went to a custom field when the fields of the projects searched take every name it can have', async () => {
+  it('leaves a time out of a search CSV when the custom fields of the projects searched take every name it can have', async () => {
     const { app, admin, sqlite } = await workspace();
     const keys = ['TASK', 'WEB', 'MKT'];
     const ids = keys.map((key) => (sqlite.prepare('SELECT id FROM projects WHERE project_key = ?').get(key) as { id: number }).id);
@@ -391,16 +389,12 @@ describe('issue times', () => {
       assert.equal(res.status, 201, JSON.stringify(res.data));
     }
     const query = ids.map((id) => `projectId=${id}`).join('&');
-    const csv = await app.request(`/api/search/issues?${query}&keyword=三つの時刻&format=csv`, { headers: admin });
-    const res = await app.request('/api/projects/TASK/import/csv', { method: 'POST', headers: admin, body: { csv: csv.data } });
-    assert.equal(res.status, 201, JSON.stringify(res.data));
-    assert.deepEqual(
-      res.data.warnings.filter((w: string) => w.includes('カスタム属性として読みました')),
-      [
-        '「開始時刻」列はカスタム属性として読みました。標準の開始時刻として読むには、列名を Start Time / start_time のうちカスタム属性と重ならない名前に変えてください',
-        '「期限時刻」列はカスタム属性として読みました。標準の期限時刻として読むには、列名を Due Time / due_time のうちカスタム属性と重ならない名前に変えてください',
-      ]
-    );
+    const csv: string = (await app.request(`/api/search/issues?${query}&keyword=三つの時刻&format=csv`, { headers: admin })).data;
+    assert.deepEqual(csv.slice(1).split('\r\n')[0].split(',').slice(-2), ['更新日', '親課題']);
+    const res = await app.request('/api/projects/TASK/import/csv', { method: 'POST', headers: admin, body: { csv } });
+    assert.deepEqual([res.status, res.data.imported, res.data.warnings], [201, 3, []], JSON.stringify(res.data));
+    const untouched = sqlite.prepare("SELECT COUNT(*) AS n FROM issues WHERE summary = '三つの時刻' AND custom_fields_json = '{}'").get();
+    assert.deepEqual({ ...(untouched as object) }, { n: 6 });
   });
 
   it('carries the times of issues and checklist items through a bundle, and imports a bundle without them', async () => {

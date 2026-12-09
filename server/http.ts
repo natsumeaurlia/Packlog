@@ -129,3 +129,14 @@ export function safeJsonParse(str: unknown, fallback: any): any {
     return fallback;
   }
 }
+
+/** The values of `rows` grouped by their `key` field, each group in the order of the rows. */
+export function groupBy<R, K extends keyof R, V>(rows: readonly R[], key: K, value: (row: R) => V): Map<R[K], V[]> {
+  const out = new Map<R[K], V[]>();
+  for (const row of rows) {
+    const group = out.get(row[key]);
+    if (group) group.push(value(row));
+    else out.set(row[key], [value(row)]);
+  }
+  return out;
+}

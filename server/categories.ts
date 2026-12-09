@@ -1,4 +1,5 @@
 import { UNGUARDED, type WriteGuard } from './db.ts';
+import { groupBy } from './http.ts';
 import type { RequestBody } from './types.ts';
 
 /** One category of an issue, as the issue payloads carry it. `color` is empty for a category without one. */
@@ -107,15 +108,8 @@ export function attachCategories<T extends { id: number; category_id?: number | 
   issues: T[],
   rows: readonly CategoryHydrationRow[]
 ): (T & IssueCategoryHydration)[] {
-  const byIssue = new Map<number, IssueCategory[]>();
-  for (const row of rows) {
-    let list = byIssue.get(row.issue_id);
-    if (!list) {
-      list = [];
-      byIssue.set(row.issue_id, list);
-    }
-    if (!list.some((c) => c.id === row.id)) list.push({ id: row.id, name: row.name, color: row.color });
-  }
+  // The statement's UNION already gives each category of an issue once.
+  const byIssue = groupBy(rows, 'issue_id', ({ id, name, color }): IssueCategory => ({ id, name, color }));
   return issues.map((issue) => {
     const list = byIssue.get(issue.id) ?? [];
     const primary = list.findIndex((c) => c.id === issue.category_id);

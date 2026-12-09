@@ -174,6 +174,16 @@ describe('tasklog import jooto: options', () => {
     assert.equal(readJson(beside).format, 'tasklog-export-v1');
   });
 
+  it('stops before writing the WAL, shared memory or journal not there yet when their name differs only in case', async () => {
+    const folder = path.join(scratch, 'no-wal-cased');
+    unpack(folder);
+    for (const name of ['EXPORT.SQLITE-WAL', 'export.SQLITE-SHM', 'Export.sqlite-Journal']) {
+      const out = path.join(folder, name);
+      await usage([folder, '-p', '開発 Alpha', '-o', out], /出力先が入力のファイルと同じです/);
+      assert.equal(fs.existsSync(out), false);
+    }
+  });
+
   it('stops before writing over the user map it reads', async () => {
     const map = path.join(scratch, 'map-and-out.json');
     const text = JSON.stringify({ 'name:山田 太郎': null });

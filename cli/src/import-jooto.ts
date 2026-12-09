@@ -170,7 +170,8 @@ function placeOf(file: string): string {
  * Stops before anything is written when the output is a file the run reads, by any path that leads to it: an input
  * file, the user map, or the `export.sqlite` with the WAL and journal beside it, README or an attachment file of an
  * unpacked export. A file there now is matched by what it is, so a hard link to it is too; the WAL and journal, which
- * SQLite may make while the run reads, are matched by their place even when they are not there yet.
+ * SQLite may make while the run reads, are matched by their place even when they are not there yet. That place is
+ * compared without regard to case, as a file system that ignores case makes `EXPORT.SQLITE-WAL` the WAL.
  */
 async function checkNotInput(out: string, inputs: readonly string[]): Promise<void> {
   const target = statSync(out, { throwIfNoEntry: false });
@@ -179,7 +180,9 @@ async function checkNotInput(out: string, inputs: readonly string[]): Promise<vo
     for (const file of isDirectory(input) ? await folderFilesRead(input) : [input]) {
       const read = statSync(file, { throwIfNoEntry: false });
       const same =
-        read && target ? (read.dev === target.dev && read.ino === target.ino) || realpathSync(file) === place : placeOf(file) === place;
+        read && target
+          ? (read.dev === target.dev && read.ino === target.ino) || realpathSync(file) === place
+          : placeOf(file).toLowerCase() === place.toLowerCase();
       if (same) throw new UsageError(`出力先が入力のファイルと同じです: ${out}（${file}）。別のファイル名を指定してください`);
     }
   }

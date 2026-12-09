@@ -10,7 +10,8 @@ export const POST = defineHandler(async (c) => {
   const { denied, issue } = await requireIssue(c);
   if (denied) return denied;
 
-  const title = parseChecklistTitle(await parseBody(request));
+  // Spread, as `parseBody` passes a JSON null through.
+  const title = parseChecklistTitle({ ...(await parseBody(request)) });
   if (title.error !== null) return error(title.error, 400);
   const [created, listRes] = await env.DB.batch([
     env.DB.prepare(

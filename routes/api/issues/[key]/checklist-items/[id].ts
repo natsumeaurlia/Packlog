@@ -25,7 +25,8 @@ export const PATCH = defineHandler(async (c) => {
   const { denied, issue } = await requireIssue(c);
   if (denied) return denied;
 
-  const body = await parseBody(request);
+  // Spread, as `parseBody` passes a JSON null through.
+  const body = { ...(await parseBody(request)) };
   const fields = parseChecklistItemFields(body, false);
   if (fields.error !== null) return error(fields.error, 400);
   const { set, assigneeId } = fields.value;

@@ -137,6 +137,7 @@ describe('issue checklists', () => {
     const base = `/api/issues/${issue.issue_key}`;
 
     assert.equal((await app.request(`${base}/checklists`, { method: 'POST', headers: admin, body: { title: '  ' } })).status, 400);
+    assert.equal((await app.request(`${base}/checklists`, { method: 'POST', headers: admin, body: null })).status, 400);
     const list = await app.request(`${base}/checklists`, { method: 'POST', headers: admin, body: { title: '一覧' } });
     const listId = list.data.checklist.id as number;
     const items = `${base}/checklists/${listId}/items`;
@@ -148,6 +149,7 @@ describe('issue checklists', () => {
 
     const item = await app.request(items, { method: 'POST', headers: admin, body: { content: '項目' } });
     const itemId = item.data.item.id as number;
+    assert.equal((await app.request(`${base}/checklist-items/${itemId}`, { method: 'PATCH', headers: admin, body: null })).status, 200);
     const otherBase = `/api/issues/${other.issue_key}`;
     assert.equal(
       (await app.request(`${otherBase}/checklist-items/${itemId}`, { method: 'PATCH', headers: admin, body: { checked: true } })).status,

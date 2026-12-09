@@ -49,7 +49,7 @@ function htmlToText(html: string): string {
     },
   });
   parser.end(html);
-  return out.replace(/\u00a0/g, ' ');
+  return out.slice(0, MAX_TEXT_LENGTH).replace(/\u00a0/g, ' ');
 }
 
 /** The decoded fields of a parsed message. A mail with only an HTML part keeps its text without the tags. */

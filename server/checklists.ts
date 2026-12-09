@@ -1,3 +1,4 @@
+import * as v from 'valibot';
 import { parseBoolFlag } from './projects.ts';
 import type { IssueChecklistItemRow, IssueChecklistRow, RequestBody } from './types.ts';
 
@@ -42,7 +43,7 @@ export const CHECKLIST_COUNT_COLUMNS =
 
 const TITLE_MAX = 255;
 const CONTENT_MAX = 1000;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DATE_OR_BLANK_RE = /^(\d{4}-\d{2}-\d{2})?$/;
 
 /** One statement that reads every checklist of an issue with its items, so the issue detail batch can carry it. */
 export function checklistsStatement(db: D1Database, issueId: number): D1PreparedStatement {
@@ -99,97 +100,68 @@ export async function readChecklists(db: D1Database, issueId: number): Promise<C
 
 type Parsed<T> = { error: string; value?: undefined } | { error: null; value: T };
 
-/** A required, trimmed text of at most `max` characters. */
-function requiredText(value: unknown, max: number, emptyError: string, longError: string): Parsed<string> {
-  const text = String(value ?? '').trim();
-  if (!text) return { error: emptyError };
-  if (text.length > max) return { error: longError };
-  return { error: null, value: text };
+/** `input` is one field, or a body spread into an object: a body that is not an object carries no fields. */
+function parsed<S extends v.GenericSchema>(schema: S, input: unknown): Parsed<v.InferOutput<S>> {
+  const result = v.safeParse(schema, input);
+  return result.success ? { error: null, value: result.output } : { error: result.issues[0].message };
 }
 
-function dateField(value: unknown, label: string): Parsed<string> {
-  const text = value == null ? '' : String(value).trim();
-  if (text && !DATE_RE.test(text)) return { error: `${label}には YYYY-MM-DD 形式の日付を入力してください` };
-  return { error: null, value: text };
-}
+/** Any value as trimmed text, a missing one as empty. */
+const Text = v.pipe(
+  v.unknown(),
+  v.transform((value) => String(value ?? '').trim())
+);
+const Title = v.pipe(
+  Text,
+  v.nonEmpty('チェックリスト名を入力してください'),
+  v.maxLength(TITLE_MAX, `チェックリスト名は${TITLE_MAX}文字以内で入力してください`)
+);
+const Content = v.pipe(
+  Text,
+  v.nonEmpty('項目の内容を入力してください'),
+  v.maxLength(CONTENT_MAX, `項目の内容は${CONTENT_MAX}文字以内で入力してください`)
+);
+const dateOf = (label: string) => v.pipe(Text, v.regex(DATE_OR_BLANK_RE, `${label}には YYYY-MM-DD 形式の日付を入力してください`));
+const Position = v.message(
+  v.pipe(v.unknown(), v.transform(Number), v.integer(), v.minValue(0)),
+  '並び順には 0 以上の整数を指定してください'
+);
+/** Null, an empty string and 0 all clear the assignee. */
+const Assignee = v.pipe(
+  v.unknown(),
+  v.transform((raw) => (raw === null || raw === '' || raw === 0 ? null : Number(raw))),
+  v.nullable(v.message(v.pipe(v.number(), v.integer(), v.minValue(1)), '担当者のIDが正しくありません'))
+);
 
-function positionField(value: unknown): Parsed<number> {
-  const n = Number(value);
-  if (!Number.isInteger(n) || n < 0) return { error: '並び順には 0 以上の整数を指定してください' };
-  return { error: null, value: n };
-}
+const ChecklistPatch = v.partial(v.object({ title: Title, position: Position }));
+const ItemPatch = v.partial(
+  v.object({
+    content: Content,
+    checked: v.pipe(
+      v.unknown(),
+      v.transform((value) => (parseBoolFlag(value) ? 1 : 0))
+    ),
+    start_date: dateOf('開始日'),
+    due_date: dateOf('期限日'),
+    position: Position,
+    assignee_id: Assignee,
+  })
+);
+/** A new item needs its content: a missing one is read as empty, and refused as empty. */
+const NewItem = v.object({ ...ItemPatch.entries, content: v.optional(Content, '') });
 
-export function parseChecklistTitle(body: RequestBody): Parsed<string> {
-  return requiredText(
-    body.title,
-    TITLE_MAX,
-    'チェックリスト名を入力してください',
-    `チェックリスト名は${TITLE_MAX}文字以内で入力してください`
-  );
-}
+export const parseChecklistTitle = (body: RequestBody) => parsed(Title, body.title);
 
 /** The columns a checklist PATCH sets, from the fields the body carries. */
-export function parseChecklistPatch(body: RequestBody): Parsed<Record<string, string | number>> {
-  const set: Record<string, string | number> = {};
-  if (body.title !== undefined) {
-    const title = parseChecklistTitle(body);
-    if (title.error !== null) return title;
-    set.title = title.value;
-  }
-  if (body.position !== undefined) {
-    const position = positionField(body.position);
-    if (position.error !== null) return position;
-    set.position = position.value;
-  }
-  return { error: null, value: set };
-}
+export const parseChecklistPatch = (body: RequestBody) => parsed(ChecklistPatch, { ...body });
 
 /**
  * The columns a checklist item create or PATCH sets, from the fields the body carries. `requireContent` makes
  * `content` mandatory, as it is on create. The assignee is returned apart so the caller can check membership.
  */
-export function parseChecklistItemFields(
-  body: RequestBody,
-  requireContent: boolean
-): Parsed<{ set: Record<string, string | number | null>; assigneeId: number | null | undefined }> {
-  const set: Record<string, string | number | null> = {};
-  if (requireContent || body.content !== undefined) {
-    const content = requiredText(
-      body.content,
-      CONTENT_MAX,
-      '項目の内容を入力してください',
-      `項目の内容は${CONTENT_MAX}文字以内で入力してください`
-    );
-    if (content.error !== null) return content;
-    set.content = content.value;
-  }
-  if (body.checked !== undefined) set.checked = parseBoolFlag(body.checked) ? 1 : 0;
-  for (const [field, label] of [
-    ['start_date', '開始日'],
-    ['due_date', '期限日'],
-  ] as const) {
-    if (body[field] === undefined) continue;
-    const date = dateField(body[field], label);
-    if (date.error !== null) return date;
-    set[field] = date.value;
-  }
-  if (body.position !== undefined) {
-    const position = positionField(body.position);
-    if (position.error !== null) return position;
-    set.position = position.value;
-  }
-  let assigneeId: number | null | undefined;
-  if (body.assignee_id !== undefined) {
-    const raw = body.assignee_id;
-    if (raw === null || raw === '' || raw === 0) assigneeId = null;
-    else {
-      const n = Number(raw);
-      if (!Number.isInteger(n) || n <= 0) return { error: '担当者のIDが正しくありません' };
-      assigneeId = n;
-    }
-    set.assignee_id = assigneeId;
-  }
-  return { error: null, value: { set, assigneeId } };
+export function parseChecklistItemFields(body: RequestBody, requireContent: boolean) {
+  const set = parsed(requireContent ? NewItem : ItemPatch, { ...body });
+  return set.error === null ? { error: null, value: { set: set.value, assigneeId: set.value.assignee_id } } : set;
 }
 
 /** Statement checking whether `userId` may be named on an item of the project: a member of it, or a space admin. */

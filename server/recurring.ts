@@ -282,8 +282,8 @@ const intBetween = (min: number, max: number, message: string) =>
   v.pipe(v.number(message), v.integer(message), v.minValue(min, message), v.maxValue(max, message));
 const optionalId = (message: string) => v.pipe(numberOr(null), v.nullable(intBetween(1, Infinity, message)));
 
-/** A rule as a request may set it. The first field that fails, in this order, gives the error message. */
-const RecurringInput = v.object({
+/** A rule as a request may set it, in two parts. The first field that fails, in this order, gives the error message. */
+const RuleBasics = v.object({
   name: v.pipe(trimmed, v.minLength(1, 'ルール名を入力してください'), v.maxLength(120, 'ルール名は120文字以内で入力してください')),
   summary_template: v.pipe(
     trimmed,
@@ -297,6 +297,8 @@ const RecurringInput = v.object({
   ),
   frequency: v.pipe(trimmed, v.picklist(RECURRING_FREQUENCIES, '繰り返し頻度は daily / weekly / monthly のいずれかを指定してください')),
   interval_value: v.pipe(numberOr(NaN), intBetween(1, 52, '間隔は1から52の整数で指定してください')),
+});
+const RuleDetails = v.object({
   day_of_week: v.nullable(v.pipe(numberOr(1), intBetween(0, 6, '曜日は0（日曜）から6（土曜）の整数で指定してください'))),
   day_of_month: v.nullable(v.pipe(numberOr(1), intBetween(1, 31, '実行日は1から31の整数で指定してください'))),
   run_hour: v.pipe(numberOr(NaN), intBetween(0, 23, '実行時刻は0から23の整数で指定してください')),
@@ -316,7 +318,7 @@ const RecurringInput = v.object({
     v.transform((raw) => (raw ? 1 : 0))
   ),
 });
-export type ValidatedRecurringInput = v.InferOutput<typeof RecurringInput>;
+export type ValidatedRecurringInput = v.InferOutput<typeof RuleBasics> & v.InferOutput<typeof RuleDetails>;
 
 /** The value each field of a new rule has before the request sets it. */
 const NEW_RULE = {
@@ -345,14 +347,17 @@ export function parseRecurringInput(
   existing: RecurringIssueRow | null
 ): { error: string; input: null } | { error: null; input: ValidatedRecurringInput } {
   const raw = { ...NEW_RULE, ...existing, ...body };
-  const frequency = String(raw.frequency).trim();
+  const basics = v.safeParse(RuleBasics, raw, { abortEarly: true });
+  if (!basics.success) return { error: basics.issues[0].message, input: null };
+  const { frequency } = basics.output;
   // A rule keeps only the day its frequency uses. `null` skips the check, and an empty value becomes Monday or the 1st.
   const days = {
     day_of_week: frequency === 'weekly' ? (raw.day_of_week ?? '') : null,
     day_of_month: frequency === 'monthly' ? (raw.day_of_month ?? '') : null,
   };
-  const parsed = v.safeParse(RecurringInput, { ...raw, ...days }, { abortEarly: true });
-  return parsed.success ? { error: null, input: parsed.output } : { error: parsed.issues[0].message, input: null };
+  const details = v.safeParse(RuleDetails, { ...raw, ...days }, { abortEarly: true });
+  if (!details.success) return { error: details.issues[0].message, input: null };
+  return { error: null, input: { ...basics.output, ...details.output } };
 }
 
 /** Verifies referenced issue type, category, milestone, and assignee belong to `projectId`. */

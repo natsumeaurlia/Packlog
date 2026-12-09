@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.0.0](https://github.com/natsumeaurlia/Tasklog/compare/v2.2.0...v3.0.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* streamline project migration around portable JSON and CSV ([#28](https://github.com/natsumeaurlia/Tasklog/issues/28))
+
+### Features
+
+* **cli:** deploy and update Tasklog with `tasklog deploy` ([#33](https://github.com/natsumeaurlia/Tasklog/issues/33)) ([19659b5](https://github.com/natsumeaurlia/Tasklog/commit/19659b517131b48f035d7b62b151ee9b1716c437))
+* **cli:** publish the CLI to npm as tasklog-cli ([#32](https://github.com/natsumeaurlia/Tasklog/issues/32)) ([720a015](https://github.com/natsumeaurlia/Tasklog/commit/720a015a1496d8b2b8d14564e8aef44315f0fcae))
+* streamline project migration around portable JSON and CSV ([#28](https://github.com/natsumeaurlia/Tasklog/issues/28)) ([439f4e5](https://github.com/natsumeaurlia/Tasklog/commit/439f4e515b57d3c706d5f02c14032843615e9d3c))
+
 ## [2.2.0](https://github.com/natsumeaurlia/Tasklog/compare/v2.1.0...v2.2.0) (2026-12-08)
 
 

@@ -116,8 +116,20 @@ export const GET = defineHandler(async (c) => {
     env.DB.prepare(
       'SELECT id, name, start_date, release_due_date FROM milestones WHERE project_id = ? AND archived = 0 ORDER BY release_due_date ASC, id ASC'
     ).bind(project.id),
-    env.DB.prepare('SELECT id, name FROM categories WHERE project_id = ? ORDER BY display_order ASC, name ASC, id ASC').bind(project.id),
-    // Single covering index scan across `idx_issues_proj_stats` computes status, milestone, and category stats together.
+    // Each category counts the issues that list it as well as those whose primary category it is, as the issue filter does.
+    env.DB.prepare(
+      `SELECT c.id, c.name, COUNT(x.id) AS total_count, COUNT(CASE WHEN s.is_closed = 1 THEN 1 END) AS closed_count
+         FROM categories c
+         LEFT JOIN (
+           SELECT i.id, ic.category_id, i.status_id FROM issues i JOIN issue_categories ic ON ic.issue_id = i.id WHERE i.project_id = ?1
+           UNION SELECT id, category_id, status_id FROM issues WHERE project_id = ?1
+         ) x ON x.category_id = c.id
+         LEFT JOIN statuses s ON s.id = x.status_id
+        WHERE c.project_id = ?1
+        GROUP BY c.id
+        ORDER BY c.display_order ASC, c.name ASC, c.id ASC`
+    ).bind(project.id),
+    // Single covering index scan across `idx_issues_proj_stats` computes status and milestone stats and the uncategorized count.
     env.DB.prepare(
       'SELECT status_id, milestone_id, category_id, COUNT(*) as cnt FROM issues WHERE project_id = ? GROUP BY status_id, milestone_id, category_id'
     ).bind(project.id),
@@ -159,7 +171,6 @@ export const GET = defineHandler(async (c) => {
   const closedStatusIds = new Set(rawStatuses.filter((s) => s.is_closed === 1).map((s) => s.id));
   const statusTotals = new Map<number, number>();
   const milestoneTotals = new Map<number, { total: number; closed: number }>();
-  const categoryTotals = new Map<number, { total: number; closed: number }>();
   const uncategorized: Counts = { total_count: 0, closed_count: 0 };
 
   for (const row of issueAggRes.results as IssueStatAggRow[]) {
@@ -172,12 +183,7 @@ export const GET = defineHandler(async (c) => {
       if (isClosed) cur.closed += cnt;
       milestoneTotals.set(row.milestone_id, cur);
     }
-    if (row.category_id !== null) {
-      const cur = categoryTotals.get(row.category_id) || { total: 0, closed: 0 };
-      cur.total += cnt;
-      if (isClosed) cur.closed += cnt;
-      categoryTotals.set(row.category_id, cur);
-    } else {
+    if (row.category_id === null) {
       uncategorized.total_count += cnt;
       if (isClosed) uncategorized.closed_count += cnt;
     }
@@ -190,10 +196,7 @@ export const GET = defineHandler(async (c) => {
       return { ...m, total_count: counts?.total || 0, closed_count: counts?.closed || 0 };
     }
   );
-  const categoryStats: CategoryStat[] = (categoriesRes.results as Pick<CategoryRow, 'id' | 'name'>[]).map((cat) => {
-    const counts = categoryTotals.get(cat.id);
-    return { ...cat, total_count: counts?.total || 0, closed_count: counts?.closed || 0 };
-  });
+  const categoryStats = categoriesRes.results as CategoryStat[];
 
   const burndown = project.chart_enabled ? await buildBurndown(env.DB, rawStatuses, msList) : null;
 

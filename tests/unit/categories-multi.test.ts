@@ -4,6 +4,7 @@ import { seedDemoDataIfEmpty } from '../../db/seed.ts';
 import * as issueRoute from '../../routes/api/issues/[key]/index.ts';
 import * as categoryRoute from '../../routes/api/projects/[key]/categories/[id].ts';
 import * as categoriesRoute from '../../routes/api/projects/[key]/categories/index.ts';
+import * as homeRoute from '../../routes/api/projects/[key]/home.ts';
 import * as bulkRoute from '../../routes/api/projects/[key]/issues/bulk.ts';
 import * as issuesRoute from '../../routes/api/projects/[key]/issues/index.ts';
 import * as searchIssuesRoute from '../../routes/api/search/issues.ts';
@@ -26,6 +27,7 @@ async function workspace() {
       '/api/projects/:key/issues/bulk': bulkRoute,
       '/api/projects/:key/categories': categoriesRoute,
       '/api/projects/:key/categories/:id': categoryRoute,
+      '/api/projects/:key/home': homeRoute,
       '/api/issues/:key': issueRoute,
       '/api/search/issues': searchIssuesRoute,
     },
@@ -333,6 +335,19 @@ describe('multiple categories per issue', () => {
     });
     assert.equal(saved.status, 200, JSON.stringify(saved.data));
     assert.deepEqual([state().issue.category_id, state().categories, state().assignees], [b, [b], [userId('tanaka')]]);
+  });
+  it('counts an issue on the project home under each of its categories', async () => {
+    const { app, admin, addCategory } = await workspace();
+    const [a, b] = [await addCategory('集計A'), await addCategory('集計B')];
+    const created = await app.request('/api/projects/TASK/issues', {
+      method: 'POST',
+      headers: admin,
+      body: { summary: '2つに数える課題', category_ids: [b, a] },
+    });
+    assert.equal(created.status, 201);
+    const home = await app.request('/api/projects/TASK/home', { headers: admin });
+    const count = (id: number) => home.data.categoryStats.find((c: { id: number }) => c.id === id).total_count;
+    assert.deepEqual([count(a), count(b)], [1, 1]);
   });
   it('keeps the list in step with the primary column when a category is deleted while an issue is being added', async () => {
     const { DB, sqlite, app, admin, addCategory } = await workspace();

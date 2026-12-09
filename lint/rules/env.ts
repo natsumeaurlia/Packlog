@@ -7,7 +7,7 @@ const DECLARATION = ':matches(CallExpression[callee.name="defineEnv"], Property[
 
 const declaredName = (node: Node) => (node.type === 'Property' && node.key.type === 'Identifier' ? node.key.name : null);
 
-const FLAG = /^(ENABLE|DISABLE|FEATURE|FLAG|USE)_|_(ENABLED|DISABLED|FLAG)$/;
+const isFlagName = (name: string) => /^(ENABLE|DISABLE|FEATURE|FLAG|USE)_/.test(name) || /_(ENABLED|DISABLED|FLAG)$/.test(name);
 
 export const noFeatureFlagEnv: Rule = {
   meta: {
@@ -21,7 +21,7 @@ export const noFeatureFlagEnv: Rule = {
     return {
       [DECLARATION](node) {
         const name = declaredName(node);
-        if (name && FLAG.test(name)) context.report({ node, messageId: 'flag', data: { name } });
+        if (name && isFlagName(name)) context.report({ node, messageId: 'flag', data: { name } });
       },
     };
   },

@@ -30,12 +30,11 @@ marked.use({
 });
 marked.use(videoEmbedExtension);
 
-// Views insert rendered Markdown as HTML strings, so a Mermaid block is drawn once it reaches the page.
 if (typeof document !== 'undefined') {
   new MutationObserver(() => {
     for (const code of document.querySelectorAll('code.language-mermaid')) {
       code.classList.remove('language-mermaid');
-      void import('./mermaid-diagram.ts').then((m) => m.renderDiagram(code));
+      import('./mermaid-diagram.ts').then((m) => m.renderDiagram(code));
     }
   }).observe(document.documentElement, { childList: true, subtree: true });
 }

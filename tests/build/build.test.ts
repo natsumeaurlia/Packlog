@@ -36,6 +36,16 @@ describe('production build', () => {
     assert.ok((script.headers.get('Content-Type') ?? '').includes('javascript'));
   });
 
+  it('downloads the Mermaid renderer only when a page asks for it', async () => {
+    type Chunk = { imports?: string[]; dynamicImports?: string[] };
+    const manifest = await (await fetch(`${baseUrl}/.vite/manifest.json`)).json<Record<string, Chunk>>();
+    const loaded = new Set(['index.html', 'src/markdown.ts']);
+    for (const key of loaded) for (const dep of manifest[key].imports ?? []) loaded.add(dep);
+    const eagerMermaid = [...loaded].filter((key) => key.includes('mermaid'));
+    assert.deepEqual(eagerMermaid, []);
+    assert.deepEqual(manifest['src/markdown.ts'].dynamicImports, ['src/mermaid-diagram.ts']);
+  });
+
   it('falls back to the SPA shell for page URLs and runs the API worker', async () => {
     const deepLink = await fetch(`${baseUrl}/projects/TASK/board`);
     assert.equal(deepLink.status, 200);

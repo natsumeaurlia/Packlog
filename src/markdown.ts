@@ -30,6 +30,16 @@ marked.use({
 });
 marked.use(videoEmbedExtension);
 
+// Views insert rendered Markdown as HTML strings, so a Mermaid block is drawn once it reaches the page.
+if (typeof document !== 'undefined') {
+  new MutationObserver(() => {
+    for (const code of document.querySelectorAll('code.language-mermaid')) {
+      code.classList.remove('language-mermaid');
+      void import('./mermaid-diagram.ts').then((m) => m.renderDiagram(code));
+    }
+  }).observe(document.documentElement, { childList: true, subtree: true });
+}
+
 /** The DOM Markdown is sanitized in: the page's own in the browser, one built by jsdom in tests. */
 export interface MarkdownDom {
   purify: Pick<typeof DOMPurify, 'sanitize'>;
@@ -91,6 +101,8 @@ function renderInnerMarkdown(text: string, allowExternalImages: boolean, dom: Ma
         img.remove();
       }
     });
+    // Mermaid can load images from other origins while it draws, so these blocks stay code.
+    tpl.content.querySelectorAll('code.language-mermaid').forEach((code) => code.removeAttribute('class'));
   }
   restrictMediaToOwnOrigin(tpl.content);
   return tpl.innerHTML;

@@ -22,7 +22,7 @@ import * as projectRoute from '../../routes/api/projects/[key]/index.ts';
 import * as wikiRoute from '../../routes/api/projects/[key]/wikis/[...wiki].ts';
 import * as usersRoute from '../../routes/api/users/index.ts';
 import type { Env } from '../../server/types.ts';
-import { UsageError } from '../../spec/client.ts';
+import { ApiError, UsageError } from '../../spec/client.ts';
 import { buildJootoExportZip, FIXTURE_FILES } from '../helpers/jooto-export-fixture.ts';
 import type { ExportFixtureOptions } from '../helpers/jooto-export-fixture.ts';
 import { createMemoryBucket, createMemoryDb, seededApiKey } from '../helpers/memory-db.ts';
@@ -626,6 +626,24 @@ describe('tasklog import jooto: when a send was cut off', () => {
     assert.equal(result.code, 0, result.err);
     assert.match(result.err, /警告: プロジェクトキー TWO は使われていたため、TWO_2 として取り込みました/);
     assert.equal(issuesOf(count, 'TWO_2'), 2);
+  });
+
+  it('forgets a send the server turned down with 401 or 403, so the same command sends it again without --resend', async () => {
+    for (const status of [401, 403]) {
+      const server = await tasklog();
+      const csv = writeCsv(`2026-12-08_120000_DENIED${status}.csv`, BOARD);
+      const message = `断られました ${status}`;
+      server.setTap((request, forward) =>
+        request.method === 'POST' ? Promise.resolve(Response.json({ error: { code: 'DENIED', message } }, { status })) : forward()
+      );
+      await assert.rejects(server.run([csv, '--target-key', 'DENIED']), (e: Error) => e instanceof ApiError && e.message === message);
+      assert.equal(server.count("SELECT COUNT(*) AS n FROM projects WHERE project_key LIKE 'DENIED%'"), 0);
+      server.setTap((_request, forward) => forward());
+      const result = await server.run([csv, '--target-key', 'DENIED']);
+      assert.equal(result.code, 0, result.err);
+      assert.doesNotMatch(result.err, /送信の結果が分かりません/);
+      assert.equal(issuesOf(server.count, 'DENIED'), 2);
+    }
   });
 
   it('counts the import ID line against the body limit, and leaves it out of the JSON written with -o', async () => {

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, readSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
-import { UsageError } from '../../spec/client.ts';
+import { ApiError, UsageError } from '../../spec/client.ts';
 import type { Transport } from '../../spec/client.ts';
 import type { TasklogBundle, UserLinkChoices } from '../../importers/bundle.ts';
 import { looksLikeZip } from '../../importers/jooto/detect.ts';
@@ -760,7 +760,9 @@ async function pushProject(push: Push, index: number, action: Exclude<ProjectAct
     try {
       result = await sendProject(transport, withImportId(prepared.project.bundle, prepared.importId), prepared.links ?? {});
     } catch (err) {
-      io.err(`送信の結果が分かりません: ${prepared.key}。同じコマンドをもう一度実行すると、Tasklog の状態を確かめてから続けます`);
+      // The server answers 401 and 403 before the import writes anything, so nothing was made.
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) record.delete(entry);
+      else io.err(`送信の結果が分かりません: ${prepared.key}。同じコマンドをもう一度実行すると、Tasklog の状態を確かめてから続けます`);
       throw err;
     }
     project = { id: result.project.id, project_key: result.project.project_key };

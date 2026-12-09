@@ -161,11 +161,10 @@ async function usersByUniqueName(db: D1Database): Promise<Map<string, number>> {
   return byName;
 }
 
-// The issues table is not STRICT, so a value that is not a number would be stored as text.
+// The issues table is not STRICT, so SQLite stores non-numeric values as text.
 function importedHours(value: unknown): number | null {
-  if (value === '' || value === null || value === undefined) return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
+  if (typeof value === 'string') value = value.trim() ? Number(value) : null;
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 export async function importTasklogBundle(

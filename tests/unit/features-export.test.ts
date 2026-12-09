@@ -144,6 +144,7 @@ describe('project JSON export and import', () => {
         issues: [
           { key_id: 1, summary: 'a', estimated_hours: '<b>8</b>', actual_hours: '2.5' },
           { key_id: 2, summary: 'b', estimated_hours: 3, actual_hours: null },
+          { key_id: 3, summary: 'c', estimated_hours: true, actual_hours: ' ' },
         ],
       },
     });
@@ -154,6 +155,7 @@ describe('project JSON export and import', () => {
     };
     assert.deepEqual(await hours('HRS-1'), [null, 2.5]);
     assert.deepEqual(await hours('HRS-2'), [3, null]);
+    assert.deepEqual(await hours('HRS-3'), [null, null]);
   });
 });
 

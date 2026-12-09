@@ -12,14 +12,7 @@ import {
 } from './assignees.ts';
 import type { CurrentIssuePeople, HydratedIssue, ParsedPeopleInput } from './assignees.ts';
 import { requireAuth } from './auth.ts';
-import {
-  attachCategories,
-  buildCategorySyncStatements,
-  categoryHydrationStatement,
-  parseCategoryIds,
-  sameCategories,
-} from './categories.ts';
-import type { CategoryHydrationRow } from './categories.ts';
+import { buildCategorySyncStatements, categoryChangeLog, parseCategoryIds, readCategoryChange } from './categories.ts';
 import { apiContext, rawParam } from './context.ts';
 import { CONFLICT_MESSAGE, conflict, error, extractMentions, json, nextUpdatedAt, nowSql, parseBody, safeJsonParse } from './http.ts';
 import { recordActivity, notifyUsersAndEmail, PRIORITIES, RESOLUTIONS } from './db.ts';
@@ -161,8 +154,7 @@ async function issueReferenceError(
   current: IssueRow | null,
   people: ParsedPeopleInput,
   currentPeople: CurrentIssuePeople | null,
-  categoryIds: number[] | undefined,
-  currentCategoryIds: readonly number[]
+  newCategoryIds: readonly number[]
 ): Promise<string | null> {
   const checks: { stmt: D1PreparedStatement; message: string }[] = [];
   for (const { field, table, label } of PROJECT_OWNED) {
@@ -174,7 +166,6 @@ async function issueReferenceError(
       });
     }
   }
-  const newCategoryIds = (categoryIds ?? []).filter((id) => !currentCategoryIds.includes(id));
   if (newCategoryIds.length > 0) {
     // The query answers a row only when every named category is one of the project's.
     checks.push({
@@ -208,7 +199,7 @@ export async function checkIssueInput(
   if (parsedPeople.error !== null) return { error: parsedPeople.error, input: null };
   const parsedCategories = parseCategoryIds(body);
   if (parsedCategories.error !== null) return { error: parsedCategories.error, input: null };
-  const referenceError = await issueReferenceError(db, projectId, body, null, parsedPeople.value, null, parsedCategories.ids, []);
+  const referenceError = await issueReferenceError(db, projectId, body, null, parsedPeople.value, null, parsedCategories.ids ?? []);
   if (referenceError) return { error: referenceError, input: null };
   if (body.parent_issue_id) {
     const parentError = await parentIssueError(db, projectId, Number(body.parent_issue_id), null);
@@ -396,27 +387,12 @@ export async function applyIssueUpdate(
   const parsedPeople = parsePeopleInput(body);
   if (parsedPeople.error !== null) return { error: parsedPeople.error, issue: null, changeLog: null, commentId: null };
   const people = parsedPeople.value;
-  const parsedCategories = parseCategoryIds(body);
-  if (parsedCategories.error !== null) return { error: parsedCategories.error, issue: null, changeLog: null, commentId: null };
-  const nextCategoryIds = parsedCategories.ids;
-  const peopleStmts = currentIssuePeopleStatements(env.DB, issue.id);
-  const currentRes = await env.DB.batch(
-    nextCategoryIds === undefined ? peopleStmts : [...peopleStmts, categoryHydrationStatement(env.DB, JSON.stringify([issue.id]))]
-  );
-  const currentPeople = parseCurrentIssuePeople(issue, currentRes[0], currentRes[1]);
-  const currentCategoryIds =
-    nextCategoryIds === undefined ? [] : attachCategories([issue], currentRes[2].results as CategoryHydrationRow[])[0].category_ids;
+  const read = await readCategoryChange(env.DB, issue, body, currentIssuePeopleStatements(env.DB, issue.id));
+  if (read.error !== null) return { error: read.error, issue: null, changeLog: null, commentId: null };
+  const categories = read.change;
+  const currentPeople = parseCurrentIssuePeople(issue, read.results[0], read.results[1]);
 
-  const referenceError = await issueReferenceError(
-    env.DB,
-    issue.project_id,
-    body,
-    issue,
-    people,
-    currentPeople,
-    nextCategoryIds,
-    currentCategoryIds
-  );
+  const referenceError = await issueReferenceError(env.DB, issue.project_id, body, issue, people, currentPeople, categories?.added ?? []);
   if (referenceError) return { error: referenceError, issue: null, changeLog: null, commentId: null };
   if (body.parent_issue_id && Number(body.parent_issue_id) !== issue.parent_issue_id) {
     const parentError = await parentIssueError(env.DB, issue.project_id, Number(body.parent_issue_id), issue.id);
@@ -503,12 +479,11 @@ export async function applyIssueUpdate(
     updates.push('assignee_id = ?');
     vals.push(nextPrimaryAssigneeId);
   }
-  const categoriesChanged = nextCategoryIds !== undefined && !sameCategories(currentCategoryIds, nextCategoryIds);
   // The column is written with the list, even when it already holds that category: another request may have changed it
   // since it was read, and the column must lead the list this request writes.
-  if (categoriesChanged) {
+  if (categories) {
     updates.push('category_id = ?');
-    vals.push(nextCategoryIds[0] ?? null);
+    vals.push(categories.next[0] ?? null);
   }
 
   const extraCustomLogs: ChangeLogEntry[] = [];
@@ -531,7 +506,8 @@ export async function applyIssueUpdate(
 
   const peopleChanged = assigneesChanged || reviewersChanged || ballChanged;
   const commentText = String(body.comment || '').trim();
-  const hasActivity = pendingChanges.length > 0 || peopleChanged || categoriesChanged || extraCustomLogs.length > 0 || Boolean(commentText);
+  const hasActivity =
+    pendingChanges.length > 0 || peopleChanged || categories !== null || extraCustomLogs.length > 0 || Boolean(commentText);
   const statusIdForWebhook = body.status_id ?? issue.status_id;
   const needWebhookStatus = hasActivity && !pendingChanges.some((c) => c.field === 'status_id') && Boolean(statusIdForWebhook);
 
@@ -546,7 +522,7 @@ export async function applyIssueUpdate(
     }
   }
   if (needWebhookStatus) queueLookup('statuses', statusIdForWebhook);
-  if (categoriesChanged) for (const id of [...currentCategoryIds, ...nextCategoryIds]) queueLookup('categories', id);
+  if (categories) for (const id of [...categories.current, ...categories.next]) queueLookup('categories', id);
 
   const nameMap = new Map<string, string>();
   if (lookupKeys.size > 0) {
@@ -592,28 +568,25 @@ export async function applyIssueUpdate(
   }
 
   const resolveFk = (table: LookupTable, v: unknown) => (v ? (nameMap.get(`${table}:${String(v)}`) ?? String(v)) : '未設定');
-  const categoryNames = (ids: readonly number[]) => (ids.length ? ids.map((id) => resolveFk('categories', id)).join('、') : '未設定');
-  const fieldChangeLogs: ChangeLogEntry[] = pendingChanges.map((ch) => ({
-    field: ch.field,
-    label: ch.label,
-    old: ch.table ? resolveFk(ch.table, ch.oldVal) : ch.format ? ch.format(ch.oldVal) : (ch.oldVal ?? '未設定'),
-    new: ch.table ? resolveFk(ch.table, ch.newVal) : ch.format ? ch.format(ch.newVal) : (ch.newVal ?? '未設定'),
-  }));
-  if (categoriesChanged) {
+  const changeLog: ChangeLogEntry[] = [
+    ...pendingChanges.map((ch) => ({
+      field: ch.field,
+      label: ch.label,
+      old: ch.table ? resolveFk(ch.table, ch.oldVal) : ch.format ? ch.format(ch.oldVal) : (ch.oldVal ?? '未設定'),
+      new: ch.table ? resolveFk(ch.table, ch.newVal) : ch.format ? ch.format(ch.newVal) : (ch.newVal ?? '未設定'),
+    })),
+    ...peopleChangeLogs,
+    ...extraCustomLogs,
+  ];
+  if (categories) {
     // The category entry keeps its place among the fields: after the text fields, the status and the type.
     const at = pendingChanges.filter((ch) => FIELDS_BEFORE_CATEGORY.has(ch.field)).length;
-    fieldChangeLogs.splice(at, 0, {
-      field: 'category_id',
-      label: 'カテゴリー',
-      old: categoryNames(currentCategoryIds),
-      new: categoryNames(nextCategoryIds),
-    });
+    changeLog.splice(at, 0, categoryChangeLog(categories, resolveFk));
   }
-  const changeLog: ChangeLogEntry[] = [...fieldChangeLogs, ...peopleChangeLogs, ...extraCustomLogs];
 
   const now = nextUpdatedAt(issue.updated_at);
   let updated: IssueRow = issue;
-  if (updates.length > 0 || peopleChanged || categoriesChanged) {
+  if (updates.length > 0 || peopleChanged) {
     updates.push('updated_by = ?', 'updated_at = ?');
     vals.push(user.id, now, issue.id);
     const whereClause = expectedUpdatedAt !== null ? 'WHERE id = ? AND updated_at = ?' : 'WHERE id = ?';
@@ -635,7 +608,7 @@ export async function applyIssueUpdate(
       now,
       guard
     );
-    if (categoriesChanged) listStmts.push(...buildCategorySyncStatements(env.DB, issue.id, nextCategoryIds, guard));
+    if (categories) listStmts.push(...buildCategorySyncStatements(env.DB, issue.id, categories.next, guard));
     const written = await env.DB.batch([
       ...listStmts,
       env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} ${whereClause} RETURNING *`).bind(...vals),

@@ -68,12 +68,14 @@ function formColor(form: HTMLFormElement): string {
 export function bindSettingsLists(container: HTMLElement, projectKey: string, meta: ApiData, refresh: () => Promise<void>) {
   const base = `/api/projects/${encodeURIComponent(projectKey)}`;
 
-  async function patch(path: string, body: Record<string, unknown>, done = '更新しました'): Promise<void> {
+  /** Saves a change and draws the tab again, except after a refused form, which stays open with what was typed. */
+  async function patch(path: string, body: Record<string, unknown>, fromForm = false): Promise<void> {
     try {
       await api(`${base}${path}`, { method: 'PATCH', body });
-      toast(done);
+      toast('更新しました');
     } catch (err) {
       toast((err as Error).message, 'error');
+      if (fromForm) return;
     }
     await refresh();
   }
@@ -132,7 +134,7 @@ export function bindSettingsLists(container: HTMLElement, projectKey: string, me
           const ok = confirm('完了扱いを変えると、この状態の課題の期限切れ表示と未完了の件数が変わります。変更しますか？');
           if (!ok) return;
         }
-        void patch(`/statuses/${status.id}`, { name: data.get('name'), color: data.get('color'), is_closed: isClosed });
+        void patch(`/statuses/${status.id}`, { name: data.get('name'), color: data.get('color'), is_closed: isClosed }, true);
       };
     };
   });
@@ -155,7 +157,7 @@ export function bindSettingsLists(container: HTMLElement, projectKey: string, me
       form.querySelector<HTMLInputElement>('input[name="name"]')!.focus();
       form.onsubmit = (e) => {
         e.preventDefault();
-        void patch(`/categories/${category.id}`, { name: new FormData(form).get('name'), color: formColor(form) });
+        void patch(`/categories/${category.id}`, { name: new FormData(form).get('name'), color: formColor(form) }, true);
       };
     };
   });

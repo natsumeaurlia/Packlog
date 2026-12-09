@@ -7,7 +7,7 @@ import * as recurringRunRoute from '../../routes/api/projects/[key]/recurring-is
 import * as recurringListRoute from '../../routes/api/projects/[key]/recurring-issues/index.ts';
 import { runDueRecurringIssues } from '../../server/recurring.ts';
 import type { Env } from '../../server/types.ts';
-import { createBackgroundContext, createMemoryDb, issueApiKey } from '../helpers/memory-db.ts';
+import { createBackgroundContext, createMemoryDb, holdNextWrite, issueApiKey } from '../helpers/memory-db.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
 
 async function setupWorkspace() {
@@ -284,6 +284,33 @@ describe('manual run and scheduled cron execution', () => {
     assert.equal(run.data.rule.next_run_at, originalNextRun);
     assert.equal(run.data.rule.last_issue_key, run.data.issue.issue_key);
     assert.ok(run.data.rule.last_run_at);
+  });
+
+  it('adds the issue without its category when the category is deleted while the issue is being added', async () => {
+    const w = await setupWorkspace();
+    const suzuki = w.as('suzuki');
+    const category = w.sqlite
+      .prepare("INSERT INTO categories (project_id, name) VALUES (?, '定例') RETURNING id")
+      .get(w.taskProject.id) as {
+      id: number;
+    };
+    const created = await w.app.request('/api/projects/TASK/recurring-issues', {
+      method: 'POST',
+      headers: suzuki,
+      body: { name: '分類つきルール', summary_template: '定例', frequency: 'daily', run_hour: 9, category_id: category.id },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    const hold = holdNextWrite(w.DB, /INTO issue_categories/);
+    const pending = w.app.request(`/api/projects/TASK/recurring-issues/${created.data.rule.id}/run`, { method: 'POST', headers: suzuki });
+    await hold.parked;
+    w.sqlite.prepare('DELETE FROM categories WHERE id = ?').run(category.id);
+    hold.release();
+    const run = await pending;
+    assert.equal(run.status, 201, JSON.stringify(run.data));
+    const issueId = run.data.issue.id as number;
+    const rows = (sql: string) => (w.sqlite.prepare(sql).get(issueId) as { n: number }).n;
+    assert.equal(rows('SELECT COUNT(*) AS n FROM issue_categories WHERE issue_id = ?'), 0);
+    assert.equal(rows("SELECT COUNT(*) AS n FROM search_index_meta WHERE entity_type = 'issue' AND entity_id = ?"), 1);
   });
 
   it('runDueRecurringIssues executes due rules end-to-end, chooses first open status, notifies assignee, and bounds per tick', async () => {

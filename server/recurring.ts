@@ -1,5 +1,5 @@
 import { buildPeopleSyncStatements } from './assignees.ts';
-import { buildCategorySyncStatements } from './categories.ts';
+import { mirrorPrimaryCategoryStatement } from './categories.ts';
 import { notifyUsersAndEmail, recordActivity } from './db.ts';
 import type { BackgroundContext } from './db.ts';
 import { extractMentions } from './http.ts';
@@ -561,7 +561,7 @@ async function createIssueFromRule(
         nowStr
       )
     : [];
-  if (rule.category_id) syncStmts.push(...buildCategorySyncStatements(db, created.id, [rule.category_id]));
+  if (rule.category_id) syncStmts.push(mirrorPrimaryCategoryStatement(db, [created.id]));
   if (syncStmts.length > 0) await db.batch(syncStmts);
   await upsertSearchIndex(db, {
     entityType: 'issue',

@@ -386,6 +386,43 @@ describe('multiple categories per issue', () => {
       assert.deepEqual([created.data.issue.category_ids, listed.map((r) => (r as { category_id: number }).category_id)], [kept, kept]);
     }
   });
+  it('refuses an edit whose new categories lose one to a deletion before the write, and writes and logs none of it', async () => {
+    const { DB, sqlite, app, admin, addCategory } = await workspace();
+    for (const deletePrimary of [false, true]) {
+      const [old, kept, gone] = [
+        await addCategory(`元${deletePrimary}`),
+        await addCategory(`残る${deletePrimary}`),
+        await addCategory(`消える${deletePrimary}`),
+      ];
+      const created = await app.request('/api/projects/TASK/issues', {
+        method: 'POST',
+        headers: admin,
+        body: { summary: '削除と重なる編集', category_ids: [old] },
+      });
+      const { id, issue_key: key, updated_at } = created.data.issue as { id: number; issue_key: string; updated_at: string };
+      const stored = () => ({
+        primary: (sqlite.prepare('SELECT category_id FROM issues WHERE id = ?').get(id) as Row).category_id,
+        list: sqlite
+          .prepare('SELECT category_id FROM issue_categories WHERE issue_id = ?')
+          .all(id)
+          .map((r) => (r as Row).category_id),
+        comments: (sqlite.prepare('SELECT COUNT(*) AS n FROM issue_comments WHERE issue_id = ?').get(id) as Row).n,
+      });
+      const before = stored();
+      const hold = holdNextWrite(DB, /UPDATE issues SET/);
+      const pending = app.request(`/api/issues/${key}`, {
+        method: 'PATCH',
+        headers: admin,
+        body: { category_ids: deletePrimary ? [gone, kept] : [kept, gone], expected_updated_at: updated_at },
+      });
+      await hold.parked;
+      assert.equal((await app.request(`/api/projects/TASK/categories/${gone}`, { method: 'DELETE', headers: admin })).status, 200);
+      hold.release();
+      const res = await pending;
+      assert.equal(res.status, 409, JSON.stringify(res.data));
+      assert.deepEqual(stored(), before);
+    }
+  });
   it('compares a new list with the primary category read alongside the stored list', async () => {
     const { DB, sqlite, app, admin, addCategory } = await workspace();
     const [a, b, c] = [await addCategory('分類A'), await addCategory('分類B'), await addCategory('分類C')];

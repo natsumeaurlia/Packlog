@@ -597,15 +597,21 @@ export async function applyIssueUpdate(
   let updated: IssueRow = issue;
   if (updates.length > 0 || peopleChanged) {
     updates.push('updated_by = ?', 'updated_at = ?');
-    vals.push(user.id, now, issue.id);
-    const whereClause = expectedUpdatedAt !== null ? 'WHERE id = ? AND updated_at = ?' : 'WHERE id = ?';
-    if (expectedUpdatedAt !== null) vals.push(expectedUpdatedAt);
+    vals.push(user.id, now);
+    const where = ['id = ?'];
+    const whereBinds: (string | number)[] = [issue.id];
+    if (expectedUpdatedAt !== null) {
+      where.push('updated_at = ?');
+      whereBinds.push(expectedUpdatedAt);
+    }
+    if (categories) {
+      // A category deleted since the check refuses the edit as a newer change does, so none of it is saved or logged.
+      where.push('(SELECT COUNT(*) FROM categories WHERE id IN (SELECT value FROM json_each(?))) = ?');
+      whereBinds.push(JSON.stringify(categories.next), categories.next.length);
+    }
     // The lists go first, each under the condition the row is updated on, and the row last: in one batch they all
     // apply, or none do when the issue changed in the meantime or a statement fails.
-    const guard: WriteGuard =
-      expectedUpdatedAt !== null
-        ? { sql: 'EXISTS (SELECT 1 FROM issues WHERE id = ? AND updated_at = ?)', binds: [issue.id, expectedUpdatedAt] }
-        : { sql: 'EXISTS (SELECT 1 FROM issues WHERE id = ?)', binds: [issue.id] };
+    const guard: WriteGuard = { sql: `EXISTS (SELECT 1 FROM issues WHERE ${where.join(' AND ')})`, binds: whereBinds };
     const listStmts = buildPeopleSyncStatements(
       env.DB,
       issue.id,
@@ -620,7 +626,7 @@ export async function applyIssueUpdate(
     if (categories) listStmts.push(...buildCategorySyncStatements(env.DB, issue.id, categories.next, guard));
     const written = await env.DB.batch([
       ...listStmts,
-      env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} ${whereClause} RETURNING *`).bind(...vals),
+      env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} WHERE ${where.join(' AND ')} RETURNING *`).bind(...vals, ...whereBinds),
     ]);
     const saved = (written[written.length - 1].results[0] as IssueRow | undefined) ?? null;
     if (!saved) {

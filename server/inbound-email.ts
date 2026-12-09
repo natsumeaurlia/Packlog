@@ -20,10 +20,11 @@ export interface InboundEmail {
 const MAX_HTML_LENGTH = 200_000;
 /** Tags nested past this depth are not read: the parser searches its open tags for every end tag, and no real mail nests this deep. */
 const MAX_DEPTH = 500;
-const SKIPPED = new Set(['script', 'style', 'head']);
+/** `title` and not `head`: a document may leave `</head>` out, and the parser then keeps `head` open over the body. */
+const SKIPPED = new Set(['script', 'style', 'title']);
 const LINE_END = new Set(['p', 'div', 'li']);
 
-/** The text of an HTML part: a line break for each block end, no tags, and none of the script or style text. */
+/** The text of an HTML part: a line break for each block end, no tags, and none of the script, style or title text. */
 function htmlToText(html: string): string {
   let out = '';
   let skipped = 0;

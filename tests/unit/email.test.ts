@@ -281,6 +281,20 @@ describe('inbound email', () => {
     assert.equal(description(), '送信元: sato@tasklog.example\n\nipt>二行目\n三行目\n a <> b');
   });
 
+  it('reads the body of a whole HTML document without its title, with or without </head> and <body>', async () => {
+    const { env, sqlite } = await seededEnv();
+    const harness = createInboundTestHarness({ routes: { _default: inboundHandler }, env, slug: null });
+    const documents = [
+      '<!doctype html><html><head><title>件名</title><style>p { color: red }</style></head><body><p>見える本文</p></body></html>',
+      '<!doctype html><html><head><title>件名</title><p>見える本文</p></html>',
+    ];
+    for (const html of documents) {
+      await harness.deliver({ from: 'sato@tasklog.example', to: 'TASK@tasklog.example.com', subject: 'HTML 文書', html });
+      const { description } = sqlite.prepare('SELECT description FROM issues ORDER BY id DESC LIMIT 1').get() as { description: string };
+      assert.equal(description, '送信元: sato@tasklog.example\n\n見える本文', html);
+    }
+  });
+
   it('takes issues+<PROJECT_KEY>@ on its own handler, the address a mail subdomain receives', async () => {
     const { env, sqlite } = await seededEnv();
     const harness = createInboundTestHarness({

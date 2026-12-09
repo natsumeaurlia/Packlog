@@ -56,8 +56,9 @@ describe('the gantt side panel', () => {
       document: window.document,
       fetch: async (path: string) => (path.startsWith('/api/gantt') ? Response.json(data) : (await issueAsked, Response.json({ issue }))),
     });
+    const { state } = await import(apiModulePath);
+    const projects = state.projects;
     try {
-      const { state } = await import(apiModulePath);
       const { renderGantt } = await import(ganttModulePath);
       state.projects = [{ project_key: 'TASK', name: 'タスク' }];
       const container = window.document.createElement('div');
@@ -73,6 +74,7 @@ describe('the gantt side panel', () => {
       assert.match(container.querySelector('#gantt-sidepanel-host')!.textContent, /横の欄で開く課題/);
     } finally {
       Object.assign(globalThis, saved);
+      state.projects = projects;
       if (!sanitize) delete purify.sanitize;
     }
   });

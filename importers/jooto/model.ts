@@ -196,17 +196,92 @@ export function utcSql(instant: Date): string {
   return instant.toISOString().slice(0, 19).replace('T', ' ');
 }
 
-/** The people a CSV names, which it knows only by display name: each name becomes one user keyed `name:<name>`. */
-export class SnapshotUsers {
-  private readonly users = new Map<string, JUser>();
+type CsvLeavesOut = 'archived' | 'follower_keys' | 'creator_key' | 'created_at' | 'updated_at' | 'checklists' | 'comments' | 'attachments';
 
-  byName(name: string): string {
+/**
+ * The one board a CSV is read into. A CSV knows people, lists and labels only by name, so each name becomes one entry
+ * keyed by it (`name:`, `list:`, `label:`), numbered in the order it first appears.
+ */
+export class CsvBoard {
+  readonly warnings: string[] = [];
+  readonly tasks: JTask[] = [];
+  private readonly users = new Map<string, JUser>();
+  private readonly lists = new Map<string, JList>();
+  private readonly labels = new Map<string, JLabel>();
+  private readonly taskKeys = new Set<string>();
+
+  readonly user = (name: string): string => {
     const key = `name:${name}`;
     if (!this.users.has(key)) this.users.set(key, { key, name, display_name: name, email: '', org_role: null });
     return key;
+  };
+
+  readonly list = (name: string): string => {
+    const key = `list:${name}`;
+    if (!this.lists.has(key))
+      this.lists.set(key, { key, name, position: this.lists.size + 1, color: null, auto_status: null, archived: false });
+    return key;
+  };
+
+  readonly label = (name: string): string => {
+    const key = `label:${name}`;
+    if (!this.labels.has(key)) this.labels.set(key, { key, name, color: null, position: this.labels.size + 1 });
+    return key;
+  };
+
+  /** `key`, or when a task has it the first of `numbered(2)`, `numbered(3)`... that none has, kept for a new task. */
+  taskKey(key: string, numbered: (n: number) => string): string {
+    let free = key;
+    for (let n = 2; this.taskKeys.has(free); n++) free = numbered(n);
+    this.taskKeys.add(free);
+    return free;
   }
 
-  all(): JUser[] {
-    return [...this.users.values()];
+  /** Adds a task with none of what a CSV leaves out: archiving, followers, creator, times and files. */
+  addTask(fields: Omit<JTask, CsvLeavesOut>): JTask {
+    const task = {
+      ...fields,
+      archived: false,
+      follower_keys: [],
+      creator_key: null,
+      created_at: null,
+      updated_at: null,
+      checklists: [],
+      comments: [],
+      attachments: [],
+    };
+    this.tasks.push(task);
+    return task;
+  }
+
+  addComment(task: JTask, author: string | null, body: string, created_at: string | null): void {
+    task.comments.push({
+      key: `${task.key}/cm${task.comments.length + 1}`,
+      author_key: author ? this.user(author) : null,
+      author_name: author ?? '',
+      body,
+      created_at,
+      attachment_keys: [],
+    });
+  }
+
+  snapshot(kind: 'old_csv' | 'new_csv', name: string, fingerprint: string): JootoSnapshot {
+    const board: JBoard = {
+      key: name,
+      title: name,
+      description: '',
+      archived: false,
+      members: [],
+      lists: [...this.lists.values()],
+      labels: [...this.labels.values()],
+      tasks: this.tasks,
+    };
+    return {
+      source: { kind, id: 'jooto:csv', has_ids: false, fingerprint },
+      organization: null,
+      users: [...this.users.values()],
+      boards: [board],
+      warnings: this.warnings,
+    };
   }
 }

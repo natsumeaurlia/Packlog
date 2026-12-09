@@ -1,8 +1,8 @@
 import { parseCsvRows } from '../csv.ts';
 import { detectHeader, headerName } from './detect.ts';
 import { restoreEmoji } from './emoji.ts';
-import { SnapshotUsers, zonedDate } from './model.ts';
-import type { JBoard, JChecklist, JDate, JLabel, JList, JTask, JootoSnapshot } from './model.ts';
+import { CsvBoard, zonedDate } from './model.ts';
+import type { JChecklist, JDate, JTask, JootoSnapshot } from './model.ts';
 
 export interface CsvSource {
   /** The project name, which is also the key of the board. */
@@ -65,6 +65,38 @@ const COLUMNS = [
   'コメント',
 ] as const;
 type Column = (typeof COLUMNS)[number];
+type Row = { line: number; cell: (column: Column) => string };
+
+/** The task a row with a task number starts. A number that is not a whole number above 0, or is taken, gives none. */
+function taskOf(board: CsvBoard, { line, cell }: Row, timeZone: string): JTask {
+  const numberText = cell('タスク番号').trim();
+  const number = Number(numberText);
+  const whole = Number.isInteger(number) && number > 0;
+  if (!whole) board.warnings.push(`${line} 行目: タスク番号「${numberText}」が正の整数ではありません`);
+  const key = board.taskKey(`#${numberText}`, (n) => `#${numberText}~${n}`);
+  if (key !== `#${numberText}`)
+    board.warnings.push(`${line} 行目: タスク番号 ${numberText} が重複しているため、別のタスクとして番号を振り直します`);
+  const date = (column: Column): JDate => {
+    const parsed = parseOldDate(cell(column), timeZone);
+    if (parsed === undefined) board.warnings.push(`${line} 行目: ${column}「${cell(column)}」を日付として読めないため空にしました`);
+    return parsed ?? null;
+  };
+  const labels = cell('ラベル').trim();
+  return board.addTask({
+    key,
+    number: key === `#${numberText}` && whole ? number : null,
+    list_key: board.list(cell('リスト').trim()),
+    title: cell('タスク名').trim(),
+    description: unescapeMarkdown(cell('説明')),
+    status: null,
+    start: date('開始日'),
+    deadline: date('締切日'),
+    effort: null,
+    actual: null,
+    label_keys: labels === '指定なし' ? [] : splitList(labels).map(board.label),
+    assignee_keys: splitList(cell('担当者')).map(board.user),
+  });
+}
 
 /**
  * Reads the old CSV export of one project. A row with a task number starts a task; the rows after it only add
@@ -77,123 +109,37 @@ export function readOldCsv(source: CsvSource): JootoSnapshot {
   if (!header || detectHeader(header) !== 'old')
     throw new Error('Jooto の旧エクスポート CSV ではありません（1 列目が「リスト」、2 列目が「タスク番号」）');
   const index = new Map(header.map((cell, i) => [headerName(cell), i]));
-  const cell = (row: string[], column: Column): string => {
-    const at = index.get(column);
-    return at === undefined ? '' : (row[at] ?? '');
-  };
-
-  const warnings: string[] = [];
-  const users = new SnapshotUsers();
-  const lists = new Map<string, JList>();
-  const labels = new Map<string, JLabel>();
-  const tasks: JTask[] = [];
-  const taskKeys = new Set<string>();
+  const board = new CsvBoard();
   let task: JTask | null = null;
   let checklist: JChecklist | null = null;
 
-  const listKey = (name: string): string => {
-    const key = `list:${name}`;
-    if (!lists.has(key)) lists.set(key, { key, name, position: lists.size + 1, color: null, auto_status: null, archived: false });
-    return key;
-  };
-  const labelKey = (name: string): string => {
-    const key = `label:${name}`;
-    if (!labels.has(key)) labels.set(key, { key, name, color: null, position: labels.size + 1 });
-    return key;
-  };
-  const date = (row: string[], column: Column, line: number): JDate => {
-    const parsed = parseOldDate(cell(row, column), source.timeZone);
-    if (parsed !== undefined) return parsed;
-    warnings.push(`${line} 行目: ${column}「${cell(row, column)}」を日付として読めないため空にしました`);
-    return null;
-  };
-
-  rows.slice(1).forEach((row, i) => {
+  rows.slice(1).forEach((values, i) => {
+    if (values.every((value) => value.trim() === '')) return;
     const line = i + 2;
-    if (row.every((value) => value.trim() === '')) return;
-    const numberText = cell(row, 'タスク番号').trim();
-    if (numberText) {
-      const number = Number(numberText);
-      let key = `#${numberText}`;
-      if (!Number.isInteger(number) || number <= 0) warnings.push(`${line} 行目: タスク番号「${numberText}」が正の整数ではありません`);
-      for (let n = 2; taskKeys.has(key); n++) key = `#${numberText}~${n}`;
-      if (key !== `#${numberText}`)
-        warnings.push(`${line} 行目: タスク番号 ${numberText} が重複しているため、別のタスクとして番号を振り直します`);
-      taskKeys.add(key);
-      const labelCell = cell(row, 'ラベル').trim();
-      task = {
-        key,
-        number: key === `#${numberText}` && Number.isInteger(number) && number > 0 ? number : null,
-        list_key: listKey(cell(row, 'リスト').trim()),
-        title: cell(row, 'タスク名').trim(),
-        description: unescapeMarkdown(cell(row, '説明')),
-        status: null,
-        start: date(row, '開始日', line),
-        deadline: date(row, '締切日', line),
-        effort: null,
-        actual: null,
-        archived: false,
-        label_keys: labelCell === '指定なし' ? [] : splitList(labelCell).map(labelKey),
-        assignee_keys: splitList(cell(row, '担当者')).map((name) => users.byName(name)),
-        follower_keys: [],
-        creator_key: null,
-        created_at: null,
-        updated_at: null,
-        checklists: [],
-        comments: [],
-        attachments: [],
-      };
-      tasks.push(task);
+    const cell = (column: Column): string => {
+      const at = index.get(column);
+      return at === undefined ? '' : (values[at] ?? '');
+    };
+    if (cell('タスク番号').trim()) {
+      task = taskOf(board, { line, cell }, source.timeZone);
       checklist = null;
     }
     if (!task) {
-      warnings.push(`${line} 行目: タスク番号のある行より前の続きの行を読み飛ばしました`);
+      board.warnings.push(`${line} 行目: タスク番号のある行より前の続きの行を読み飛ばしました`);
       return;
     }
-
-    const checklistName = cell(row, 'チェックリスト').trim();
-    const item = cell(row, 'チェックリスト項目').trim();
-    if (checklistName) {
+    const checklistName = cell('チェックリスト').trim();
+    const item = cell('チェックリスト項目').trim();
+    if (checklistName || (item && !checklist)) {
       checklist = { title: checklistName, items: [] };
       task.checklists.push(checklist);
     }
-    if (item) {
-      if (!checklist) {
-        checklist = { title: '', items: [] };
-        task.checklists.push(checklist);
-      }
-      checklist.items.push({ content: item, checked: null, assignee_keys: [], start: null, deadline: null });
-    }
-
-    const comment = cell(row, 'コメント');
+    if (item && checklist) checklist.items.push({ content: item, checked: null, assignee_keys: [], start: null, deadline: null });
+    const comment = cell('コメント');
     if (comment.trim()) {
       const { author, body } = splitComment(comment);
-      task.comments.push({
-        key: `${task.key}/cm${task.comments.length + 1}`,
-        author_key: author === null ? null : users.byName(author),
-        author_name: author ?? '',
-        body,
-        created_at: null,
-        attachment_keys: [],
-      });
+      board.addComment(task, author, body, null);
     }
   });
-
-  const board: JBoard = {
-    key: source.boardName,
-    title: source.boardName,
-    description: '',
-    archived: false,
-    members: [],
-    lists: [...lists.values()],
-    labels: [...labels.values()],
-    tasks,
-  };
-  return {
-    source: { kind: 'old_csv', id: 'jooto:csv', has_ids: false, fingerprint: source.fingerprint },
-    organization: null,
-    users: users.all(),
-    boards: [board],
-    warnings,
-  };
+  return board.snapshot('old_csv', source.boardName, source.fingerprint);
 }

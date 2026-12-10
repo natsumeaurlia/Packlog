@@ -100,6 +100,8 @@ export const issues = sqliteTable('issues', {
   updated_by: integer(),
   created_at: text().notNull().default(now),
   updated_at: text().notNull().default(now),
+  start_time: text().notNull().default(''),
+  due_time: text().notNull().default(''),
 });
 
 export const issueAssignees = sqliteTable(

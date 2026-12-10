@@ -1,6 +1,6 @@
 import { randomHex, requestSession, sha256Hex, sqlTime } from './auth.ts';
 import { error, safeJsonParse } from './http.ts';
-import { consumeRateLimit, isRateLimited, refundRateLimits } from './rate-limit.ts';
+import { clearRateLimits, consumeRateLimit, isRateLimited, refundRateLimits } from './rate-limit.ts';
 import { matchTotp } from './totp.ts';
 import type { UserRow } from './types.ts';
 
@@ -32,13 +32,14 @@ export function mfaState(user: Pick<UserRow, 'mfa_secret' | 'mfa_enabled_at'>): 
   return user.mfa_secret ? 'pending' : 'off';
 }
 
-/** Turns two-step verification off for a user: the secret, the recovery codes and any sign-in waiting for a code. */
+/** Turns two-step verification off for a user: the secret, the recovery codes, any sign-in waiting for a code and the wrong codes counted. */
 export async function clearMfa(db: D1Database, userId: number): Promise<void> {
   await db
     .prepare('UPDATE users SET mfa_secret = NULL, mfa_enabled_at = NULL, mfa_recovery_json = NULL, mfa_last_counter = NULL WHERE id = ?')
     .bind(userId)
     .run();
   await db.prepare('DELETE FROM mfa_challenges WHERE user_id = ?').bind(userId).run();
+  await clearRateLimits(db, [dailyFailureKey(userId)]);
 }
 
 const RECOVERY_CODE_COUNT = 10;

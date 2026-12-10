@@ -6,7 +6,7 @@ import * as loginRoute from '../../routes/api/auth/login.ts';
 import * as mfaLoginRoute from '../../routes/api/auth/mfa.ts';
 import { hashPassword, verifyPassword } from '../../server/auth.ts';
 import { rateLimitSubject } from '../../server/ip-guard.ts';
-import { consumeMfaChallenge, reserveMfaAttempt } from '../../server/mfa.ts';
+import { clearMfa, consumeMfaChallenge, reserveMfaAttempt } from '../../server/mfa.ts';
 import type { Env } from '../../server/types.ts';
 import { createMemoryDb } from '../helpers/memory-db.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
@@ -101,11 +101,12 @@ describe('password sign-in limits', () => {
 describe('two-step verification at sign-in', () => {
   async function harnessWithMfa() {
     const h = await harness();
-    const recoveryHash = createHash('sha256').update('abcde12345').digest('hex');
-    h.sqlite
-      .prepare("UPDATE users SET mfa_secret = 'JBSWY3DPEHPK3PXP', mfa_enabled_at = datetime('now'), mfa_recovery_json = ? WHERE id = ?")
-      .run(JSON.stringify([recoveryHash]), h.idOf('sato'));
-    return h;
+    const enrol = () =>
+      h.sqlite
+        .prepare("UPDATE users SET mfa_secret = 'JBSWY3DPEHPK3PXP', mfa_enabled_at = datetime('now'), mfa_recovery_json = ? WHERE id = ?")
+        .run(JSON.stringify([createHash('sha256').update('abcde12345').digest('hex')]), h.idOf('sato'));
+    enrol();
+    return { ...h, enrol };
   }
 
   it('pauses sign-in for a day once a user has entered 30 wrong codes, whatever happened to the challenges', async () => {
@@ -137,5 +138,17 @@ describe('two-step verification at sign-in', () => {
       count: number;
     };
     assert.equal(day.count, 0);
+  });
+
+  it('forgets the wrong codes when two-step verification is reset, so a new enrolment can sign in', async () => {
+    const h = await harnessWithMfa();
+    h.sqlite
+      .prepare("INSERT INTO rate_limits (bucket_key, count, reset_at) VALUES (?, 30, datetime('now', '+1 day'))")
+      .run(`mfa:fail-day:${h.idOf('sato')}`);
+    await clearMfa(h.DB, h.idOf('sato'));
+    h.enrol();
+    const res = await h.login(SATO, PASSWORD);
+    assert.equal(res.status, 200);
+    assert.equal(res.data.mfa_required, true);
   });
 });

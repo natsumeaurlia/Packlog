@@ -691,9 +691,18 @@ export async function renderProjectSettings(
         try {
           const parsed = JSON.parse(await file.text());
           const exported = exportedUsersOf(parsed);
-          const userLinks = exported.length > 0 ? await chooseUserLinks(exported) : {};
-          if (!userLinks) return;
-          const res = await api('/api/migration/json/import', { method: 'POST', body: { ...parsed, user_links: userLinks } });
+          const picked =
+            exported.length > 0 ? await chooseUserLinks(exported) : { userLinks: {}, expectedUserLinks: {}, overrideUserLinks: [] };
+          if (!picked) return;
+          const res = await api('/api/migration/json/import', {
+            method: 'POST',
+            body: {
+              ...parsed,
+              user_links: picked.userLinks,
+              expected_user_links: picked.expectedUserLinks,
+              override_user_links: picked.overrideUserLinks,
+            },
+          });
           if (res.multiProject) {
             const invited = res.users?.invited ? `（招待待ち ${res.users.invited}人）` : '';
             toast(`${res.projects.length}プロジェクトを一括インポートしました！${invited}`);
@@ -748,25 +757,41 @@ interface ExportedUser {
   email: string;
 }
 
-function exportedUsersOf(parsed: ApiData): ExportedUser[] {
+export function exportedUsersOf(parsed: ApiData): ExportedUser[] {
   const bundles: ApiData[] = Array.isArray(parsed?.projects) ? parsed.projects : [parsed];
   const byRef = new Map<string, ExportedUser>();
   for (const bundle of bundles) {
-    for (const u of Array.isArray(bundle?.users) ? bundle.users : []) {
-      const ref = String(u?.ref ?? '');
-      if (!ref || byRef.has(ref)) continue;
-      byRef.set(ref, { ref, name: String(u.name || ref), email: String(u.email || '').toLowerCase() });
+    for (const list of [bundle?.users, bundle?.space_admins, bundle?.authors]) {
+      if (!Array.isArray(list)) continue;
+      for (const u of list) {
+        const ref = String(u?.ref ?? '').trim();
+        if (!ref || byRef.has(ref)) continue;
+        byRef.set(ref, {
+          ref,
+          name: String(u.name || ref),
+          email: String(u.email || '')
+            .trim()
+            .toLowerCase(),
+        });
+      }
     }
   }
   return [...byRef.values()];
 }
 
+export interface ChosenUserLinks {
+  userLinks: Record<string, number | null>;
+  expectedUserLinks: Record<string, number>;
+  overrideUserLinks: string[];
+}
+
 /**
  * Asks which Tasklog user each exported user stands for, preselecting the user with the same email address.
- * Resolves to the import's `user_links` (a user id, or null for no link; a ref left out gets an invite-pending
- * account), or to null when the dialog is closed without importing.
+ * Returns explicit `userLinks` overrides, `overrideUserLinks` refs switched to another account in the dialog,
+ * and `expectedUserLinks` for untouched email matches shown in the dialog (unmatched refs are linked by email
+ * server-side or invited when missing), or null when cancelled.
  */
-async function chooseUserLinks(exported: ExportedUser[]): Promise<Record<string, number | null> | null> {
+export async function chooseUserLinks(exported: ExportedUser[]): Promise<ChosenUserLinks | null> {
   const admin = isSpaceAdmin();
   const [active, invited] = await Promise.all([
     api('/api/users'),
@@ -778,8 +803,9 @@ async function chooseUserLinks(exported: ExportedUser[]): Promise<Record<string,
   ];
   const rows = exported
     .map((u) => {
-      const match = candidates.find((cand) => u.email && cand.email.toLowerCase() === u.email);
-      const canInvite = admin && !!u.email && !match;
+      const normalizedEmail = (u.email || '').trim().toLowerCase();
+      const match = candidates.find((cand) => normalizedEmail && cand.email.trim().toLowerCase() === normalizedEmail);
+      const canInvite = admin && !!normalizedEmail && !match;
       const options = [
         canInvite ? '<option value="invite" selected>招待待ちとして追加</option>' : '',
         `<option value="none" ${!match && !canInvite ? 'selected' : ''}>割り当てない（担当者なし）</option>`,
@@ -789,8 +815,8 @@ async function chooseUserLinks(exported: ExportedUser[]): Promise<Record<string,
         ),
       ].join('');
       return `<tr>
-          <td><div>${esc(u.name)}</div><div class="text-xs text-muted">${esc(u.email)}</div></td>
-          <td><select class="form-control" data-user-ref="${esc(u.ref)}">${options}</select></td>
+          <td><div>${esc(u.name)}</div><div class="text-xs text-muted">${esc(normalizedEmail)}</div></td>
+          <td><select class="form-control" data-user-ref="${esc(u.ref)}" data-default-id="${match ? match.id : ''}">${options}</select></td>
         </tr>`;
     })
     .join('');
@@ -817,14 +843,23 @@ async function chooseUserLinks(exported: ExportedUser[]): Promise<Record<string,
         });
         dlg.querySelector<HTMLElement>('#user-links-cancel')!.onclick = close;
         dlg.querySelector<HTMLElement>('#user-links-submit')!.onclick = () => {
-          const links: Record<string, number | null> = {};
+          const userLinks: Record<string, number | null> = Object.create(null);
+          const expectedUserLinks: Record<string, number> = Object.create(null);
+          const overrideUserLinks: string[] = [];
           dlg.querySelectorAll<HTMLSelectElement>('[data-user-ref]').forEach((sel) => {
+            const ref = sel.dataset.userRef!;
             if (sel.value === 'invite') return;
-            links[sel.dataset.userRef!] = sel.value === 'none' ? null : Number(sel.value);
+            if (sel.dataset.defaultId && sel.value === sel.dataset.defaultId) {
+              expectedUserLinks[ref] = Number(sel.value);
+              return;
+            }
+            const targetId = sel.value === 'none' ? null : Number(sel.value);
+            userLinks[ref] = targetId;
+            if (targetId !== null) overrideUserLinks.push(ref);
           });
           submitted = true;
           close();
-          resolve(links);
+          resolve({ userLinks, expectedUserLinks, overrideUserLinks });
         };
       }
     );

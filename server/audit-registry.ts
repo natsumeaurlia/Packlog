@@ -294,7 +294,7 @@ export const AUDIT_EXEMPT_ROUTES: Readonly<Record<string, string>> = {
   'DELETE /api/ai/prompts/:id': 'personal bookkeeping: a saved prompt only its owner sees',
   'POST /api/projects/:key/webhooks/:id/test': 'connection test: sends a sample delivery',
   'POST /api/org/email-test': 'connection test: sends a test mail',
-  'POST /api/mcp': 'in-process MCP router; each mutating tool invokes the underlying route handler which records its own audit log',
+  'POST /api/mcp': 'in-process MCP router; each tool call is audited as the route it reaches (routes/api/mcp.ts)',
   'DELETE /api/mcp': 'only answers 405 Method Not Allowed',
   'POST /api/webhooks/github':
     "inbound GitHub delivery, signed with the webhook secret rather than made by a Tasklog user; the comments and status changes it makes are kept in each issue's GitHub events",

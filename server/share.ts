@@ -189,7 +189,7 @@ export async function revokeShareLink(db: D1Database, issueId: number): Promise<
   await db.prepare('DELETE FROM issue_share_links WHERE issue_id = ?').bind(issueId).run();
 }
 
-function decodeShareToken(rawParamValue: string): string | null {
+export function decodeShareToken(rawParamValue: string): string | null {
   let decoded: string;
   try {
     decoded = decodeURIComponent(rawParamValue).trim();

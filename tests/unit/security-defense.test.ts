@@ -16,7 +16,7 @@ import * as shareCommentRoute from '../../routes/api/share/[token]/comments.ts';
 import * as shareGetRoute from '../../routes/api/share/[token]/index.ts';
 import * as issueRoute from '../../routes/api/issues/[key]/index.ts';
 import * as issuesRoute from '../../routes/api/projects/[key]/issues/index.ts';
-import { consumeRateLimit, isRateLimited, pruneExpiredRateLimits } from '../../server/rate-limit.ts';
+import { consumeRateLimit, isRateLimited, pruneExpiredRateLimits, refundRateLimits } from '../../server/rate-limit.ts';
 import { isBlockedEdgeProbe } from '../../server/security.ts';
 import type { Env } from '../../server/types.ts';
 import { createMemoryBucket, createMemoryDb, seededApiKey } from '../helpers/memory-db.ts';
@@ -100,11 +100,18 @@ describe('Layer 1 security headers and edge defense', () => {
     app.use(apiMiddleware as unknown as MiddlewareHandler);
     app.get('/', () => new Response('<html><body>Tasklog</body></html>', { headers: { 'Content-Type': 'text/html' } }));
     app.get('/api/health', () => new Response(JSON.stringify({ ok: true }), { headers: { 'Content-Type': 'application/json' } }));
+    app.get('/projects/:key/board', (c) => c.text(c.req.param('key')));
+    app.get('/api/projects/:key', (c) => c.json({ key: c.req.param('key') }));
 
     const pageRes = await app.request('https://tasklog.example.com/', {}, { DB });
     assert.equal(pageRes.status, 200);
     assert.equal(pageRes.headers.get('X-Frame-Options'), 'DENY');
     assert.equal(pageRes.headers.get('Strict-Transport-Security'), 'max-age=31536000; includeSubDomains');
+
+    const page = await app.request('https://tasklog.example.com/projects/T%41SK/board', {}, { DB });
+    assert.deepEqual([page.status, await page.text()], [200, 'TASK'], 'an encoded letter in a page path reaches the page');
+    const api = await app.request('https://tasklog.example.com/api/projects/T%41SK', {}, { DB });
+    assert.deepEqual([api.status, await api.json()], [200, { key: 'TASK' }], 'an encoded letter in an API path reaches the route');
 
     const probeRes = await app.request('https://tasklog.example.com/.env', {}, { DB });
     assert.equal(probeRes.status, 404);
@@ -304,6 +311,16 @@ describe('Layer 1 built-in D1 rate limiting', () => {
 
     const pruned = await pruneExpiredRateLimits(DB, baseMs + 130_000);
     assert.equal(pruned, 1);
+  });
+
+  it('gives a slot back only to the window it was taken in', async () => {
+    const { DB } = createMemoryDb();
+    const rule = { key: 'test:refund', limit: 5, windowSec: 60 };
+    const baseMs = Date.parse('2026-06-01T00:00:00Z');
+    const first = await consumeRateLimit(DB, rule, baseMs);
+    await consumeRateLimit(DB, rule, baseMs + 61_000);
+    await refundRateLimits(DB, [{ key: rule.key, resetAt: first.resetAt }]);
+    assert.equal((await isRateLimited(DB, rule.key, rule.limit, baseMs + 62_000)).count, 1);
   });
 
   it('locks password login after 10 failures for the same IP and account, and resets on success', async () => {

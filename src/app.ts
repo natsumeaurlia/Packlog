@@ -309,6 +309,9 @@ async function signOut() {
   mfaSetupRequired = false;
   closeDropdowns();
   await renderAuthScreen();
+  // Last, because the old screen can still open a dialog or a toast while the steps above wait.
+  document.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach((dlg) => dlg.close());
+  document.getElementById('toast-root')?.replaceChildren();
 }
 
 /** Shown instead of the app while the organization requires two-step verification this user has not set up. */
@@ -1371,13 +1374,13 @@ const PROJECT_LOADERS: Record<string, (content: HTMLElement, projKey: string, ex
 
 const SHARE_TOKEN_RE = /^[a-zA-Z0-9_-]{16,128}$/;
 
-function parsePublicShareToken(): string | null {
+function parsePublicShareToken(): { token: string; files: boolean } | null {
   const hash = location.hash || '';
-  const match = hash.match(/^#\/share\/([^/?#]+)/);
+  const match = hash.match(/^#\/share\/(files\/)?([^/?#]+)/);
   if (!match) return null;
   try {
-    const token = decodeURIComponent(match[1]).trim();
-    return SHARE_TOKEN_RE.test(token) ? token : null;
+    const token = decodeURIComponent(match[2]).trim();
+    return SHARE_TOKEN_RE.test(token) ? { token, files: match[1] === 'files/' } : null;
   } catch {
     return null;
   }
@@ -1392,11 +1395,17 @@ async function renderPublicRoute(seq: number): Promise<boolean> {
     renderResetPasswordScreen();
     return true;
   }
-  const shareToken = parsePublicShareToken();
-  if (shareToken) {
+  const share = parsePublicShareToken();
+  if (share?.files) {
+    const { renderPublicFileShare } = await import('./views/public-file-share.ts');
+    if (seq !== navSeq) return true;
+    await renderPublicFileShare(appEl, share.token, () => seq !== navSeq);
+    return true;
+  }
+  if (share) {
     const { renderPublicShare } = await import('./views/public-share.ts');
     if (seq !== navSeq) return true;
-    await renderPublicShare(appEl, shareToken);
+    await renderPublicShare(appEl, share.token);
     return true;
   }
   return false;

@@ -50,7 +50,11 @@ export async function isRateLimited(db: D1Database, key: string, limit: number, 
 /**
  * Atomically increments a fixed-window bucket in D1 (1 query) and reports whether the request is within limit.
  */
-export async function consumeRateLimit(db: D1Database, rule: RateLimitRule, nowMs = Date.now()): Promise<RateLimitVerdict> {
+export async function consumeRateLimit(
+  db: D1Database,
+  rule: RateLimitRule,
+  nowMs = Date.now()
+): Promise<RateLimitVerdict & { resetAt: string }> {
   const nowStr = sqlTime(nowMs);
   const nextReset = sqlTime(nowMs + rule.windowSec * 1000);
   const row = await db
@@ -72,6 +76,7 @@ export async function consumeRateLimit(db: D1Database, rule: RateLimitRule, nowM
     count,
     remaining: Math.max(0, rule.limit - count),
     retryAfterSec: allowed ? 0 : secondsUntil(resetAt, nowMs),
+    resetAt,
   };
 }
 
@@ -79,6 +84,12 @@ export async function consumeRateLimit(db: D1Database, rule: RateLimitRule, nowM
 export async function clearRateLimits(db: D1Database, keys: string[]): Promise<void> {
   if (keys.length === 0) return;
   await db.batch(keys.map((key) => db.prepare('DELETE FROM rate_limits WHERE bucket_key = ?').bind(key)));
+}
+
+// Matched on `reset_at` too, so a slot taken just before a window ends cannot erase a request of the next window.
+export async function refundRateLimits(db: D1Database, slots: { key: string; resetAt: string }[]): Promise<void> {
+  const refund = db.prepare('UPDATE rate_limits SET count = count - 1 WHERE bucket_key = ? AND reset_at = ? AND count > 0');
+  await db.batch(slots.map(({ key, resetAt }) => refund.bind(key, resetAt)));
 }
 
 /** Removes expired rate-limit rows. Called from the hourly cron trigger so the table stays tiny on D1 Free. */

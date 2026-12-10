@@ -1062,7 +1062,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
       host.innerHTML = `<div class="ai-review-card mb-3 flex items-center gap-2">${ICONS.sparkle} AIが課題とコメントを要約しています...</div>`;
       try {
         const res = await api('/api/ai/summarize-issue', { method: 'POST', body: { issueKey: i.issue_key } });
-        host.innerHTML = `<div class="ai-review-card mb-3"><div class="flex justify-between items-center mb-2"><strong style="color:var(--ai-purple);display:inline-flex;align-items:center;gap:5px;">${ICONS.sparkle} AI要約</strong><button type="button" class="btn btn-xs" id="close-ai-sum">閉じる</button></div><div class="md-body">${renderMarkdown(res.summary)}</div></div>`;
+        host.innerHTML = `<div class="ai-review-card mb-3"><div class="flex justify-between items-center mb-2"><strong style="color:var(--ai-purple);display:inline-flex;align-items:center;gap:5px;">${ICONS.sparkle} AI要約</strong><button type="button" class="btn btn-xs" id="close-ai-sum">閉じる</button></div><div class="md-body">${renderMarkdown(res.summary, { allowExternalImages: false })}</div></div>`;
         host.querySelector<HTMLElement>('#close-ai-sum')!.onclick = () => {
           host.innerHTML = '';
         };

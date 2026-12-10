@@ -117,7 +117,7 @@ describe('issue times', () => {
     assert.equal((await patch(key, { due_date: '2031-05-05', due_time: '18:30' })).status, 200);
   });
 
-  it('answers 409 when the other half of a date and time pair changed after it was read', async () => {
+  it('answers 409 only when the half of a pair that a write relies on changed after it was read', async () => {
     const { DB, create, patch, times } = await workspace();
     const race = async (init: Record<string, unknown>, held: Record<string, unknown>, between: Record<string, unknown>, status: number) => {
       const { issue_key: key } = (await create(init)).data.issue;
@@ -134,6 +134,13 @@ describe('issue times', () => {
       '2026-12-12',
       '09:00',
     ]);
+    assert.deepEqual((await race({ due_date: '2026-12-12' }, { due_date: '2026-12-13' }, { due_date: '2026-12-14' }, 200)).slice(2), [
+      '2026-12-13',
+      '',
+    ]);
+    const timed = { due_date: '2026-12-12', due_time: '09:00' };
+    assert.deepEqual((await race(timed, { due_date: '2026-12-13' }, { due_date: '2026-12-14' }, 200)).slice(2), ['2026-12-13', '09:00']);
+    assert.deepEqual((await race(timed, { due_time: '' }, { due_date: '' }, 200)).slice(2), ['', '']);
     const bothPairs = { start_date: '2026-12-10', start_time: '08:00', due_date: '2026-12-12', due_time: '17:00' };
     assert.deepEqual(await race(bothPairs, { start_time: '09:00' }, { due_time: '18:00' }, 200), [
       '2026-12-10',

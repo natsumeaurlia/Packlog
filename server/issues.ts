@@ -22,7 +22,7 @@ import { gatherIssueParticipants } from './notification-prefs.ts';
 import { orm } from './orm.ts';
 import { isGuestRole, isProjectGuest, parseBoolFlag, projectRole } from './projects.ts';
 import { issues } from './schema.ts';
-import { DATE_TIME_PAIRS, resolveTimes } from './time-of-day.ts';
+import { DATE_TIME_PAIRS, isIssueDate, resolveTimes } from './time-of-day.ts';
 import type { TimeField } from './time-of-day.ts';
 import { dispatchProjectWebhooks } from './webhooks.ts';
 import type {
@@ -419,11 +419,11 @@ export async function applyIssueUpdate(
   for (const { field, label } of TEXT_FIELD_SPECS) {
     if (textBody[field] !== undefined) stageChange(field, label, textBody[field], String(textBody[field] || ''));
   }
-  // The times were checked against the dates as read. Another request may have changed the other half of a pair since,
-  // which would leave a time without its date, so a pair is written only while it is still as read.
-  const pairsAsRead = DATE_TIME_PAIRS.filter(({ date, time }) => date in set || time in set).flatMap(({ date, time }) => [
-    sql`${issues[date]} IS ${issue[date]}`,
-    eq(issues[time], issue[time]),
+  // The times were checked against the row as read. A write goes through only while the half of a pair it relies on
+  // but does not write is still as read: a new time needs its date, and a date that cannot carry a time needs no time.
+  const pairsAsRead = DATE_TIME_PAIRS.flatMap(({ date, time }) => [
+    set[time] && !(date in set) ? sql`${issues[date]} IS ${issue[date]}` : undefined,
+    date in set && !(time in set) && !isIssueDate(set[date]) ? eq(issues[time], '') : undefined,
   ]);
   for (const { field, label, table } of FK_FIELD_SPECS) {
     if (body[field] !== undefined) {

@@ -34,12 +34,13 @@ export function mfaState(user: Pick<UserRow, 'mfa_secret' | 'mfa_enabled_at'>): 
 
 /** Turns two-step verification off for a user: the secret, the recovery codes, any sign-in waiting for a code and the wrong codes counted. */
 export async function clearMfa(db: D1Database, userId: number): Promise<void> {
+  // First, so a reset that fails half way can be sent again: once the secret is gone, a retry is refused as not set up.
+  await clearRateLimits(db, [dailyFailureKey(userId)]);
   await db
     .prepare('UPDATE users SET mfa_secret = NULL, mfa_enabled_at = NULL, mfa_recovery_json = NULL, mfa_last_counter = NULL WHERE id = ?')
     .bind(userId)
     .run();
   await db.prepare('DELETE FROM mfa_challenges WHERE user_id = ?').bind(userId).run();
-  await clearRateLimits(db, [dailyFailureKey(userId)]);
 }
 
 const RECOVERY_CODE_COUNT = 10;

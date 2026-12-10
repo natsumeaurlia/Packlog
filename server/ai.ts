@@ -1,5 +1,5 @@
 import { error } from './http.ts';
-import { consumeRateLimit, rateLimitError } from './rate-limit.ts';
+import { consumeRateLimit, isRateLimited, rateLimitError } from './rate-limit.ts';
 import type { Env, OrgSettingsRow } from './types.ts';
 
 /** Workers AI, AI Search and Chat Completions payloads; only the fields read below are relied on. */
@@ -142,8 +142,11 @@ export function handleLlmFailure(llm: LlmOutcome | null): Response | null {
 const AI_HOURLY_LIMIT = 60;
 
 // Each request spends the organization's AI quota or bill, so one user cannot use it up for everyone.
+// A refused request is not counted, so a user past the limit cannot keep writing to D1.
 export async function spendAiRequest(db: D1Database, userId: number): Promise<Response | null> {
-  const { allowed, retryAfterSec } = await consumeRateLimit(db, { key: `ai:user:${userId}`, limit: AI_HOURLY_LIMIT, windowSec: 3600 });
+  const key = `ai:user:${userId}`;
+  const used = await isRateLimited(db, key, AI_HOURLY_LIMIT);
+  const { allowed, retryAfterSec } = used.allowed ? await consumeRateLimit(db, { key, limit: AI_HOURLY_LIMIT, windowSec: 3600 }) : used;
   if (allowed) return null;
   return rateLimitError(
     retryAfterSec,

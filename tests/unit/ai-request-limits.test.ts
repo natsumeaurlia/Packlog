@@ -44,6 +44,7 @@ describe('AI requests', () => {
       assert.ok(Number(over.headers.get('Retry-After')) > 0);
     }
     assert.equal(calls, 60);
+    assert.equal((sqlite.prepare("SELECT count FROM rate_limits WHERE bucket_key LIKE 'ai:%'").get() as { count: number }).count, 60);
     assert.equal((await post('/api/ai/review', { text: '推敲して' }, keyOf('sato'))).status, 200);
   });
 });

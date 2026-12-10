@@ -1,6 +1,6 @@
 import { sqlTime } from './auth.ts';
 import { error } from './http.ts';
-import { getClientIp } from './ip-guard.ts';
+import { getClientIp, rateLimitSubject } from './ip-guard.ts';
 
 export interface RateLimitRule {
   key: string;
@@ -105,7 +105,7 @@ export function rateLimitError(retryAfterSec: number, message?: string): Respons
   return error(text, 429, 'RATE_LIMITED', { 'Retry-After': String(wait) });
 }
 
-/** Extracts a normalized client IP key for rate-limit buckets. */
+/** The client's part of a rate-limit bucket key: its IPv4 address or its IPv6 /64. */
 export function clientRateKey(request: Request): string {
-  return getClientIp(request).toLowerCase();
+  return rateLimitSubject(getClientIp(request));
 }

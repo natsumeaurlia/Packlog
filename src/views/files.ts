@@ -71,6 +71,7 @@ function openShareCreateDialog(projectKey: string, files: ApiData[]): void {
     form.onsubmit = async (e) => {
       e.preventDefault();
       const withPassword = locked();
+      const userId = state.user?.id;
       create.disabled = true;
       try {
         const created = await api(sharesPath(projectKey), {
@@ -78,6 +79,7 @@ function openShareCreateDialog(projectKey: string, files: ApiData[]): void {
           body: { attachment_ids: files.map((f) => f.id), ...(withPassword ? { password: password.value } : {}) },
         });
         if (dlg.isConnected && dlg.open) close();
+        if (state.user?.id !== userId) return;
         showShareUrl(
           `${location.origin}/${created.share_path}`,
           files.map((f) => String(f.filename || '')),

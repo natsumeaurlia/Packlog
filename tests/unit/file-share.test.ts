@@ -337,7 +337,7 @@ describe('file share links', () => {
     assert.equal((await w.app.request('/%61pi/projects/TASK/files/shares', { headers: w.sato })).status, 404);
   });
 
-  it('ignores stale public share responses and keeps concurrent one-time URLs until closed', async () => {
+  it('ignores stale share responses and keeps concurrent one-time URLs until closed', async () => {
     const publicViewPath = '../../src/views/public-file-share.ts';
     const filesViewPath = '../../src/views/files.ts';
     const apiViewPath = '../../src/api.ts';
@@ -408,13 +408,16 @@ describe('file share links', () => {
       pendingCreates[0](Response.json({ share_path: '#/share/files/' + 'a'.repeat(48) }, { status: 201 }));
       await tick();
 
-      const urls = [...window.document.querySelectorAll('#fshare-result-list input')].map(
-        (el) => (el as unknown as { value: string }).value
-      );
-      assert.deepEqual(urls, [
-        `http://localhost:8787/#/share/files/${'b'.repeat(48)}`,
-        `http://localhost:8787/#/share/files/${'a'.repeat(48)}`,
-      ]);
+      const urls = () =>
+        [...window.document.querySelectorAll('#fshare-result-list input')].map((el) => (el as unknown as { value: string }).value);
+      const shown = [`http://localhost:8787/#/share/files/${'b'.repeat(48)}`, `http://localhost:8787/#/share/files/${'a'.repeat(48)}`];
+      assert.deepEqual(urls(), shown);
+
+      await submitOne(0, true);
+      state.user = null;
+      pendingCreates[2](Response.json({ share_path: '#/share/files/' + 'c'.repeat(48) }, { status: 201 }));
+      await tick();
+      assert.deepEqual(urls(), shown);
     } finally {
       Object.assign(state, savedState);
       for (const [key, descriptor] of saved) {

@@ -2,6 +2,7 @@ import type { CloudContext } from 'void';
 import { sha256Hex } from './auth.ts';
 import { parseCookies } from './http.ts';
 import { clientRateKey, consumeRateLimit, rateLimitError } from './rate-limit.ts';
+import { hasAuthHeaderWithoutSession } from './security.ts';
 import { SHARE_COOKIE_MAX_AGE_SEC, decodeShareToken, issueShareProof, verifyShareProof } from './share.ts';
 import type { AuthUser, ProjectShareLinkRow } from './types.ts';
 
@@ -33,6 +34,8 @@ export async function linkGuest(c: CloudContext): Promise<AuthUser | Response | 
   const request = c.req.raw;
   const route = c.req.matchedRoutes.find((r) => r.method === request.method);
   if (!LINK_ROUTES.has(`${request.method} ${route?.path}`)) return null;
+  // A request that names a key is answered by that key or by nobody, not by a link cookie sent with it.
+  if (hasAuthHeaderWithoutSession(request)) return null;
   const [rawToken = '', issuedSec = '', hash = ''] = (parseCookies(request)[COOKIE] ?? '').split('.');
   const token = decodeShareToken(rawToken);
   if (!token) return null;

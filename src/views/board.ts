@@ -69,7 +69,7 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
           <label for="b-assignee">担当者</label>
           <div class="assignee-filter-wrap">
             <select class="form-control" id="b-assignee"><option value=""></option>${optionsHtml(meta.members, filter.assigneeId)}</select>
-            <button type="button" class="btn-circle ${String(filter.assigneeId) === String(state.user?.id) ? 'active' : ''}" id="b-assignee-me" title="自分が担当">${ICONS.me}</button>
+            <button type="button" class="btn-circle ${String(filter.assigneeId) === String(state.user?.id) ? 'active' : ''}" id="b-assignee-me" data-needs="member" title="自分が担当">${ICONS.me}</button>
           </div>
         </div>
       </div>

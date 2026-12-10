@@ -539,7 +539,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
                   <option value="unassigned" ${filter.assigneeId === 'unassigned' ? 'selected' : ''}>未設定</option>
                   ${optionsHtml(meta.members, filter.assigneeId)}
                 </select>
-                <button type="button" class="btn-circle ${String(filter.assigneeId) === String(state.user?.id) ? 'active' : ''}" id="f-assignee-me" title="自分が担当">${ICONS.me}</button>
+                <button type="button" class="btn-circle ${String(filter.assigneeId) === String(state.user?.id) ? 'active' : ''}" id="f-assignee-me" data-needs="member" title="自分が担当">${ICONS.me}</button>
               </div>
             </div>
             <div class="filter-field">

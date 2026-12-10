@@ -43,10 +43,10 @@ async function setup() {
   async function link(body: Record<string, unknown> = {}, ip = '203.0.113.1') {
     const made = await adminCall('POST', '/api/projects/TASK/shares', body);
     assert.equal(made.status, 201, JSON.stringify(made.data));
-    const open = (password?: string, from = ip, origin = ORIGIN, query = '') =>
+    const open = (password?: string, from = ip, origin = ORIGIN, query = '', extra: Record<string, string> = {}) =>
       app.request(`/api/auth/share-link${query}`, {
         method: 'POST',
-        headers: { Origin: origin, 'CF-Connecting-IP': from },
+        headers: { Origin: origin, 'CF-Connecting-IP': from, ...extra },
         body: { token: made.data.token, password },
       });
     const opened = await open(body.password as string | undefined);
@@ -190,7 +190,7 @@ describe('project share links', () => {
       'GET /api/projects/:key/issues': '/api/projects/TASK/issues',
       'GET /api/issues/:key': '/api/issues/TASK-1',
       'GET /api/gantt': '/api/gantt',
-      'GET /api/projects/:key/wikis': '/api/projects/TASK/wikis',
+      'GET /api/projects/:key/wikis': '/api/projects/TASK/wikis?q=Cloudflare',
       'GET /api/projects/:key/wikis/:wiki{.+}': '/api/projects/TASK/wikis/Guide-TASK',
       'GET /api/projects/:key/documents': '/api/projects/TASK/documents',
       'GET /api/projects/:key/documents/:id': `/api/projects/TASK/documents/${ids.TASKdoc}`,
@@ -212,6 +212,11 @@ describe('project share links', () => {
       }
     }
     assert.deepEqual(rows(), before, 'a view writes nothing');
+    const found = (await view.call('GET', paths['GET /api/projects/:key/wikis'])).data.wikis;
+    assert.deepEqual(
+      found.map((page: { name: string }) => page.name),
+      ['Cloudflareデプロイ手順']
+    );
     const meta = (await view.call('GET', '/api/projects/TASK')).data;
     assert.deepEqual([...new Set(meta.members.map((m: { email: string }) => m.email))], ['']);
     assert.deepEqual(meta.githubRepos, []);
@@ -512,6 +517,11 @@ describe('project share links', () => {
       const crossSite = await locked.open(PASSWORD, '203.0.113.3', 'https://evil.example', query);
       assert.equal(crossSite.data.error.code, 'CSRF_REJECTED');
       assert.equal(crossSite.headers.get('Set-Cookie'), null);
+    }
+    for (const key of [{ 'X-API-Key': 'pk_nothing' }, { Authorization: 'Bearer nothing' }]) {
+      const keyed = await locked.open(PASSWORD, '203.0.113.5', 'https://evil.example', '', key);
+      assert.deepEqual([keyed.status, keyed.data.error?.code, keyed.headers.get('Set-Cookie')], [400, 'INVALID_INPUT', null]);
+      assert.equal((await locked.call('GET', '/api/projects/TASK', undefined, key)).status, 401, JSON.stringify(key));
     }
   });
 

@@ -349,7 +349,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
                     <label for="g-assignee">担当者</label>
                     <div class="assignee-filter-wrap">
                       <select class="form-control" id="g-assignee"><option value=""></option>${optionsHtml(meta.members, assigneeId)}</select>
-                      <button type="button" class="btn-circle ${String(assigneeId) === String(state.user?.id) ? 'active' : ''}" id="g-assignee-me" title="自分が担当">${ICONS.me}</button>
+                      <button type="button" class="btn-circle ${String(assigneeId) === String(state.user?.id) ? 'active' : ''}" id="g-assignee-me" data-needs="member" title="自分が担当">${ICONS.me}</button>
                     </div>
                   </div>
                 </div>`

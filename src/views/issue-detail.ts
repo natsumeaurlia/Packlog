@@ -78,7 +78,6 @@ function shareStatusBoxHtml(share: ApiData): string {
 interface CommentDraftData {
   content: string;
   status_id: string;
-  assignee_id: string;
   ball_holder_id: string;
   resolution_id: string;
   milestone_id: string;
@@ -102,7 +101,6 @@ function isCommentDraftDirty(cur: CommentDraftData, base: CommentDraftData): boo
   return (
     cur.content !== base.content ||
     cur.status_id !== base.status_id ||
-    cur.assignee_id !== base.assignee_id ||
     cur.ball_holder_id !== base.ball_holder_id ||
     cur.resolution_id !== base.resolution_id ||
     cur.milestone_id !== base.milestone_id ||
@@ -169,7 +167,6 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
     const commentBase: CommentDraftData = {
       content: '',
       status_id: String(i.status_id ?? ''),
-      assignee_id: i.assignee_id != null ? String(i.assignee_id) : '',
       ball_holder_id: i.ball_holder_id != null ? String(i.ball_holder_id) : '',
       resolution_id: i.resolution_id != null ? String(i.resolution_id) : '',
       milestone_id: i.milestone_id != null ? String(i.milestone_id) : '',
@@ -185,7 +182,6 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
       const merged: CommentDraftData = {
         content: typeof savedCommentDraft.data.content === 'string' ? savedCommentDraft.data.content : commentBase.content,
         status_id: typeof savedCommentDraft.data.status_id === 'string' ? savedCommentDraft.data.status_id : commentBase.status_id,
-        assignee_id: typeof savedCommentDraft.data.assignee_id === 'string' ? savedCommentDraft.data.assignee_id : commentBase.assignee_id,
         ball_holder_id:
           typeof savedCommentDraft.data.ball_holder_id === 'string' ? savedCommentDraft.data.ball_holder_id : commentBase.ball_holder_id,
         resolution_id:
@@ -746,7 +742,6 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
       return {
         content: String(raw.content || ''),
         status_id: String(raw.status_id || ''),
-        assignee_id: String(raw.assignee_id || ''),
         ball_holder_id: String(raw.ball_holder_id || ''),
         resolution_id: String(raw.resolution_id || ''),
         milestone_id: String(raw.milestone_id || ''),

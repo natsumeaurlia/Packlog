@@ -58,13 +58,13 @@ function inProcessTransport(c: CloudContext, user: AuthUser, routes: RouteModule
 
     const url = new URL(request.path, c.req.url);
     url.search = new URLSearchParams(request.query).toString();
-    // The audit log and the IP checks of the route see the caller's address and client.
+    // The audit log takes the caller's address, client and location from these.
     const headers = new Headers();
     for (const name of ['CF-Connecting-IP', 'User-Agent']) {
       const value = c.req.header(name);
       if (value) headers.set(name, value);
     }
-    const init: RequestInit = { method: request.method, headers };
+    const init: RequestInit = { method: request.method, headers, cf: c.req.raw.cf };
     if (request.body) {
       headers.set('Content-Type', 'application/json');
       init.body = JSON.stringify(request.body);

@@ -1,6 +1,7 @@
 import {
   api,
   state,
+  isShareLink,
   esc,
   safeColor,
   toast,
@@ -128,7 +129,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           </div>
           <h3 style="margin:6px 0 10px;font-size:15px;line-height:1.4;">${esc(i.summary)}</h3>
           <div class="flex items-center gap-2 mb-2" style="flex-wrap:wrap;">
-            <select class="form-control" id="slide-status-sel" data-needs="member" style="width:auto;height:28px;padding:2px 28px 2px 8px;font-size:12px;">
+            <select class="form-control" id="slide-status-sel" ${isShareLink() ? 'disabled' : ''} style="width:auto;height:28px;padding:2px 28px 2px 8px;font-size:12px;">
               ${optionsHtml(meta.statuses, i.status_id)}
             </select>
             ${i.due_date ? `<span class="text-xs ${isOverdue(i.due_date, i.is_closed) ? 'due-overdue' : 'text-muted'}">期限: ${esc(formatDateShort(i.due_date))}${isOverdue(i.due_date, i.is_closed) ? flameIconHtml() : ''}</span>` : ''}

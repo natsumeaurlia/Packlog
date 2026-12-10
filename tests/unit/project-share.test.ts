@@ -271,12 +271,18 @@ describe('project share links', () => {
       return res.data.commentId as number;
     };
     const files: Record<string, number> = {};
-    const form = new FormData();
-    form.set('file', new File(['f'], 'f.txt'));
-    form.set('issue_id', String(issue_id));
-    form.set('is_internal', '1');
-    const pasted = await w.app.request('/api/projects/TASK/files/upload', { method: 'POST', headers: w.admin, body: form });
-    files.pasted = pasted.data.attachment.id;
+    for (const [name, flag] of [
+      ['pasted', '1'],
+      ['pastedAsTrue', 'true'],
+    ]) {
+      const form = new FormData();
+      form.set('file', new File(['f'], 'f.txt'));
+      form.set('issue_id', String(issue_id));
+      form.set('is_internal', flag);
+      files[name] = (
+        await w.app.request('/api/projects/TASK/files/upload', { method: 'POST', headers: w.admin, body: form })
+      ).data.attachment.id;
+    }
     for (const name of ['noted', 'both', 'quotedByOthers', 'addedByEdit', 'described']) files[name] = await upload(w.admin, true);
     files.publicQuoted = await upload(w.admin, false);
     const note = await comment(w.admin, `note ${md(files.noted)}`, true);
@@ -305,9 +311,19 @@ describe('project share links', () => {
       }
       return shown;
     };
-    const everything = ['pasted', 'noted', 'both', 'quotedByOthers', 'addedByEdit', 'described', 'publicQuoted', 'guestOwn'];
+    const everything = [
+      'pasted',
+      'pastedAsTrue',
+      'noted',
+      'both',
+      'quotedByOthers',
+      'addedByEdit',
+      'described',
+      'publicQuoted',
+      'guestOwn',
+    ];
     const shown = (...mine: string[]) =>
-      everything.filter((n) => !['pasted', 'noted', 'quotedByOthers', 'guestOwn'].includes(n) || mine.includes(n));
+      everything.filter((n) => !['pasted', 'pastedAsTrue', 'noted', 'quotedByOthers', 'guestOwn'].includes(n) || mine.includes(n));
     const as = (handle: string) => (url: string) => w.app.request(url, { headers: w.as(handle) });
     assert.deepEqual(await seen((url) => view.call('GET', url)), shown());
     assert.deepEqual(await seen(as('suzuki')), shown('guestOwn'), 'project guest');

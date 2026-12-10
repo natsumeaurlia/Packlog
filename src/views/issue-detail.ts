@@ -3,6 +3,7 @@ import '../css/drafts-conflict.css';
 import {
   api,
   state,
+  isShareLink,
   esc,
   safeColor,
   safeHttpUrl,
@@ -411,7 +412,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
           <div class="flex items-center gap-3" style="position:relative;">
             <span class="text-xs text-muted">開始日 <strong style="color:#333;">${esc(formatDateShort(i.start_date) || '-')}</strong></span>
             <span class="text-xs ${overdue ? 'due-overdue' : 'text-muted'}">期限日 <strong>${esc(formatDateShort(i.due_date) || '-')}</strong>${overdue ? flameIconHtml() : ''}</span>
-            <button type="button" class="pill pill-status-lg" id="inline-status-btn" data-needs="member" style="border:none;cursor:pointer;--pill:${safeColor(i.status_color, '#E5484D')}" title="クリックして状態を変更">
+            <button type="button" class="pill pill-status-lg" id="inline-status-btn" style="border:none;cursor:${isShareLink() ? 'default' : 'pointer'};--pill:${safeColor(i.status_color, '#E5484D')}" ${isShareLink() ? 'disabled' : 'title="クリックして状態を変更"'}>
               ${esc(i.status_name || '未対応')}
             </button>
           </div>

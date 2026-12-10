@@ -1,6 +1,6 @@
 import '../css/share.css';
 import '../css/drafts-conflict.css';
-import { api, bindStarButtons, copyText, esc, formatDateTime, ICONS, state, toast, toggleAnchoredMenu } from '../api.ts';
+import { api, bindStarButtons, copyText, esc, formatDateTime, ICONS, isShareLink, state, toast, toggleAnchoredMenu } from '../api.ts';
 import type { ApiData } from '../api.ts';
 import { isConflictError, openConflictModal } from '../conflict-modal.ts';
 import {
@@ -50,7 +50,7 @@ export async function renderWiki(container: HTMLElement, projectKey: string) {
     const wikis = listData.wikis || [];
     const tags = listData.tags || [];
 
-    if (linkedPageName && !wikis.some((w: ApiData) => w.name === linkedPageName)) {
+    if (linkedPageName && !isShareLink() && !wikis.some((w: ApiData) => w.name === linkedPageName)) {
       mode = 'new';
       newPageName = linkedPageName;
     }

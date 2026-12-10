@@ -819,9 +819,11 @@ async function renderProjectSharesPanel(pane: HTMLElement, projectKey: string): 
     e.preventDefault();
     const withPassword = locked();
     const button = form.querySelector('button')!;
+    const userId = state.user?.id;
     button.disabled = true;
     try {
       const created = await api(sharesPath, { method: 'POST', body: withPassword ? { password: form.password.value } : {} });
+      if (state.user?.id !== userId) return;
       showProjectShareUrl(`${location.origin}/${created.share_path}`, withPassword);
       await renderProjectSharesPanel(pane, projectKey);
     } catch (err) {

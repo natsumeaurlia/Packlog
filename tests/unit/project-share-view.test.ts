@@ -37,7 +37,6 @@ const HIDDEN = [
   '#inline-edit-desc-btn',
   '#quote-desc-btn',
   '#issue-more-btn',
-  '#slide-status-sel',
   '#slide-comment-form',
   '#wiki-edit-btn',
   '#wiki-more-btn',
@@ -51,7 +50,6 @@ const HIDDEN = [
   '#file-upload-input',
   '[data-cm-quote]',
   '[data-cm-del]',
-  '#inline-status-btn',
   '[data-del-rel]',
   '#detail-upload-input',
   '[data-del-att]',
@@ -109,7 +107,7 @@ describe('the project share entry', () => {
     }
   });
 
-  it('hides every write control from a link, and lets a link drag nothing', async () => {
+  it('hides every write control from a link, shows it the status inert, and marks what the comment box uploads internal', async () => {
     const { env, sqlite } = await seededEnv({ STORAGE: createMemoryBucket(), APP_URL: ORIGIN });
     const app = createRouteApp(env, await loadApiRoutes());
     const admin = { 'X-API-Key': seededApiKey(sqlite, 'admin') };
@@ -135,7 +133,7 @@ describe('the project share entry', () => {
     Object.assign(globalThis, globals, shims);
     Object.defineProperty(DOMPurify, 'sanitize', Object.getOwnPropertyDescriptor(DOMPurify(window), 'sanitize')!);
     globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
-      const res = await call(init.method ?? 'GET', url, typeof init.body === 'string' ? JSON.parse(init.body) : undefined);
+      const res = await call(init.method ?? 'GET', url, typeof init.body === 'string' ? JSON.parse(init.body) : init.body);
       return Response.json(res.data, { status: res.status });
     }) as typeof fetch;
     const { state, api } = await import(apiModulePath);
@@ -160,6 +158,13 @@ describe('the project share entry', () => {
         check(view);
       };
       await render('issue-detail', 'renderIssueDetail', 'TASK-1', '/view/TASK-1');
+      assert.equal(main.querySelector('#inline-status-btn')!.hasAttribute('disabled'), false);
+      const upload = main.querySelector('#cm-inline-upload')!;
+      Object.defineProperty(upload, 'files', { value: [new File(['x'], 'comment.txt')] });
+      upload.dispatchEvent(new window.Event('change'));
+      const uploaded = () => sqlite.prepare("SELECT is_internal FROM attachments WHERE filename = 'comment.txt'").get();
+      for (let i = 0; i < 100 && !uploaded(); i++) await Bun.sleep(5);
+      assert.deepEqual({ ...uploaded() }, { is_internal: 1 });
       Object.defineProperty(window, 'scrollY', { value: 200, configurable: true });
       window.dispatchEvent(new window.Event('scroll'));
       check('issue-detail scrolled');
@@ -182,11 +187,21 @@ describe('the project share entry', () => {
       );
 
       state.user = { ...state.user, link: { id: 1, project_id: 1, project_key: 'TASK' } };
-      await (await import(`${viewsPath}/board.ts`)).renderBoard(main, 'TASK');
+      await render('board', 'renderBoard', 'TASK', '/projects/TASK/board');
       assert.deepEqual(
         [...new Set([...main.querySelectorAll('.board-card[data-issue-key]')].map((c) => c.getAttribute('draggable')))],
         ['false']
       );
+      await render('issue-detail', 'renderIssueDetail', 'TASK-1', '/view/TASK-1');
+      const status = main.querySelector('#inline-status-btn')!;
+      assert.deepEqual([status.hasAttribute('disabled'), status.hasAttribute('title')], [true, false]);
+      assert.match(String(status.getAttribute('style')), /cursor:default;/);
+      await render('issues', 'renderIssuesList', 'TASK', '/projects/TASK/issues');
+      main.querySelector('tr[data-row-key]')!.click();
+      for (let i = 0; i < 100 && !main.querySelector('#slide-status-sel'); i++) await Bun.sleep(5);
+      assert.equal(main.querySelector('#slide-status-sel')!.hasAttribute('disabled'), true);
+      await render('wiki', 'renderWiki', 'TASK', '/projects/TASK/wiki?page=Nowhere');
+      assert.deepEqual([!!main.querySelector('#wiki-edit-form'), !!main.querySelector('#wiki-edit-btn')], [false, true]);
     } finally {
       Object.assign(state, savedState);
       for (const [key, descriptor] of saved) {
@@ -215,19 +230,21 @@ describe('the project share entry', () => {
     }
   });
 
-  it('tells the person when deleting a link or reloading the list afterwards fails', async () => {
+  it('tells the person when deleting a link or reloading the list fails, and shows no new URL after a sign-out', async () => {
     const { env, sqlite } = await seededEnv({ APP_URL: ORIGIN });
     const app = createRouteApp(env, await loadApiRoutes());
     const admin = { 'X-API-Key': seededApiKey(sqlite, 'admin') };
     for (let i = 0; i < 2; i++) await app.request('/api/projects/TASK/shares', { method: 'POST', headers: admin, body: {} });
     const { window } = new JSDOM('<main></main><div id="toast-root"></div>', { url: ORIGIN });
     const failing = new Set<string>();
+    let held = Promise.resolve();
     const globals = { window, document: window.document, location: window.location, confirm: () => true, fetch: globalThis.fetch };
     const saved = Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
     Object.assign(globalThis, globals);
     globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
       const method = init.method ?? 'GET';
       if (failing.has(method)) return Response.json({ error: { message: `${method} failed` } }, { status: 500 });
+      if (method === 'POST') await held;
       const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
       const res = await app.request(url, { method, headers: admin, body });
       return Response.json(res.data, { status: res.status });
@@ -247,6 +264,26 @@ describe('the project share entry', () => {
         while (!toasts().includes(`${method} failed`) && Date.now() < deadline) await Bun.sleep(5);
       }
       assert.deepEqual(toasts(), ['DELETE failed', 'GET failed']);
+
+      failing.clear();
+      await renderProjectSettings(main, 'TASK', null, 'share');
+      const listed = main.querySelectorAll('[data-unshare]').length;
+      window.HTMLDialogElement.prototype.showModal = function () {
+        this.setAttribute('open', '');
+      };
+      const answer = Promise.withResolvers<void>();
+      held = answer.promise;
+      state.user = { id: 1 };
+      main.querySelector('#add-share-form')!.dispatchEvent(new window.Event('submit', { cancelable: true }));
+      state.user = null;
+      answer.resolve();
+      for (let i = 0; i < 100 && sqlite.prepare('SELECT COUNT(*) AS n FROM project_share_links').get()!.n === listed; i++)
+        await Bun.sleep(5);
+      await Bun.sleep(20);
+      assert.deepEqual(
+        [window.document.querySelector('#pshare-result-dialog'), main.querySelectorAll('[data-unshare]').length],
+        [null, listed]
+      );
     } finally {
       Object.assign(state, savedState);
       for (const [key, descriptor] of saved) {

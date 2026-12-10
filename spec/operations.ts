@@ -875,11 +875,7 @@ const SECTIONS = [
       description:
         'リンクを知っている人がログインせずに開ける URL を発行する。URL（token、share_path、share_url）は発行時にだけ返す。ゲスト以外のプロジェクトメンバーが利用できる。',
       body: {
-        attachment_ids: f('integer[]', '共有する共有ファイルの ID（1〜50件。フォルダは指定できない）', {
-          required: true,
-          arg: 'files',
-          positional: true,
-        }),
+        attachment_ids: f('integer[]', '共有する共有ファイルの ID（1〜50件。フォルダは指定できない）', { required: true, arg: 'files' }),
         password: str('閲覧用のパスワード（8〜128文字）。省略時はリンクを知っている全員が開ける'),
       },
       cli: 'file share',

@@ -342,13 +342,15 @@ describe('file share links', () => {
     const filesViewPath = '../../src/views/files.ts';
     const apiViewPath = '../../src/api.ts';
     const { window } = new JSDOM('<main></main><div id="modal-root"></div><div id="toast-root"></div>');
-    const prevFetch = globalThis.fetch;
-    Object.assign(globalThis, {
+    const globals = {
       window,
       document: window.document,
       location: new URL('http://localhost:8787/'),
       HTMLDialogElement: window.HTMLDialogElement,
-    });
+      fetch: globalThis.fetch,
+    };
+    const saved = Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
+    Object.assign(globalThis, globals);
     const dlgProto = window.HTMLDialogElement.prototype;
     dlgProto.showModal = function () {
       this.setAttribute('open', '');
@@ -357,6 +359,8 @@ describe('file share links', () => {
       this.removeAttribute('open');
       this.dispatchEvent(new window.Event('close'));
     };
+    const { state } = await import(apiViewPath);
+    const savedState = { ...state };
 
     try {
       const { renderPublicFileShare } = await import(publicViewPath);
@@ -371,7 +375,6 @@ describe('file share links', () => {
       assert.ok(!container.innerHTML.includes('old.pdf'));
 
       const { renderFiles } = await import(filesViewPath);
-      const { state } = await import(apiViewPath);
       state.user = { id: 1, role: 'admin' };
       state.projectMeta = { project: { my_role: 'admin' }, members: [] };
       const files = [
@@ -413,11 +416,11 @@ describe('file share links', () => {
         `http://localhost:8787/#/share/files/${'a'.repeat(48)}`,
       ]);
     } finally {
-      globalThis.fetch = prevFetch;
-      Reflect.deleteProperty(globalThis, 'window');
-      Reflect.deleteProperty(globalThis, 'document');
-      Reflect.deleteProperty(globalThis, 'location');
-      Reflect.deleteProperty(globalThis, 'HTMLDialogElement');
+      Object.assign(state, savedState);
+      for (const [key, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else Reflect.deleteProperty(globalThis, key);
+      }
     }
   });
 });

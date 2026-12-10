@@ -185,6 +185,7 @@ describe('project share links', () => {
     await w.adminCall('POST', '/api/issues/TASK-1/comments', { content: 'a public comment' });
     await w.adminCall('POST', '/api/projects/TASK/files/upload', { filename: 'spec.txt', content_base64: 'eA==', issue_id: task1 });
     await w.adminCall('POST', '/api/projects/TASK/templates', { name: 'Bug', description_template: 'template-only steps' });
+    await w.adminCall('POST', '/api/issues/TASK-1/watch');
     const view = await w.link();
     const paths: Record<string, string> = {
       'GET /api/bootstrap': '/api/bootstrap',
@@ -237,6 +238,11 @@ describe('project share links', () => {
     assert.equal(meta.project.my_role, 'guest');
     const full = (await w.adminCall('GET', '/api/projects/TASK')).data;
     assert.deepEqual([full.githubRepos.length, full.templates.length, full.project.pinned], [1, 1, 1]);
+    const watched = [await view.call('GET', '/api/issues/TASK-1'), await w.adminCall('GET', '/api/issues/TASK-1')];
+    assert.deepEqual(
+      watched.map((res) => res.data.watchers.length),
+      [0, 1]
+    );
     assert.match(JSON.stringify((await w.adminCall('GET', '/api/issues/TASK-1')).data.githubEvents), /c91e04b/);
     assert.match(JSON.stringify((await w.adminCall('GET', '/api/projects/TASK/home')).data.activities), /c91e04b/);
 

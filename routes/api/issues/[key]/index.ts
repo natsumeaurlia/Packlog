@@ -198,7 +198,7 @@ export const GET = defineHandler(async (c) => {
     children: hydratedChildren,
     parent,
     attachments,
-    watchers: watcherList,
+    watchers: user.link ? [] : watcherList,
     githubEvents: user.link ? [] : ghEvents,
     relations,
   });

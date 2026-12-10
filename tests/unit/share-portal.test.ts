@@ -554,3 +554,84 @@ describe('wiki internal-only flag isolation', () => {
     assert.equal(nowVisible.status, 200);
   });
 });
+
+describe('wiki history a guest sees', () => {
+  async function setupHistory() {
+    const w = await setupWorkspace();
+    const sato = w.as('sato');
+    const guests = [w.as('client_guest'), w.as('proj_guest')];
+    const create = async (name: string, isInternal: boolean) => {
+      const res = await w.app.request('/api/projects/TASK/wikis', {
+        method: 'POST',
+        headers: sato,
+        body: { name, content: `${name} v1`, is_internal: isInternal },
+      });
+      assert.equal(res.status, 201);
+      return res.data.wiki.id as number;
+    };
+    const save = async (id: number, body: Record<string, unknown>) => {
+      const res = await w.app.request(`/api/projects/TASK/wikis/${id}`, { method: 'PATCH', headers: sato, body });
+      assert.equal(res.status, 200);
+    };
+    const versions = async (id: number, headers: Record<string, string>) => {
+      const res = await w.app.request(`/api/projects/TASK/wikis/${id}`, { headers });
+      assert.equal(res.status, 200);
+      return res.data.revisions.map((r: { version: number }) => r.version);
+    };
+    return { w, sato, guests, create, save, versions };
+  }
+
+  it('shows a guest only the versions saved after an internal page was made public, and members and admins every version', async () => {
+    const { w, sato, guests, create, save, versions } = await setupHistory();
+    const id = await create('社内から公開', true);
+    await save(id, { content: '社内の下書き' });
+    await save(id, { content: '公開版', is_internal: false });
+    assert.deepEqual(await versions(id, sato), [3, 2, 1]);
+    assert.deepEqual(await versions(id, w.as('admin')), [3, 2, 1]);
+    for (const guest of guests) assert.deepEqual(await versions(id, guest), [3]);
+  });
+
+  it('shows a guest the public versions on both sides of an internal period', async () => {
+    const { guests, create, save, versions } = await setupHistory();
+    const id = await create('公開から社内', false);
+    await save(id, { is_internal: true });
+    await save(id, { is_internal: false });
+    for (const guest of guests) assert.deepEqual(await versions(id, guest), [3, 1]);
+  });
+
+  it('shows a guest every version of a page that was always public', async () => {
+    const { guests, create, save, versions } = await setupHistory();
+    const id = await create('ずっと公開', false);
+    await save(id, { content: '二版' });
+    await save(id, { content: '三版' });
+    for (const guest of guests) assert.deepEqual(await versions(id, guest), [3, 2, 1]);
+  });
+
+  it('shows a guest the version that only made the page public', async () => {
+    const { guests, create, save, versions } = await setupHistory();
+    const id = await create('公開に切り替えのみ', true);
+    await save(id, { is_internal: false });
+    for (const guest of guests) assert.deepEqual(await versions(id, guest), [2]);
+  });
+
+  it('hides nothing of another page that has the same version numbers', async () => {
+    const { guests, create, save, versions } = await setupHistory();
+    const wasInternal = await create('社内だったページ', true);
+    await save(wasInternal, { content: '社内の二版' });
+    await save(wasInternal, { content: '公開版', is_internal: false });
+    const alwaysPublic = await create('隣の公開ページ', false);
+    await save(alwaysPublic, { content: '二版' });
+    await save(alwaysPublic, { content: '三版' });
+    for (const guest of guests) {
+      assert.deepEqual(await versions(wasInternal, guest), [3]);
+      assert.deepEqual(await versions(alwaysPublic, guest), [3, 2, 1]);
+    }
+  });
+
+  it('still answers 404 to a guest while the page is internal', async () => {
+    const { w, guests, create, save } = await setupHistory();
+    const id = await create('社内のまま', true);
+    await save(id, { content: '社内の二版' });
+    for (const guest of guests) assert.equal((await w.app.request(`/api/projects/TASK/wikis/${id}`, { headers: guest })).status, 404);
+  });
+});

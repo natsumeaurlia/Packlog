@@ -383,8 +383,7 @@ export async function applyIssueUpdate(
     if (parentError) return { error: parentError, issue: null, changeLog: null, commentId: null };
   }
 
-  // Keyed by IssueRow, so a field staged below has to be a column: Drizzle leaves out of the UPDATE a key it does not know.
-  const set: { [K in keyof IssueRow]?: (typeof issues.$inferInsert)[K] } = {};
+  const set: Partial<IssueRow> = {};
   const pendingChanges: {
     field: keyof IssueRow;
     label: string;

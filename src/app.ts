@@ -1396,7 +1396,7 @@ async function renderPublicRoute(seq: number): Promise<boolean> {
   if (share?.files) {
     const { renderPublicFileShare } = await import('./views/public-file-share.ts');
     if (seq !== navSeq) return true;
-    await renderPublicFileShare(appEl, share.token);
+    await renderPublicFileShare(appEl, share.token, () => seq !== navSeq);
     return true;
   }
   if (share) {

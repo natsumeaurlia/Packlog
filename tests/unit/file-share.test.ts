@@ -1,5 +1,6 @@
 import { describe, it, setSystemTime } from 'bun:test';
 import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
 import { seedDemoDataIfEmpty } from '../../db/seed.ts';
 import * as attachmentRoute from '../../routes/api/attachments/[id]/index.ts';
 import * as folderRoute from '../../routes/api/projects/[key]/files/folder.ts';
@@ -180,15 +181,16 @@ describe('file share links', () => {
     assert.equal(w.linkCount(), 1);
   });
 
-  it('answers 409 and keeps no link when the chosen files are deleted while it is made', async () => {
+  it('answers 409 and keeps no link when any chosen file is deleted while it is made', async () => {
     const w = await setup();
     const a = await w.upload('a.pdf');
+    const b = await w.upload('b.pdf');
     const prepare = w.DB.prepare.bind(w.DB);
     w.DB.prepare = (sql: string) => {
-      if (sql.startsWith('INSERT INTO file_share_links')) w.sqlite.prepare('DELETE FROM attachments WHERE id = ?').run(a);
+      if (sql.startsWith('INSERT INTO file_share_links')) w.sqlite.prepare('DELETE FROM attachments WHERE id = ?').run(b);
       return prepare(sql);
     };
-    const res = await w.shares('POST', '', { attachment_ids: [a] });
+    const res = await w.shares('POST', '', { attachment_ids: [a, b] });
     assert.deepEqual([res.status, res.data.error.code], [409, 'CONFLICT']);
     assert.equal(w.linkCount(), 0);
   });
@@ -250,9 +252,15 @@ describe('file share links', () => {
     assert.equal(w.bucket(`fshare:pw:${link.link.id}`), 20, 'only attempts the address limit let through reach the link budget');
   });
 
-  it('gives back the slot a right password took and keeps every wrong one', async () => {
+  it('gives back the slot a right password took, never charges rejected attempts, and keeps every wrong one', async () => {
     const w = await setup();
     const link = await w.shared({ attachment_ids: [await w.upload('a.pdf')], password: PASSWORD });
+    const burstRight = await Promise.all(Array.from({ length: 20 }, () => link.unlock(PASSWORD, '192.0.2.8')));
+    assert.deepEqual(countBy(burstRight.map((res) => res.status)), { 200: 10, 429: 10 });
+    assert.equal(w.bucket(`fshare:pw:${link.link.id}:192.0.2.8`), 0);
+    assert.equal(w.bucket(`fshare:pw:${link.link.id}`), 0);
+    assert.equal((await link.unlock(PASSWORD, '192.0.2.8')).status, 200);
+
     for (let i = 0; i < 3; i++) assert.equal((await link.unlock('wrong password')).status, 401);
     assert.equal(w.bucket(`fshare:pw:${link.link.id}`), 3);
 
@@ -261,6 +269,12 @@ describe('file share links', () => {
     assert.equal(w.bucket(`fshare:pw:${link.link.id}`), 3);
     assert.equal(w.bucket(`fshare:pw:${link.link.id}:203.0.113.1`), 3);
     assert.equal(w.bucket(`fshare:pw:${link.link.id}:192.0.2.9`), 0);
+
+    // When the link budget is full, a fresh address gets 429 and keeps its own slot clean.
+    w.sqlite.prepare('UPDATE rate_limits SET count = 100 WHERE bucket_key = ?').run(`fshare:pw:${link.link.id}`);
+    assert.equal((await link.unlock(PASSWORD, '192.0.2.10')).status, 429);
+    assert.equal(w.bucket(`fshare:pw:${link.link.id}:192.0.2.10`), 0);
+    assert.equal(w.bucket(`fshare:pw:${link.link.id}`), 100);
   });
 
   it('serves only the files a link still holds, and nothing once it is deleted', async () => {
@@ -301,7 +315,7 @@ describe('file share links', () => {
     );
   });
 
-  it('keeps every public answer out of caches, search results and the Referer', async () => {
+  it('keeps every public answer out of caches, search results and the Referer, and rejects encoded paths', async () => {
     const w = await setup();
     const a = await w.upload('a.pdf');
     const link = await w.shared({ attachment_ids: [a] });
@@ -310,6 +324,100 @@ describe('file share links', () => {
         ['Cache-Control', 'Referrer-Policy', 'X-Robots-Tag'].map((name) => res.headers.get(name)),
         ['private, no-store', 'no-referrer', 'noindex, nofollow']
       );
+    }
+    for (const badPath of [`/api/share/%66iles/${link.token}/items/${a}`, `/%61pi/share/files/${link.token}`]) {
+      const res = await w.app.request(badPath);
+      assert.equal(res.status, 404, badPath);
+      assert.deepEqual(
+        ['Cache-Control', 'Referrer-Policy', 'X-Robots-Tag'].map((name) => res.headers.get(name)),
+        ['private, no-store', 'no-referrer', 'noindex, nofollow'],
+        badPath
+      );
+    }
+    assert.equal((await w.app.request('/%61pi/projects/TASK/files/shares', { headers: w.sato })).status, 404);
+  });
+
+  it('ignores stale public share responses and keeps concurrent one-time URLs until closed', async () => {
+    const publicViewPath = '../../src/views/public-file-share.ts';
+    const filesViewPath = '../../src/views/files.ts';
+    const apiViewPath = '../../src/api.ts';
+    const { window } = new JSDOM('<main></main><div id="modal-root"></div><div id="toast-root"></div>');
+    const prevFetch = globalThis.fetch;
+    Object.assign(globalThis, {
+      window,
+      document: window.document,
+      location: new URL('http://localhost:8787/'),
+      HTMLDialogElement: window.HTMLDialogElement,
+    });
+    const dlgProto = window.HTMLDialogElement.prototype;
+    dlgProto.showModal = function () {
+      this.setAttribute('open', '');
+    };
+    dlgProto.close = function () {
+      this.removeAttribute('open');
+      this.dispatchEvent(new window.Event('close'));
+    };
+
+    try {
+      const { renderPublicFileShare } = await import(publicViewPath);
+      let resolveFirst!: (res: Response) => void;
+      globalThis.fetch = (() => new Promise<Response>((resolve) => (resolveFirst = resolve))) as unknown as typeof fetch;
+      const container = window.document.querySelector('main')!;
+      let stale = false;
+      const pending = renderPublicFileShare(container, 'a'.repeat(48), () => stale);
+      stale = true;
+      resolveFirst(Response.json({ files: [{ id: 1, filename: 'old.pdf', size_bytes: 10, previewable: true }] }));
+      await pending;
+      assert.ok(!container.innerHTML.includes('old.pdf'));
+
+      const { renderFiles } = await import(filesViewPath);
+      const { state } = await import(apiViewPath);
+      state.user = { id: 1, role: 'admin' };
+      state.projectMeta = { project: { my_role: 'admin' }, members: [] };
+      const files = [
+        { id: 1, filename: 'first.pdf', size_bytes: 10, created_at: '2026-01-01', is_folder: 0 },
+        { id: 2, filename: 'second.pdf', size_bytes: 10, created_at: '2026-01-01', is_folder: 0 },
+      ];
+      const pendingCreates: ((res: Response) => void)[] = [];
+      globalThis.fetch = ((_url: string, init?: RequestInit) => {
+        if (init?.method === 'POST') return new Promise<Response>((resolve) => pendingCreates.push(resolve));
+        return Promise.resolve(Response.json({ items: files, recentFiles: [] }));
+      }) as unknown as typeof fetch;
+
+      const tick = () => new Promise((r) => setTimeout(r, 10));
+      const click = (el: unknown) => (el as { click(): void }).click();
+      await renderFiles(container, 'TASK');
+      const submitOne = async (idx: number, closeBeforeResolve: boolean) => {
+        click(container.querySelectorAll('.file-chk')[idx]);
+        await tick();
+        click(container.querySelector('.file-act-share'));
+        window.document.querySelector('#fshare-create-form')!.dispatchEvent(new window.Event('submit', { cancelable: true }));
+        if (closeBeforeResolve) click(window.document.querySelector('#fshare-cancel'));
+      };
+
+      await submitOne(0, true);
+      click(container.querySelectorAll('.file-chk')[0]);
+      await tick();
+      await submitOne(1, false);
+
+      pendingCreates[1](Response.json({ share_path: '#/share/files/' + 'b'.repeat(48) }, { status: 201 }));
+      await tick();
+      pendingCreates[0](Response.json({ share_path: '#/share/files/' + 'a'.repeat(48) }, { status: 201 }));
+      await tick();
+
+      const urls = [...window.document.querySelectorAll('#fshare-result-list input')].map(
+        (el) => (el as unknown as { value: string }).value
+      );
+      assert.deepEqual(urls, [
+        `http://localhost:8787/#/share/files/${'b'.repeat(48)}`,
+        `http://localhost:8787/#/share/files/${'a'.repeat(48)}`,
+      ]);
+    } finally {
+      globalThis.fetch = prevFetch;
+      Reflect.deleteProperty(globalThis, 'window');
+      Reflect.deleteProperty(globalThis, 'document');
+      Reflect.deleteProperty(globalThis, 'location');
+      Reflect.deleteProperty(globalThis, 'HTMLDialogElement');
     }
   });
 });

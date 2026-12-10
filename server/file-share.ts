@@ -75,7 +75,8 @@ export async function openFileShare(
         .first<OpenFileShare['link']>()
     : null;
   if (token && link) return { refused: null, open: { token, link } };
-  await consumeRateLimit(db, { key: missKey, limit: MISS_LIMIT, windowSec: 900 });
+  const miss = await consumeRateLimit(db, { key: missKey, limit: MISS_LIMIT, windowSec: 900 });
+  if (!miss.allowed) return { refused: rateLimitError(miss.retryAfterSec), open: null };
   return { refused: error('共有リンクが見つからないか、削除されています', 404, 'SHARE_NOT_FOUND'), open: null };
 }
 

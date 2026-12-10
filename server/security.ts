@@ -103,6 +103,14 @@ const honoCsrf = csrf({
   secFetchSite: (site) => site === 'same-origin' || site === 'none',
 });
 
+function hasEncodedUnreservedAscii(rawPathname: string): boolean {
+  for (const [, hex] of rawPathname.matchAll(/%([0-9a-f]{2})/gi)) {
+    const ch = String.fromCharCode(Number.parseInt(hex, 16));
+    if (/^[A-Za-z0-9._~-]$/.test(ch)) return true;
+  }
+  return false;
+}
+
 /** Detects automated vulnerability scanner probes and raw path traversal / null-byte payloads before touching D1. */
 export function isBlockedEdgeProbe(rawUrl: string): boolean {
   if (/(?:%00|\0)/i.test(rawUrl)) return true;
@@ -127,12 +135,11 @@ async function invokeNext(next: () => Promise<unknown>): Promise<Response | unde
   return res instanceof Response ? res : undefined;
 }
 
-async function enforceCsrf(c: Context, next: () => Promise<unknown>): Promise<Response | undefined> {
+async function enforceCsrf(c: Context, pathname: string, next: () => Promise<unknown>): Promise<Response | undefined> {
   const request = c.req.raw;
   if (SAFE_METHODS.has(request.method)) return invokeNext(next);
 
-  const url = new URL(request.url);
-  if (!url.pathname.startsWith('/api/') || isCsrfExemptPath(url.pathname) || hasAuthHeaderWithoutSession(request)) {
+  if (!pathname.startsWith('/api/') || isCsrfExemptPath(pathname) || hasAuthHeaderWithoutSession(request)) {
     return invokeNext(next);
   }
 
@@ -221,18 +228,23 @@ export async function applyEdgeSecurity(c: Context, next: () => Promise<unknown>
 
   const request = c.req.raw;
   const url = new URL(request.url);
-  const headersMiddleware = ATTACHMENT_DOWNLOAD_RE.test(url.pathname) ? honoAttachmentHeaders : honoSecureHeaders;
+  const pathname = c.req.path;
+  const headersMiddleware = ATTACHMENT_DOWNLOAD_RE.test(pathname) ? honoAttachmentHeaders : honoSecureHeaders;
   const outcome = { shortCircuited: false };
 
   const runProtected = async () => {
-    if (isBlockedEdgeProbe(request.url)) {
+    if (
+      isBlockedEdgeProbe(request.url) ||
+      hasEncodedUnreservedAscii(url.pathname) ||
+      (pathname.startsWith('/api/share/files/') && !url.pathname.startsWith('/api/share/files/'))
+    ) {
       c.res = error('Not Found', 404, 'NOT_FOUND');
       outcome.shortCircuited = true;
       return;
     }
-    const res = await enforceCsrf(c, async () => {
-      if (!SAFE_METHODS.has(request.method) && url.pathname.startsWith('/api/')) {
-        return enforceBodyLimit(c, url.pathname, next);
+    const res = await enforceCsrf(c, pathname, async () => {
+      if (!SAFE_METHODS.has(request.method) && pathname.startsWith('/api/')) {
+        return enforceBodyLimit(c, pathname, next);
       }
       return invokeNext(next);
     });
@@ -248,7 +260,7 @@ export async function applyEdgeSecurity(c: Context, next: () => Promise<unknown>
   if (url.protocol === 'https:' && !c.res.headers.has('Strict-Transport-Security')) {
     c.res.headers.set('Strict-Transport-Security', HSTS_HEADER);
   }
-  if (url.pathname.startsWith('/api/share/files/')) {
+  if (pathname.startsWith('/api/share/files/')) {
     for (const [name, value] of Object.entries(PUBLIC_FILE_SHARE_HEADERS)) c.res.headers.set(name, value);
   }
   if (outcome.shortCircuited) return c.res;

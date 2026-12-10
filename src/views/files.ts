@@ -4,22 +4,38 @@ import type { ApiData } from '../api.ts';
 
 const sharesPath = (projectKey: string) => `/api/projects/${encodeURIComponent(projectKey)}/files/shares`;
 
-function showShareUrl(url: string, withPassword: boolean): void {
-  const body = `
-    <div class="share-modal-body">
-      <div class="share-url-box">
-        <strong style="font-size:12px;color:#334155;">共有URL</strong>
-        <div class="share-url-row">
-          <input class="form-control" readonly value="${esc(url)}" aria-label="共有URL" />
-          <button type="button" class="btn btn-sm" id="fshare-copy">${ICONS.copy} コピー</button>
-        </div>
-        <div class="text-xs text-muted">このURLは今だけ表示されます。閉じると再表示できません。${withPassword ? 'パスワードは別の方法で伝えてください。' : ''}</div>
+function showShareUrl(url: string, filenames: string[], withPassword: boolean): void {
+  // Keep every one-time URL in its own top-layer dialog so a slow response never replaces another URL or open modal.
+  let dlg = document.querySelector<HTMLDialogElement>('#fshare-result-dialog[open]');
+  if (!dlg) {
+    dlg = document.createElement('dialog');
+    dlg.id = 'fshare-result-dialog';
+    dlg.className = 'tasklog-dialog';
+    dlg.setAttribute('closedby', 'any');
+    dlg.innerHTML = `
+      <div class="modal-header">
+        <h1>共有リンクを作成しました</h1>
+        <button type="button" class="icon-btn" id="fshare-result-close" aria-label="閉じる">${ICONS.close}</button>
       </div>
+      <div class="modal-body"><div class="share-modal-body" id="fshare-result-list"></div></div>
+    `;
+    dlg.addEventListener('close', () => dlg!.remove());
+    dlg.querySelector<HTMLElement>('#fshare-result-close')!.onclick = () => dlg!.close();
+    document.body.appendChild(dlg);
+    dlg.showModal();
+  }
+  const box = document.createElement('div');
+  box.className = 'share-url-box';
+  box.innerHTML = `
+    <strong style="font-size:12px;color:#334155;">共有URL（${esc(filenames.join(', '))}）</strong>
+    <div class="share-url-row">
+      <input class="form-control" readonly value="${esc(url)}" aria-label="共有URL" />
+      <button type="button" class="btn btn-sm">${ICONS.copy} コピー</button>
     </div>
+    <div class="text-xs text-muted">このURLは今だけ表示されます。閉じると再表示できません。${withPassword ? 'パスワードは別の方法で伝えてください。' : ''}</div>
   `;
-  openModal('共有リンクを作成しました', body, (dlg) => {
-    dlg.querySelector<HTMLElement>('#fshare-copy')!.onclick = () => void copyText(url, '共有URLをコピーしました');
-  });
+  box.querySelector<HTMLElement>('button')!.onclick = () => void copyText(url, '共有URLをコピーしました');
+  dlg.querySelector<HTMLElement>('#fshare-result-list')!.appendChild(box);
 }
 
 function openShareCreateDialog(projectKey: string, files: ApiData[]): void {
@@ -61,8 +77,12 @@ function openShareCreateDialog(projectKey: string, files: ApiData[]): void {
           method: 'POST',
           body: { attachment_ids: files.map((f) => f.id), ...(withPassword ? { password: password.value } : {}) },
         });
-        // A new dialog, so the URL still shows when the person closed this one while it was being created.
-        showShareUrl(`${location.origin}/${created.share_path}`, withPassword);
+        if (dlg.isConnected && dlg.open) close();
+        showShareUrl(
+          `${location.origin}/${created.share_path}`,
+          files.map((f) => String(f.filename || '')),
+          withPassword
+        );
       } catch (err) {
         create.disabled = false;
         toast((err as Error).message, 'error');

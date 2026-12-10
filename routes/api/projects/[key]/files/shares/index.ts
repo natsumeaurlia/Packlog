@@ -44,7 +44,7 @@ export const POST = defineHandler(async (c) => {
 
   const token = randomHex(24);
   const tokenHash = await sha256Hex(token);
-  // A file deleted since the check above is left out, and a link left with no file is not kept.
+  // If any chosen file was deleted since the check above, drop the link inside the same batch and report a conflict.
   const [created, , dropped] = await env.DB.batch<{ id: number }>([
     env.DB.prepare(
       'INSERT INTO file_share_links (project_id, token_hash, password_hash, created_by) VALUES (?, ?, ?, ?) RETURNING id'
@@ -55,10 +55,10 @@ export const POST = defineHandler(async (c) => {
     ).bind(tokenHash, project.id, JSON.stringify(wanted)),
     env.DB.prepare(
       `DELETE FROM file_share_links WHERE token_hash = ?
-         AND NOT EXISTS (SELECT 1 FROM file_share_link_items WHERE link_id = file_share_links.id) RETURNING id`
-    ).bind(tokenHash),
+         AND (SELECT COUNT(*) FROM file_share_link_items WHERE link_id = file_share_links.id) != ? RETURNING id`
+    ).bind(tokenHash, wanted.length),
   ]);
-  if (dropped.results.length) return error('選んだファイルは削除されています', 409, 'CONFLICT');
+  if (dropped.results.length) return error('選んだファイルの一部またはすべてが削除されています', 409, 'CONFLICT');
   const [link] = await listFileShares(env.DB, project.id, created.results[0].id);
   const sharePath = `#/share/files/${token}`;
   return json({ link, token, share_path: sharePath, share_url: `${url.origin}/${sharePath}` }, 201);

@@ -17,13 +17,14 @@ function pageHtml(content: string): string {
   `;
 }
 
-export async function renderPublicFileShare(container: HTMLElement, token: string): Promise<void> {
+export async function renderPublicFileShare(container: HTMLElement, token: string, isStale: () => boolean = () => false): Promise<void> {
   const base = `/api/share/files/${encodeURIComponent(token)}`;
   container.innerHTML = pageHtml('<div class="share-portal-empty">読み込み中です...</div>');
   let data: ApiData;
   try {
     data = await api(base);
   } catch (err) {
+    if (isStale()) return;
     container.innerHTML = pageHtml(`
       <h2 style="margin:0 0 8px;font-size:17px;color:#0f172a;">共有リンクを表示できません</h2>
       <p style="margin:0;">${esc((err as ApiError).message)}</p>
@@ -31,6 +32,7 @@ export async function renderPublicFileShare(container: HTMLElement, token: strin
     `);
     return;
   }
+  if (isStale()) return;
 
   if (data.locked) {
     container.innerHTML = pageHtml(`
@@ -52,8 +54,10 @@ export async function renderPublicFileShare(container: HTMLElement, token: strin
           method: 'POST',
           body: { password: form.querySelector<HTMLInputElement>('#fshare-password')!.value },
         });
-        await renderPublicFileShare(container, token);
+        if (isStale()) return;
+        await renderPublicFileShare(container, token, isStale);
       } catch (err) {
+        if (isStale()) return;
         submit.disabled = false;
         toast((err as ApiError).message, 'error');
       }

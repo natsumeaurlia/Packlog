@@ -17,13 +17,16 @@ export const POST = defineHandler(async (c) => {
     { key: `fshare:pw:${open.link.id}:${clientRateKey(request)}`, limit: 10, windowSec: 900 },
     { key: `fshare:pw:${open.link.id}`, limit: 100, windowSec: 900 },
   ];
-  const taken = [];
+  const taken: { key: string; resetAt: string }[] = [];
   for (const rule of rules) {
     const used = await consumeRateLimit(env.DB, rule);
-    if (!used.allowed) return rateLimitError(used.retryAfterSec, 'パスワードの試行が多すぎます。しばらく待ってから再試行してください。');
     taken.push({ key: rule.key, resetAt: used.resetAt });
+    if (!used.allowed) {
+      await refundRateLimits(env.DB, taken);
+      return rateLimitError(used.retryAfterSec, 'パスワードの試行が多すぎます。しばらく待ってから再試行してください。');
+    }
   }
-  const { password } = { ...(await parseBody(request)) };
+  const { password } = await parseBody(request);
   if (typeof password !== 'string' || !password || password.length > 128 || !(await verifyPassword(password, open.link.password_hash))) {
     return error('パスワードが正しくありません', 401, 'INVALID_PASSWORD');
   }

@@ -299,6 +299,16 @@ describe('Git pull requests from the received events', () => {
   });
 });
 
+describe('a JSON body that is not an object', () => {
+  it('is read as a body without fields', async () => {
+    const { app, as } = await workspace();
+    for (const body of [null, 'text', 5, true, []]) {
+      const res = await app.request('/api/projects/TASK/issues', { method: 'POST', headers: as('admin'), body });
+      assert.equal(res.status, 400);
+    }
+  });
+});
+
 describe('project members', () => {
   it('are members or administrators; a guest role that grants the same as a member is refused', async () => {
     const { app, sqlite, as } = await workspace();

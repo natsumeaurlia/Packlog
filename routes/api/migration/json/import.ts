@@ -12,8 +12,7 @@ export const POST = defineHandler(async (c) => {
   const { request, env } = apiContext(c);
   const { denied, user } = requireNonGuest(c.get('currentUser'));
   if (denied) return denied;
-  // A JSON `null` is a body too, and `parseBody` passes it through.
-  const body = ((await parseBody(request)) as RequestBody | null) ?? {};
+  const body = await parseBody(request);
   const multiProject = Array.isArray(body.projects) && body.projects.length > 0;
   const bundles: RequestBody[] = multiProject ? body.projects : body.project ? [body] : [];
   if (bundles.length === 0) return error('有効なTasklogエクスポートJSONを指定してください', 400);

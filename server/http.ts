@@ -25,7 +25,8 @@ export async function parseBody(request: Request): Promise<RequestBody> {
   const ct = request.headers.get('Content-Type') || '';
   if (ct.includes('application/json')) {
     try {
-      return await request.json<RequestBody>();
+      const body = await request.json<RequestBody | null>();
+      return typeof body === 'object' && body !== null && !Array.isArray(body) ? body : {};
     } catch {
       return {};
     }

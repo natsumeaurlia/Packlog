@@ -14,7 +14,7 @@ import { requireAuth } from './auth.ts';
 import { apiContext, rawParam } from './context.ts';
 import { CONFLICT_MESSAGE, conflict, error, extractMentions, json, nextUpdatedAt, nowSql, parseBody, safeJsonParse } from './http.ts';
 import { recordActivity, notifyUsersAndEmail, PRIORITIES, RESOLUTIONS } from './db.ts';
-import type { BackgroundContext } from './db.ts';
+import type { BackgroundContext, WriteGuard } from './db.ts';
 import { claimInlineAttachments } from './files.ts';
 import { reindexIssue, touchIssueSearchUpdatedAt, upsertSearchIndex } from './jp-search.ts';
 import { gatherIssueParticipants } from './notification-prefs.ts';
@@ -532,18 +532,13 @@ export async function applyIssueUpdate(
   let updated: IssueRow = issue;
   if (updates.length > 0 || peopleChanged) {
     updates.push('updated_by = ?', 'updated_at = ?');
-    vals.push(user.id, now, issue.id);
-    const whereClause = expectedUpdatedAt !== null ? 'WHERE id = ? AND updated_at = ?' : 'WHERE id = ?';
-    if (expectedUpdatedAt !== null) vals.push(expectedUpdatedAt);
-    const saved = await env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} ${whereClause} RETURNING *`)
-      .bind(...vals)
-      .first<IssueRow>();
-    if (!saved) {
-      const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
-      return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
-    }
-    updated = saved;
-    const peopleStmts = buildPeopleSyncStatements(
+    vals.push(user.id, now);
+    const whereBinds: (string | number)[] = expectedUpdatedAt !== null ? [issue.id, expectedUpdatedAt] : [issue.id];
+    const where = `id = ?${expectedUpdatedAt !== null ? ' AND updated_at = ?' : ''}`;
+    // The lists go first, each under the condition the row is updated on, and the row last: in one batch they all
+    // apply, or none do when the issue changed in the meantime or a statement fails.
+    const guard: WriteGuard = { sql: `EXISTS (SELECT 1 FROM issues WHERE ${where})`, binds: whereBinds };
+    const listStmts = buildPeopleSyncStatements(
       env.DB,
       issue.id,
       {
@@ -551,9 +546,19 @@ export async function applyIssueUpdate(
         reviewerIds: reviewersChanged ? nextReviewerIds : undefined,
         ballHolderId: ballChanged ? nextBallHolderId : undefined,
       },
-      now
+      now,
+      guard
     );
-    if (peopleStmts.length > 0) await env.DB.batch(peopleStmts);
+    const written = await env.DB.batch([
+      ...listStmts,
+      env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} WHERE ${where} RETURNING *`).bind(...vals, ...whereBinds),
+    ]);
+    const saved = (written[written.length - 1].results[0] as IssueRow | undefined) ?? null;
+    if (!saved) {
+      const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
+      return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
+    }
+    updated = saved;
   }
   if (body.description !== undefined) {
     await claimInlineAttachments(env.DB, {

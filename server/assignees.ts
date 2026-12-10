@@ -1,5 +1,5 @@
-import { recordActivity, notifyUsersAndEmail } from './db.ts';
-import type { BackgroundContext } from './db.ts';
+import { UNGUARDED, recordActivity, notifyUsersAndEmail } from './db.ts';
+import type { BackgroundContext, WriteGuard } from './db.ts';
 import { nowSql } from './http.ts';
 import type { AuthUser, Env, IssueAssigneeRole, IssueRow, RequestBody, UserRow } from './types.ts';
 import { dispatchProjectWebhooks } from './webhooks.ts';
@@ -193,22 +193,28 @@ export async function validatePeopleMembership(
   return null;
 }
 
-/** Builds D1 statements that replace assignees/reviewers and upsert ball holder for an issue. */
-export function buildPeopleSyncStatements(db: D1Database, issueId: number, input: ParsedPeopleInput, now: string): D1PreparedStatement[] {
+/** Builds D1 statements that replace assignees/reviewers and upsert ball holder for an issue, each applied only under `guard`. */
+export function buildPeopleSyncStatements(
+  db: D1Database,
+  issueId: number,
+  input: ParsedPeopleInput,
+  now: string,
+  guard: WriteGuard = UNGUARDED
+): D1PreparedStatement[] {
   const stmts: D1PreparedStatement[] = [];
-  if (input.assigneeIds !== undefined) {
-    stmts.push(db.prepare("DELETE FROM issue_assignees WHERE issue_id = ? AND role = 'assignee'").bind(issueId));
-    for (const uid of input.assigneeIds) {
+  for (const [role, ids] of [
+    ['assignee', input.assigneeIds],
+    ['reviewer', input.reviewerIds],
+  ] as const) {
+    if (ids === undefined) continue;
+    stmts.push(
+      db.prepare(`DELETE FROM issue_assignees WHERE issue_id = ? AND role = ? AND (${guard.sql})`).bind(issueId, role, ...guard.binds)
+    );
+    for (const uid of ids) {
       stmts.push(
-        db.prepare("INSERT INTO issue_assignees (issue_id, user_id, role, created_at) VALUES (?, ?, 'assignee', ?)").bind(issueId, uid, now)
-      );
-    }
-  }
-  if (input.reviewerIds !== undefined) {
-    stmts.push(db.prepare("DELETE FROM issue_assignees WHERE issue_id = ? AND role = 'reviewer'").bind(issueId));
-    for (const uid of input.reviewerIds) {
-      stmts.push(
-        db.prepare("INSERT INTO issue_assignees (issue_id, user_id, role, created_at) VALUES (?, ?, 'reviewer', ?)").bind(issueId, uid, now)
+        db
+          .prepare(`INSERT INTO issue_assignees (issue_id, user_id, role, created_at) SELECT ?, ?, ?, ? WHERE (${guard.sql})`)
+          .bind(issueId, uid, role, now, ...guard.binds)
       );
     }
   }
@@ -217,10 +223,10 @@ export function buildPeopleSyncStatements(db: D1Database, issueId: number, input
       db
         .prepare(
           `INSERT INTO issue_ball_holders (issue_id, user_id, updated_at)
-           VALUES (?, ?, ?)
+           SELECT ?, ?, ? WHERE (${guard.sql})
            ON CONFLICT(issue_id) DO UPDATE SET user_id = excluded.user_id, updated_at = excluded.updated_at`
         )
-        .bind(issueId, input.ballHolderId, now)
+        .bind(issueId, input.ballHolderId, now, ...guard.binds)
     );
   }
   return stmts;

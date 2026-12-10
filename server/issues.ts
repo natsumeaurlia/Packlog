@@ -48,7 +48,7 @@ type NameRow = { name: string };
 /** SQL over `issue_comments` aliased `cm` that keeps the comments the reader is shown. */
 export function visibleCommentsSql(user: AuthUser, role: UserRole | null): string {
   if (!isGuestRole(user, role)) return '';
-  return `AND cm.is_internal = 0 ${user.link ? "AND NOT (cm.created_by IS NULL AND cm.content LIKE '**GitHub %')" : ''}`;
+  return `AND cm.is_internal = 0 ${user.link ? "AND cm.content NOT LIKE '**GitHub %**: %'" : ''}`;
 }
 
 /** Custom field values of one issue, keyed by the custom field id as a string. */

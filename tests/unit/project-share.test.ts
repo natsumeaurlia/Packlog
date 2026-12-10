@@ -178,10 +178,13 @@ describe('project share links', () => {
 > fixes TASK-1 hidden-branch', datetime('now'), datetime('now') FROM issues WHERE issue_key = 'TASK-1';
       INSERT INTO activities (project_id, type, issue_id, comment_id, content_json) SELECT i.project_id, 2, i.id, c.id, json_object('comment', c.content, 'via', 'github')
         FROM issue_comments c JOIN issues i ON i.id = c.issue_id WHERE c.content LIKE '%hidden-branch';
+      INSERT INTO issue_comments (issue_id, content, created_by) SELECT i.id, '**GitHub Pull Request #7 merged**: imported feedbee', u.id
+        FROM issues i, users u WHERE i.issue_key = 'TASK-1' AND u.user_id = 'admin';
     `);
     const task1 = w.one<{ id: number }>("SELECT id FROM issues WHERE issue_key = 'TASK-1'").id;
     await w.adminCall('POST', '/api/issues/TASK-1/comments', { content: 'a public comment' });
     await w.adminCall('POST', '/api/projects/TASK/files/upload', { filename: 'spec.txt', content_base64: 'eA==', issue_id: task1 });
+    await w.adminCall('POST', '/api/projects/TASK/templates', { name: 'Bug', description_template: 'template-only steps' });
     const view = await w.link();
     const paths: Record<string, string> = {
       'GET /api/bootstrap': '/api/bootstrap',
@@ -203,11 +206,22 @@ describe('project share links', () => {
     ).map(({ name }) => name);
     const rows = () => Object.fromEntries(tables.map((table) => [table, w.count(`FROM "${table}"`)]));
     const before = rows();
+    const needles = [
+      '@tasklog.example',
+      'WEB-',
+      'コーポレートサイト刷新',
+      'of WEB',
+      'internal secret',
+      'c91e04b',
+      'deadbee',
+      'feedbee',
+      'template-only',
+    ];
     for (const [route, url] of Object.entries(paths)) {
       const res = await view.call('GET', url);
       assert.equal(res.status, 200, route);
       const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
-      for (const needle of ['@tasklog.example', 'WEB-', 'コーポレートサイト刷新', 'of WEB', 'internal secret', 'c91e04b', 'deadbee']) {
+      for (const needle of needles) {
         assert.ok(!text.includes(needle), `${route} shows ${needle}`);
       }
     }
@@ -218,10 +232,11 @@ describe('project share links', () => {
       ['Cloudflareデプロイ手順']
     );
     const meta = (await view.call('GET', '/api/projects/TASK')).data;
-    assert.deepEqual([...new Set(meta.members.map((m: { email: string }) => m.email))], ['']);
-    assert.deepEqual(meta.githubRepos, []);
+    assert.deepEqual([...new Set(meta.members.map((m: { email: string; pinned: number }) => `${m.email}${m.pinned}`))], ['0']);
+    assert.deepEqual([meta.githubRepos, meta.templates], [[], []]);
     assert.equal(meta.project.my_role, 'guest');
-    assert.equal((await w.adminCall('GET', '/api/projects/TASK')).data.githubRepos.length, 1);
+    const full = (await w.adminCall('GET', '/api/projects/TASK')).data;
+    assert.deepEqual([full.githubRepos.length, full.templates.length, full.project.pinned], [1, 1, 1]);
     assert.match(JSON.stringify((await w.adminCall('GET', '/api/issues/TASK-1')).data.githubEvents), /c91e04b/);
     assert.match(JSON.stringify((await w.adminCall('GET', '/api/projects/TASK/home')).data.activities), /c91e04b/);
 
@@ -235,6 +250,7 @@ describe('project share links', () => {
     for (const url of ['/api/issues/TASK-1', '/api/projects/TASK/home']) {
       assert.match(JSON.stringify((await suzuki(url)).data), /deadbee/, url);
     }
+    assert.match(JSON.stringify((await suzuki('/api/issues/TASK-1')).data.comments), /feedbee/);
     for (const home of [await view.call('GET', paths['GET /api/projects/:key/home']), await suzuki(paths['GET /api/projects/:key/home'])]) {
       assert.deepEqual(
         home.data.activities.filter((a: { content: { is_internal?: number } }) => a.content.is_internal),
@@ -334,6 +350,15 @@ describe('project share links', () => {
     assert.deepEqual(await seen(as('suzuki')), shown('guestOwn'), 'project guest');
     assert.deepEqual(await seen(as('tanaka')), shown(), 'space guest');
     assert.deepEqual(await seen(as('admin')), everything);
+
+    await w.adminCall('POST', '/api/projects/TASK/wikis', { name: 'Public', content: 'x' });
+    const wiki_id = w.one<{ id: number }>("SELECT id FROM wikis WHERE name = 'Public'").id;
+    const body = { filename: 'w.txt', content_base64: 'eA==', issue_id, wiki_id, is_internal: true };
+    const { data } = await w.app.request('/api/projects/TASK/files/upload', { method: 'POST', headers: w.as('suzuki'), body });
+    const onPage = async (call: (url: string) => Promise<{ data: any }>) =>
+      (await call('/api/projects/TASK/wikis/Public')).data.attachments.some((a: { id: number }) => a.id === data.attachment.id);
+    const readers = [(url: string) => view.call('GET', url), as('tanaka'), as('suzuki'), as('sato')];
+    assert.deepEqual(await Promise.all(readers.map(onPage)), [false, false, true, true]);
   });
 
   it('shows a link no wiki history, and no guest what a page said while it was internal', async () => {
@@ -377,7 +402,7 @@ describe('project share links', () => {
     await w.adminCall('POST', '/api/issues/TASK-1/comments', { content: 'zebraquartz in a note', is_internal: true });
     w.sqlite
       .prepare(
-        "INSERT INTO issue_comments (issue_id, content, created_by) SELECT id, '**GitHub zebraquartz**', NULL FROM issues WHERE issue_key = 'TASK-2'"
+        "INSERT INTO issue_comments (issue_id, content, created_by) SELECT id, '**GitHub zebraquartz**: x', NULL FROM issues WHERE issue_key = 'TASK-2'"
       )
       .run();
     for (const key of ['TASK-1', 'TASK-2'])
@@ -523,6 +548,7 @@ describe('project share links', () => {
       assert.deepEqual([keyed.status, keyed.data.error?.code, keyed.headers.get('Set-Cookie')], [400, 'INVALID_INPUT', null]);
       assert.equal((await locked.call('GET', '/api/projects/TASK', undefined, key)).status, 401, JSON.stringify(key));
     }
+    assert.equal((await locked.call('GET', '/api/projects/TASK?apiKey=pk_nothing')).status, 401);
   });
 
   it('answers 404 to a link on a path with an encoded unreserved character', async () => {

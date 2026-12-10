@@ -35,7 +35,7 @@ export async function linkGuest(c: CloudContext): Promise<AuthUser | Response | 
   const route = c.req.matchedRoutes.find((r) => r.method === request.method);
   if (!LINK_ROUTES.has(`${request.method} ${route?.path}`)) return null;
   // A request that names a key is answered by that key or by nobody, not by a link cookie sent with it.
-  if (hasAuthHeaderWithoutSession(request)) return null;
+  if (hasAuthHeaderWithoutSession(request) || c.req.query('apiKey')) return null;
   const [rawToken = '', issuedSec = '', hash = ''] = (parseCookies(request)[COOKIE] ?? '').split('.');
   const token = decodeShareToken(rawToken);
   if (!token) return null;

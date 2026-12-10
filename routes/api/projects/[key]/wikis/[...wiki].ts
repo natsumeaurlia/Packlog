@@ -48,6 +48,7 @@ export const GET = defineHandler(async (c) => {
   const { env } = apiContext(c);
   const { denied, user, project, role, wiki } = await requireWiki(c);
   if (denied) return denied;
+  const guest = Number(isGuestRole(user, role));
 
   const stmts: D1PreparedStatement[] = [
     env.DB.prepare(
@@ -56,8 +57,10 @@ export const GET = defineHandler(async (c) => {
          WHERE r.wiki_id = ?1 AND (?2 = 0 OR r.version NOT IN (SELECT COALESCE(json_extract(content_json, '$.version'), 1) FROM activities
            WHERE project_id = ?3 AND wiki_id = ?1 AND type IN (5, 6) AND CASE WHEN json_valid(content_json) THEN json_extract(content_json, '$.is_internal') END = 1))
          ORDER BY r.version DESC LIMIT 30`
-    ).bind(wiki.id, Number(isGuestRole(user, role)), project.id),
-    env.DB.prepare('SELECT * FROM attachments WHERE wiki_id = ? ORDER BY created_at DESC').bind(wiki.id),
+    ).bind(wiki.id, guest, project.id),
+    env.DB.prepare(
+      'SELECT * FROM attachments WHERE wiki_id = ?1 AND (?2 = 0 OR is_internal = 0 OR uploaded_by = ?3) ORDER BY created_at DESC'
+    ).bind(wiki.id, guest, user.id),
     env.DB.prepare("SELECT COUNT(*) as c FROM stars WHERE target_type = 'wiki' AND target_id = ?").bind(wiki.id),
   ];
   if (wiki.created_by) stmts.push(env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(wiki.created_by));

@@ -204,7 +204,7 @@ describe('project share links', () => {
     const tables = (
       w.sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'rate_limits'").all() as { name: string }[]
     ).map(({ name }) => name);
-    const rows = () => Object.fromEntries(tables.map((table) => [table, w.count(`FROM "${table}"`)]));
+    const rows = () => Object.fromEntries(tables.map((table) => [table, w.sqlite.prepare(`SELECT * FROM "${table}"`).all()]));
     const before = rows();
     const needles = [
       '@tasklog.example',
@@ -570,6 +570,16 @@ describe('project share links', () => {
       const crossSite = await locked.open(PASSWORD, '203.0.113.3', 'https://evil.example', query);
       assert.equal(crossSite.data.error.code, 'CSRF_REJECTED');
       assert.equal(crossSite.headers.get('Set-Cookie'), null);
+    }
+    // Another spelling of the exchange's path must not reach it unchecked, whatever the middleware reads the path from.
+    for (const origin of ['https://evil.example', ORIGIN]) {
+      const headers = { Origin: origin, 'CF-Connecting-IP': '203.0.113.7' };
+      const alias = await w.app.request('/%61pi/auth/share-link', {
+        method: 'POST',
+        headers,
+        body: { token: locked.token, password: PASSWORD },
+      });
+      assert.deepEqual([alias.status, alias.headers.get('Set-Cookie')], [404, null], origin);
     }
     for (const key of [{ 'X-API-Key': 'pk_nothing' }, { Authorization: 'Bearer nothing' }]) {
       const keyed = await locked.open(PASSWORD, '203.0.113.5', 'https://evil.example', '', key);

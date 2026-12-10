@@ -14,6 +14,7 @@ import { createRouteApp, loadApiRoutes } from '../helpers/route-app.ts';
 // Computed path keeps the root type check out of client modules, which have their own tsconfig with DOM types.
 const entryModulePath = '../../src/views/public-project-share.ts';
 const apiModulePath = '../../src/api.ts';
+const appModulePath = '../../src/app.ts';
 const viewsPath = '../../src/views';
 const ORIGIN = 'http://localhost:8787';
 
@@ -231,6 +232,41 @@ describe('the project share entry', () => {
         `${view}: mark any new write control with data-needs`
       );
     }
+  });
+
+  it('marks the page for a link reader only, when the app starts', async () => {
+    const { window } = new JSDOM('<div id="app"></div>', { url: ORIGIN });
+    const globals = { window, document: window.document, location: window.location, history: window.history, fetch: globalThis.fetch };
+    const saved = Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
+    Object.assign(globalThis, globals);
+    const { state } = await import(apiModulePath);
+    const savedState = { ...state };
+    const marked: boolean[] = [];
+    try {
+      const link = { id: 1, project_id: 1, project_key: 'TASK' };
+      for (const user of [
+        { id: 2, role: 'member' },
+        { id: 0, role: 'guest', link },
+      ]) {
+        // The forced two-step screen is the shortest start that sets the mark, and it ends once enrolment answers 404.
+        globalThis.fetch = (async (url: string) =>
+          url === '/api/bootstrap' ? Response.json({ user, mfaSetupRequired: true }) : new Response(null, { status: 404 })) as typeof fetch;
+        window.document.getElementById('app')!.replaceChildren();
+        // A query makes each import a new instance of the entry module, so each one starts the app again.
+        await import(`${appModulePath}?${user.id}`);
+        const enrolment = () => window.document.querySelector('#forced-mfa-enrolment')?.childElementCount;
+        for (let i = 0; i < 200 && !enrolment(); i++) await Bun.sleep(5);
+        assert.ok(enrolment(), 'the app started');
+        marked.push(window.document.body.hasAttribute('data-share-link'));
+      }
+    } finally {
+      Object.assign(state, savedState);
+      for (const [key, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else Reflect.deleteProperty(globalThis, key);
+      }
+    }
+    assert.deepEqual(marked, [false, true]);
   });
 
   it('tells the person when deleting a link or reloading the list fails, and shows no new URL after a sign-out', async () => {

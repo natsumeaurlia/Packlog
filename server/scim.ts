@@ -145,7 +145,9 @@ function changedName(changes: UserChanges): string | undefined {
 }
 
 export async function findUser(db: D1Database, id: string): Promise<ScimUser | null> {
-  return /^\d+$/.test(id) ? db.prepare(`SELECT ${SCIM_USER_COLUMNS} FROM users WHERE id = ?`).bind(Number(id)).first<ScimUser>() : null;
+  return /^\d+$/.test(id)
+    ? db.prepare(`SELECT ${SCIM_USER_COLUMNS} FROM users WHERE id = ? AND import_staging = 0`).bind(Number(id)).first<ScimUser>()
+    : null;
 }
 
 async function emailTaken(db: D1Database, email: string, exceptId = 0): Promise<boolean> {

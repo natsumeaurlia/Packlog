@@ -11,12 +11,15 @@ import type { AuthUser, ProjectRow, RequestBody, UserRole } from './types.ts';
  * everyone else holds the role of their `project_members` row, and null means no access.
  */
 export async function projectRole(db: D1Database, user: AuthUser, projectId: number): Promise<UserRole | null> {
-  if (user.role === 'admin') return 'admin';
   const row = await db
-    .prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ?')
-    .bind(projectId, user.id)
-    .first<{ role: UserRole }>();
-  if (!row) return null;
+    .prepare(
+      'SELECT p.importing, pm.role FROM projects p LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ? WHERE p.id = ?'
+    )
+    .bind(user.id, projectId)
+    .first<{ importing: number; role: UserRole | null }>();
+  if (!row || row.importing) return null;
+  if (user.role === 'admin') return 'admin';
+  if (!row.role) return null;
   // A stored `admin` can outlive the user's demotion to guest, or arrive with an import.
   return user.role === 'guest' ? 'member' : row.role;
 }
@@ -62,8 +65,13 @@ export function visibleInternalSql(user: AuthUser, projectCol: string, internalC
  * `column` names the project id column of the query, such as `p.id` or `i.project_id`.
  */
 export function visibleProjects(user: AuthUser, column: string): { sql: string; params: number[] } {
-  if (user.role === 'admin') return { sql: '1 = 1', params: [] };
-  return { sql: `${column} IN (SELECT project_id FROM project_members WHERE user_id = ?)`, params: [user.id] };
+  if (user.role === 'admin') {
+    return { sql: `NOT EXISTS (SELECT 1 FROM projects p_imp WHERE p_imp.id = ${column} AND p_imp.importing = 1)`, params: [] };
+  }
+  return {
+    sql: `${column} IN (SELECT pm.project_id FROM project_members pm JOIN projects p_vis ON p_vis.id = pm.project_id WHERE pm.user_id = ? AND p_vis.importing = 0)`,
+    params: [user.id],
+  };
 }
 
 /**
@@ -85,8 +93,11 @@ export async function requireProject(c: CloudContext, notFoundCode?: string): Pr
 
   const projectKey = decodeURIComponent(rawParam(c, 'key'));
   const project = await getProjectByKeyOrId(env.DB, projectKey);
-  const role = project ? await projectRole(env.DB, user, project.id) : null;
-  if (!project || !role) return { denied: error('プロジェクトが見つかりません', 404, notFoundCode), user: null, project: null, role: null };
+  if (!project || project.importing) {
+    return { denied: error('プロジェクトが見つかりません', 404, notFoundCode), user: null, project: null, role: null };
+  }
+  const role = user.role === 'admin' ? 'admin' : await projectRole(env.DB, user, project.id);
+  if (!role) return { denied: error('プロジェクトが見つかりません', 404, notFoundCode), user: null, project: null, role: null };
   return { denied: null, user, project, role };
 }
 

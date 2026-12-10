@@ -437,15 +437,6 @@ export interface AuditLogRow {
   created_at: string;
 }
 
-export interface AiPromptRow {
-  id: number;
-  user_id: number;
-  title: string;
-  prompt: string;
-  created_at: string;
-  updated_at: string;
-}
-
 export interface IssueRelationRow {
   id: number;
   issue_id: number;

@@ -71,15 +71,17 @@ describe('re-checking the password', () => {
     assert.equal(h.audits('パスワードの再確認に失敗'), 10);
   });
 
-  it('does not count a right password against the limit', async () => {
+  it('does not count a right password, and keeps counting the wrong ones before it', async () => {
     const h = await harness();
-    for (let i = 0; i < 11; i++) {
+    const recheck = async (password: string) => {
       const res = await h.app.request('/api/users/me/mfa/recovery-codes', {
         method: 'POST',
         headers: { Cookie: h.cookie },
-        body: { password: PASSWORD },
+        body: { password },
       });
-      assert.equal(res.status, 200);
-    }
+      return res.status;
+    };
+    for (let i = 0; i < 9; i++) await recheck(`wrong-${i}`);
+    assert.deepEqual([await recheck(PASSWORD), await recheck('wrong-9'), await recheck(PASSWORD)], [200, 400, 429]);
   });
 });

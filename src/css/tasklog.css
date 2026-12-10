@@ -1949,6 +1949,10 @@ textarea.form-control {
 .filter-field > .form-control {
   display: block;
 }
+/* `display: block` above would otherwise show the select that a searchable box replaces. */
+.filter-field > .form-control[hidden] {
+  display: none;
+}
 .assignee-filter-wrap {
   display: flex;
   align-items: center;

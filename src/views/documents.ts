@@ -221,8 +221,8 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
       }));
     // Another page was clicked while this one loaded; that click's load renders.
     if (listed && listed.id !== activeId) return;
-    // The page was deleted after the tree loaded.
-    if (listed && !detail) return load();
+    // The page was deleted or saved after the tree loaded.
+    if (listed && detail?.document.updated_at !== listed.updated_at) return load();
     const current = listed && { ...listed, ...detail.document };
 
     function buildTree(parentId: number | null = null, depth = 0): string {

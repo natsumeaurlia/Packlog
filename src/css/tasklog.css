@@ -2371,13 +2371,10 @@ textarea.form-control {
   flex: 0 0 auto;
   width: 104px;
 }
-/* Start and due pairs stack onto two rows when time inputs are shown so half-width form columns fit cleanly. */
-.issue-meta-row.has-times {
-  min-width: 0;
-}
+/* With times shown, start and due each take a row, so the pair needs no more width than the two dates did. */
 .issue-meta-row.has-times .issue-meta-val {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: 1fr auto auto;
   row-gap: 6px;
 }
 

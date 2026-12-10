@@ -389,14 +389,13 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
                 </div>
 
                 <div class="issue-meta-row${timesShown ? ' has-times' : ''}" id="form-dates-row">
-                  <span class="issue-meta-label">開始日 / 期限日</span>
+                  <span class="issue-meta-label">開始日 / 期限日<button type="button" class="btn btn-xs mt-2" id="form-time-toggle">${timesShown ? '時刻を外す' : '時刻を設定'}</button></span>
                   <div class="issue-meta-val">
                     <input class="form-control" type="date" name="start_date" value="${esc(initialValues.start_date)}" aria-label="開始日" />
                     <input class="form-control issue-time-input" type="time" name="start_time" value="${esc(initialValues.start_time)}" aria-label="開始時刻" ${timesShown ? '' : 'hidden'} />
                     <span class="text-muted">〜</span>
                     <input class="form-control" type="date" name="due_date" value="${esc(initialValues.due_date)}" aria-label="期限日" />
                     <input class="form-control issue-time-input" type="time" name="due_time" value="${esc(initialValues.due_time)}" aria-label="期限時刻" ${timesShown ? '' : 'hidden'} />
-                    <button type="button" class="btn btn-xs" id="form-time-toggle" style="flex-shrink:0;">${timesShown ? '時刻を外す' : '時刻を設定'}</button>
                   </div>
                 </div>
 

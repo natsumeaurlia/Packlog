@@ -26,7 +26,7 @@ const HELP = [
   '- Worker がなければ、Worker と D1・R2 を新しく作ります。',
   '- Worker があれば、いま使っている D1 と R2 のまま、マイグレーションを適用してから更新します。',
   '  workers.dev・カスタムドメイン・ルートと cron の設定は変えません。',
-  '- 最初のデプロイが途中で止まっていた場合は、同じ D1 と R2 でやり直し、workers.dev と cron も設定し直します。',
+  '- 最初のデプロイがマイグレーションの前で止まっていた場合は、同じ D1 と R2 でやり直し、workers.dev と cron も設定し直します。',
   '',
   '例:',
   '  npx tasklog-cli@latest deploy',
@@ -254,7 +254,8 @@ function fetchPlan(job: Job, tag: unknown, { databaseId, bucketName, jurisdictio
       `Worker「${name}」は D1 が空で、このコマンドで作ったか確認できないため中止しました。Tasklog の初回デプロイが途中で止まったものなら、Worker「${name}」と R2「${bucketName}」${jurisdiction ? `（jurisdiction: ${jurisdiction}）` : ''}、D1（ID: ${databaseId}）を削除して再実行し、別のアプリなら --name で別の名前を指定してください`
     );
   }
-  return 'resume';
+  // Migrating comes after `wrangler deploy`, so a database with the record has its address and its schedule already.
+  return tables.includes(RECORD) ? 'update' : 'resume';
 }
 
 function survey(job: Job): Seen {

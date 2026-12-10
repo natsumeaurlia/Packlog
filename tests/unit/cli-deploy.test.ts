@@ -274,9 +274,7 @@ describe('tasklog deploy', () => {
   });
 
   it('finishes a first deploy that stopped after its upload, on the database that upload made', async () => {
-    // The first migration makes `d1_migrations` before anything else, so a failed one leaves that table alone.
-    // SQLite takes `D1_MIGRATIONS` for the same table, so a database that names it that way is as empty.
-    for (const found of [EMPTY, tables('_cf_KV', 'd1_migrations', 'sqlite_sequence'), tables('_CF_KV', 'D1_MIGRATIONS')]) {
+    for (const found of [EMPTY, tables('_CF_KV', 'sqlite_sequence')]) {
       const run = await deploy(['--yes'], { wrangler: stopped(found) });
 
       assert.equal(run.code, 0);
@@ -293,6 +291,21 @@ describe('tasklog deploy', () => {
         assert.deepEqual(call.config.r2_buckets, [{ binding: 'STORAGE', bucket_name: 'bucket-in-use' }]);
       }
       assert.match(run.out, /をデプロイしました。最初に登録した人が管理者になります。.*https:\/\/tasklog\.example\.workers\.dev/);
+    }
+  });
+
+  it('only migrates and updates once the first deploy got as far as migrating', async () => {
+    // The first migration makes `d1_migrations` before anything else, so a failed one leaves that table alone.
+    for (const found of [tables('_cf_KV', 'd1_migrations', 'sqlite_sequence'), tables('_CF_KV', 'D1_MIGRATIONS')]) {
+      const run = await deploy(['--yes'], { wrangler: stopped(found) });
+
+      assert.equal(run.code, 0);
+      // `wrangler deploy` ran to its end then. Again, it would turn workers.dev back on for someone who turned it off.
+      assert.deepEqual(
+        run.calls.map((call) => call.command),
+        [STATUS_COMMAND, VIEW_COMMAND, TABLES_COMMAND, MIGRATE, UPLOAD, SWITCH]
+      );
+      assert.equal(run.out, `Tasklog ${VERSION} に更新しました。`);
     }
   });
 

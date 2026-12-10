@@ -42,6 +42,7 @@ export const projects = sqliteTable('projects', {
   created_at: text().notNull().default(now),
   updated_at: text().notNull().default(now),
   theme: text().notNull(),
+  importing: integer().notNull().default(0),
 });
 
 export const issueTemplates = sqliteTable('issue_templates', {

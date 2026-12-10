@@ -1,14 +1,31 @@
 import { describe, it } from 'bun:test';
 import assert from 'node:assert/strict';
 import { seedDemoDataIfEmpty } from '../../db/seed.ts';
+import * as authInviteRoute from '../../routes/api/auth/invite.ts';
+import * as ganttRoute from '../../routes/api/gantt.ts';
 import * as issueRoute from '../../routes/api/issues/[key]/index.ts';
 import * as jsonImportRoute from '../../routes/api/migration/json/import.ts';
+import * as orgUserRoute from '../../routes/api/org/users/[id].ts';
+import * as orgInviteRoute from '../../routes/api/org/users/[id]/invite.ts';
 import * as exportRoute from '../../routes/api/projects/[key]/export/json.ts';
 import * as csvImportRoute from '../../routes/api/projects/[key]/import/csv.ts';
 import * as issuesRoute from '../../routes/api/projects/[key]/issues/index.ts';
+import * as projectMembersRoute from '../../routes/api/projects/[key]/members/index.ts';
 import * as webhookRoute from '../../routes/api/projects/[key]/webhooks/[id]/index.ts';
 import * as webhooksRoute from '../../routes/api/projects/[key]/webhooks/index.ts';
-import type { Env } from '../../server/types.ts';
+import * as quickSearchRoute from '../../routes/api/search/quick.ts';
+import * as usersRoute from '../../routes/api/users/index.ts';
+import { sqliteAsD1 } from '../../scripts/lib/sqlite-d1.ts';
+import {
+  cleanupInvitedUsers,
+  cleanupStaleImports,
+  deleteImportedProjects,
+  finalizeProjectImports,
+  linkBundleUsers,
+  stageProjectImport,
+} from '../../server/import-export.ts';
+import { ensureSearchIndexBackfilled, upsertSearchIndex } from '../../server/jp-search.ts';
+import type { AuthUser, Env } from '../../server/types.ts';
 import { decodeCsvBytes } from '../../src/csv-encoding.ts';
 import { createMemoryDb, seededApiKey } from '../helpers/memory-db.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
@@ -17,18 +34,60 @@ async function workspace() {
   const { DB, sqlite } = createMemoryDb();
   await seedDemoDataIfEmpty({ DB });
   const app = createRouteApp({ DB, APP_URL: 'http://localhost:8787' } as unknown as Env, {
+    '/api/auth/invite': authInviteRoute,
+    '/api/gantt': ganttRoute,
     '/api/issues/:key': issueRoute,
     '/api/migration/json/import': jsonImportRoute,
+    '/api/org/users/:id': orgUserRoute,
+    '/api/org/users/:id/invite': orgInviteRoute,
     '/api/projects/:key/export/json': exportRoute,
     '/api/projects/:key/import/csv': csvImportRoute,
     '/api/projects/:key/issues': issuesRoute,
+    '/api/projects/:key/members': projectMembersRoute,
     '/api/projects/:key/webhooks': webhooksRoute,
     '/api/projects/:key/webhooks/:id': webhookRoute,
+    '/api/search/quick': quickSearchRoute,
+    '/api/users': usersRoute,
   });
   const as = (handle: string) => {
     return { 'X-API-Key': seededApiKey(sqlite, handle) };
   };
-  return { app, sqlite, as };
+  return { app, sqlite, DB, as };
+}
+
+async function traceBatches<T>(
+  DB: D1Database,
+  run: () => Promise<T>,
+  onBatch?: (batch: { sql: string; params: unknown[] }[]) => void | Promise<void>
+): Promise<{ result: T; batches: { sql: string; params: unknown[] }[][] }> {
+  const origPrep = DB.prepare.bind(DB);
+  const origBatch = DB.batch.bind(DB);
+  const metaMap = new WeakMap<D1PreparedStatement, { sql: string; params: unknown[] }>();
+  const batches: { sql: string; params: unknown[] }[][] = [];
+  DB.prepare = (sql: string) => {
+    const stmt = origPrep(sql);
+    metaMap.set(stmt, { sql, params: [] });
+    const origBind = stmt.bind.bind(stmt);
+    stmt.bind = (...params: unknown[]) => {
+      const bound = origBind(...params);
+      metaMap.set(bound, { sql, params });
+      return bound;
+    };
+    return stmt;
+  };
+  DB.batch = async <T = unknown>(stmts: D1PreparedStatement[]): Promise<D1Result<T>[]> => {
+    const entries = stmts.map((s) => metaMap.get(s) ?? { sql: '', params: [] });
+    batches.push(entries);
+    const res = await origBatch<T>(stmts);
+    await onBatch?.(entries);
+    return res;
+  };
+  try {
+    return { result: await run(), batches };
+  } finally {
+    DB.prepare = origPrep;
+    DB.batch = origBatch;
+  }
 }
 
 const one = <T>(sqlite: ReturnType<typeof createMemoryDb>['sqlite'], sql: string, ...params: unknown[]) =>
@@ -156,6 +215,1084 @@ describe('project JSON export and import', () => {
     assert.deepEqual(await hours('HRS-1'), [null, 2.5]);
     assert.deepEqual(await hours('HRS-2'), [3, null]);
     assert.deepEqual(await hours('HRS-3'), [null, null]);
+  });
+
+  it('enforces D1 parameter, SQL length, and value size limits in sqliteAsD1', async () => {
+    const { DB } = await workspace();
+    assert.throws(() => DB.prepare(`SELECT ${Array(101).fill('?').join(', ')}`).bind(...Array(101).fill(1)), /too many SQL variables/);
+    assert.throws(() => DB.prepare(`SELECT '${'a'.repeat(100_001)}'`), /statement too long/);
+    assert.throws(() => DB.prepare('SELECT ?').bind('a'.repeat(2_000_001)), /string or blob too big/);
+  });
+
+  it('imports a 2,000-issue + comment bundle in batched multi-row queries within D1 limits', async () => {
+    const { app, sqlite, DB, as } = await workspace();
+    const d1Queries = () => (DB as unknown as { _queries: () => number })._queries();
+    const beforeQueries = d1Queries();
+
+    const padding = 'x'.repeat(2_000);
+    const issues = Array.from({ length: 2_000 }, (_, i) => ({
+      key_id: i + 1,
+      issue_key: `SRC-${i + 1}`,
+      summary: `課題 ${i + 1}`,
+      description: `本文 ${i + 1} ${padding}`,
+      parent_issue_key: i > 0 && i % 200 === 0 ? 'SRC-1' : null,
+      comments: [{ content: `コメント ${i + 1}`, change_log: [] }],
+    }));
+    const { result: res, batches } = await traceBatches(DB, () =>
+      app.request('/api/migration/json/import', {
+        method: 'POST',
+        headers: as('admin'),
+        body: {
+          project: { project_key: 'BULK', name: '大量移行' },
+          issues,
+          relations: [
+            { issue_key: 'SRC-1', related_issue_key: 'SRC-2' },
+            { issue_key: 'SRC-2', related_issue_key: 'SRC-2000' },
+          ],
+          wikis: [{ name: '手順', content: '本文', tags: ['v1'] }],
+        },
+      })
+    );
+    assert.equal(res.status, 201, JSON.stringify(res.data));
+    assert.deepEqual(res.data.counts, { issues: 2_000, comments: 2_000, wikis: 1 });
+
+    const stmtsByTable = new Map<string, number>();
+    for (const batch of batches) {
+      for (const s of batch) {
+        const table = /^INSERT(?: OR IGNORE)? INTO (\w+)/i.exec(s.sql)?.[1];
+        if (table) stmtsByTable.set(table, (stmtsByTable.get(table) ?? 0) + 1);
+      }
+    }
+    const usedQueries = d1Queries() - beforeQueries;
+    assert.ok(usedQueries <= 20, `Expected <= 20 D1 queries, got ${usedQueries}`);
+    assert.equal(stmtsByTable.get('issues'), 500);
+    assert.equal(stmtsByTable.get('issue_comments'), 125);
+
+    const pid = res.data.project.id as number;
+    assert.equal(one<{ n: number }>(sqlite, 'SELECT COUNT(*) AS n FROM issues WHERE project_id = ?', pid).n, 2_000);
+    assert.equal(
+      one<{ n: number }>(
+        sqlite,
+        'SELECT COUNT(*) AS n FROM issue_comments c JOIN issues i ON i.id = c.issue_id WHERE i.project_id = ?',
+        pid
+      ).n,
+      2_000
+    );
+    assert.equal(one<{ issue_seq: number }>(sqlite, 'SELECT issue_seq FROM projects WHERE id = ?', pid).issue_seq, 2_000);
+    assert.equal(one<{ n: number }>(sqlite, 'SELECT COUNT(*) AS n FROM wikis WHERE project_id = ?', pid).n, 2);
+    assert.equal(
+      one<{ n: number }>(sqlite, 'SELECT COUNT(*) AS n FROM wiki_revisions r JOIN wikis w ON w.id = r.wiki_id WHERE w.project_id = ?', pid)
+        .n,
+      1
+    );
+    const parentId = one<{ id: number }>(sqlite, 'SELECT id FROM issues WHERE project_id = ? AND key_id = 1', pid).id;
+    const child = one<{ parent_issue_id: number }>(sqlite, 'SELECT parent_issue_id FROM issues WHERE project_id = ? AND key_id = 201', pid);
+    assert.equal(child.parent_issue_id, parentId);
+    assert.equal(one<{ n: number }>(sqlite, 'SELECT COUNT(*) AS n FROM issue_relations WHERE issue_id = ?', parentId).n, 1);
+  });
+
+  it('falls back to 1-row inserts on oversized UTF-8 rows, handles 2^53 keys, numeric type/status names, and deduplicates wikis', async () => {
+    const { app, sqlite, DB, as } = await workspace();
+    const bigText = 'あ'.repeat(400_000); // 1.2MB UTF-8: > 900KB statement threshold, < 2MB D1 value limit
+    const quotes = '"'.repeat(400_000);
+    const [first, second] = [1000000000000000100, 1000000000000000300];
+    const { result: res, batches } = await traceBatches(DB, () =>
+      app.request('/api/migration/json/import', {
+        method: 'POST',
+        headers: as('admin'),
+        body: {
+          project: { project_key: 'EDGE', name: '境界値' },
+          issueTypes: [{ name: '既定' }, { name: 0 }, { name: 2024 }],
+          statuses: [
+            { name: '未対応', is_closed: 0 },
+            { name: 0, is_closed: 1 },
+            { name: 7, is_closed: 1 },
+          ],
+          categories: [{ name: 0 }],
+          milestones: [{ name: 0 }],
+          issues: [
+            {
+              key_id: first,
+              summary: '前',
+              description: bigText,
+              issue_type_name: 2024,
+              status_name: 7,
+              comments: [{ content: '前半' }, { content: quotes }],
+            },
+            {
+              key_id: second,
+              summary: '後',
+              issue_type_name: 0,
+              status_name: 0,
+              category_name: 0,
+              milestone_name: 0,
+              parent_issue_key: `EDGE-${first}`,
+              comments: [{ content: '末尾' }],
+            },
+            {
+              key_id: 3,
+              summary: '既定',
+              status_name: 'constructor',
+            },
+          ],
+          relations: [{ issue_key: `EDGE-${first}`, related_issue_key: `EDGE-${second}` }],
+          wikis: [null, 'invalid', { name: 'Doc\uD800', content: 'First' }, { name: 'Doc\uD800', content: 'Duplicate' }],
+        },
+      })
+    );
+    assert.equal(res.status, 201, JSON.stringify(res.data));
+    assert.deepEqual(res.data.counts, { issues: 3, comments: 3, wikis: 1 });
+    assert.equal(batches.flat().filter((s) => /^INSERT INTO issues /i.test(s.sql)).length, 2);
+    const pid = res.data.project.id as number;
+    const issues = sqlite
+      .prepare(
+        `SELECT i.id, i.summary, i.parent_issue_id, length(i.description) AS len,
+                it.name AS type_name, st.name AS status_name, st.is_closed,
+                c.name AS category_name, m.name AS milestone_name
+         FROM issues i
+         LEFT JOIN issue_types it ON it.id = i.issue_type_id
+         LEFT JOIN statuses st ON st.id = i.status_id
+         LEFT JOIN categories c ON c.id = i.category_id
+         LEFT JOIN milestones m ON m.id = i.milestone_id
+         WHERE i.project_id = ? ORDER BY i.id`
+      )
+      .all(pid) as {
+      id: number;
+      summary: string;
+      parent_issue_id: number | null;
+      len: number;
+      type_name: string;
+      status_name: string;
+      is_closed: number;
+      category_name: string | null;
+      milestone_name: string | null;
+    }[];
+    assert.deepEqual(
+      issues.map((r) => [r.summary, r.len, r.parent_issue_id, r.type_name, r.status_name, r.is_closed, r.category_name, r.milestone_name]),
+      [
+        ['前', 400_000, null, '2024.0', '7.0', 1, null, null],
+        ['後', 0, issues[0].id, '0.0', '0.0', 1, '0.0', '0.0'],
+        ['既定', 0, null, '既定', '未対応', 0, null, null],
+      ]
+    );
+    assert.equal(one<{ n: number }>(sqlite, 'SELECT COUNT(*) AS n FROM issue_relations WHERE issue_id = ?', issues[0].id).n, 1);
+    const comments = sqlite
+      .prepare('SELECT content FROM issue_comments c JOIN issues i ON i.id = c.issue_id WHERE i.project_id = ? ORDER BY c.id')
+      .all(pid) as { content: string }[];
+    assert.deepEqual(
+      comments.map((c) => c.content),
+      ['前半', quotes, '末尾']
+    );
+    const rev = one<{ content: string }>(
+      sqlite,
+      'SELECT r.content FROM wiki_revisions r JOIN wikis w ON w.id = r.wiki_id WHERE w.project_id = ? AND w.name = ?',
+      pid,
+      'Doc\uFFFD'
+    );
+    assert.equal(rev.content, 'First');
+  });
+
+  it('rejects malformed bundle lists before inviting users or creating projects, and rolls back safely on failure', async () => {
+    const { app, sqlite, DB, as } = await workspace();
+    const count = (table: string) => one<{ n: number }>(sqlite, `SELECT COUNT(*) AS n FROM ${table}`).n;
+    const before = { projects: count('projects'), users: count('users') };
+    const invitee = [{ ref: 'u1', name: '新規', email: 'never-invited@example.com' }];
+
+    for (const bad of [
+      { project: { project_key: 'BAD', name: 'Bad' }, users: {} },
+      { project: { project_key: 'BAD', name: 'Bad' }, users: null },
+      { project: { project_key: 'BAD', name: 'Bad' }, users: false },
+      { project: { project_key: 'BAD', name: 'Bad' }, users: invitee, statuses: [{}] },
+      { project: { project_key: 'BAD', name: 'Bad' }, users: invitee, statuses: { name: 'Closed' } },
+      { project: { project_key: 'BAD', name: 'Bad' }, users: invitee, issueTypes: [{ name: 'タスク' }, 'バグ'] },
+      { project: { project_key: 'BAD', name: 'Bad' }, users: invitee, categories: {} },
+      { project: { project_key: 'BAD', name: 'Bad' }, users: invitee, categories: [null] },
+      { project: { project_key: 'BAD', name: 'Bad' }, users: invitee, milestones: 'v1' },
+      { project: { project_key: 'BAD', name: 'Bad' }, users: invitee, milestones: [{ name: 'v1', description: { text: 'bad' } }] },
+      { project: { project_key: 'BAD', name: 'Bad' }, users: invitee, issues: false },
+      { project: { project_key: 'BAD', name: 'Bad' }, users: invitee, issues: { key_id: 1 } },
+      { project: { project_key: 'BAD', name: 'Bad' }, users: invitee, issues: [{ key_id: 1, summary: 'a', comments: { content: 'bad' } }] },
+      { project: { project_key: 'BAD', name: 'Bad' }, users: invitee, wikis: { name: 'W' } },
+      {
+        project: { project_key: 'BAD', name: 'Bad' },
+        users: invitee,
+        issues: [{ key_id: 1, summary: 'a', created_at: { date: '2026-01-01' } }],
+      },
+      {
+        project: { project_key: 'BAD', name: 'Bad' },
+        users: invitee,
+        issues: [{ key_id: 1, summary: 'a', comments: [{ content: 'c', created_at: { d: 1 } }] }],
+      },
+      { project: { project_key: 'BAD', name: 'Bad' }, users: invitee, wikis: [{ name: 'W', updated_at: { d: 1 } }] },
+      { project: { project_key: 'BAD', name: 'Bad' }, users: invitee, customFields: [{ name: 'f', options: null }] },
+      {
+        project: { project_key: 'BAD', name: 'Bad' },
+        users: invitee,
+        issues: [{ key_id: 1, summary: 'a', comments: [{ content: 'c', change_log: null }] }],
+      },
+      {
+        project: { project_key: 'BAD', name: 'Bad' },
+        users: invitee,
+        issues: [{ key_id: 1, summary: 'a', comments: [{ content: 'c', change_log: [null] }] }],
+      },
+      {
+        project: { project_key: 'BAD', name: 'Bad' },
+        users: invitee,
+        issues: [{ key_id: 1, summary: 'a', comments: [{ content: 'c', change_log: ['bad'] }] }],
+      },
+      { project: { project_key: 'BAD', name: 'Bad' }, users: invitee, wikis: [{ name: 'W', tags: null }] },
+      { projects: [null] },
+      { projects: [[]] },
+      {
+        projects: [
+          { project: { project_key: 'OK', name: 'Ok' }, users: invitee },
+          { project: { project_key: 'BAD', name: 'Bad' }, categories: {} },
+        ],
+      },
+    ]) {
+      const res = await app.request('/api/migration/json/import', { method: 'POST', headers: as('admin'), body: bad });
+      assert.equal(res.status, 400, JSON.stringify(bad));
+      assert.equal(res.data.error?.code, 'IMPORT_FAILED');
+    }
+    assert.deepEqual({ projects: count('projects'), users: count('users') }, before);
+
+    // Mid-import failure after project row creation (e.g. bound value > 2MB or duplicate key_id) rolls back projects and invited users.
+    const tooBig = await app.request('/api/migration/json/import', {
+      method: 'POST',
+      headers: as('admin'),
+      body: {
+        project: { project_key: 'ROLLBACK', name: 'Rollback' },
+        users: invitee,
+        issues: [{ key_id: 1, summary: 'ok', description: 'x'.repeat(2_000_001) }],
+      },
+    });
+    assert.equal(tooBig.status, 400);
+    assert.equal(tooBig.data.error?.code, 'IMPORT_FAILED');
+    assert.deepEqual({ projects: count('projects'), users: count('users') }, before);
+
+    const multiFail = await app.request('/api/migration/json/import', {
+      method: 'POST',
+      headers: as('admin'),
+      body: {
+        projects: [
+          { project: { project_key: 'P1', name: 'P1' }, users: invitee, issues: [{ key_id: 1, summary: 'a' }] },
+          {
+            project: { project_key: 'P2', name: 'P2' },
+            issues: [
+              { key_id: 1, summary: 'a' },
+              { key_id: 1, summary: 'dup' },
+            ],
+          },
+        ],
+      },
+    });
+    assert.equal(multiFail.status, 400);
+    assert.deepEqual({ projects: count('projects'), users: count('users') }, before);
+
+    // Concurrent invitation race: another request inserts the same handle/email between SELECT and INSERT.
+    // The failing import must never delete the winner's invited user row.
+    const { result: raceRes } = await traceBatches(
+      DB,
+      () =>
+        app.request('/api/migration/json/import', {
+          method: 'POST',
+          headers: as('admin'),
+          body: {
+            project: { project_key: 'RACE', name: 'Race' },
+            users: [{ ref: 'r1', name: 'Loser', email: 'racer@example.com' }],
+          },
+        }),
+      (entries) => {
+        if (entries.some((s) => s.sql.includes('SELECT user_id FROM users'))) {
+          sqlite
+            .prepare(
+              "INSERT INTO users (user_id, email, name, password_hash, role, status) VALUES ('racer', 'racer@example.com', 'Winner', '', 'member', 'invited')"
+            )
+            .run();
+        }
+      }
+    );
+    assert.equal(raceRes.status, 400);
+    assert.equal(one<{ name: string }>(sqlite, "SELECT name FROM users WHERE user_id = 'racer'").name, 'Winner');
+    assert.equal(count('projects'), before.projects);
+
+    // Concurrent import referencing a newly invited user protects that user from the failing import's rollback.
+    const origPrep = DB.prepare.bind(DB);
+    DB.prepare = (sql: string) => {
+      if (sql.includes('DELETE FROM projects WHERE importing = 1 AND id IN')) {
+        const new2Id = one<{ id: number }>(sqlite, "SELECT id FROM users WHERE email = 'new2@example.com'").id;
+        const concProj = one<{ id: number }>(
+          sqlite,
+          "INSERT INTO projects (project_key, name, created_by) VALUES ('CONC', 'Concurrent', 1) RETURNING id"
+        );
+        sqlite
+          .prepare("INSERT INTO issues (project_id, key_id, issue_key, summary, created_by, updated_by) VALUES (?, 1, 'CONC-1', 'c', 1, 1)")
+          .run(concProj.id);
+        const concIssueId = one<{ id: number }>(sqlite, "SELECT id FROM issues WHERE issue_key = 'CONC-1'").id;
+        sqlite.prepare("INSERT INTO issue_comments (issue_id, content, created_by) VALUES (?, 'kept', ?)").run(concIssueId, new2Id);
+        DB.prepare = origPrep;
+      }
+      return origPrep(sql);
+    };
+    try {
+      const concRes = await app.request('/api/migration/json/import', {
+        method: 'POST',
+        headers: as('admin'),
+        body: {
+          project: { project_key: 'FAIL2', name: 'Fail2' },
+          users: [{ ref: 'u2', name: 'New2', email: 'new2@example.com' }],
+          issues: [{ key_id: 1, summary: 'fail', description: 'x'.repeat(2_000_001) }],
+        },
+      });
+      assert.equal(concRes.status, 400);
+    } finally {
+      DB.prepare = origPrep;
+    }
+    assert.equal(one<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM users WHERE email = 'new2@example.com'").n, 1);
+    assert.equal(one<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM projects WHERE project_key = 'FAIL2'").n, 0);
+
+    // Staged projects stay hidden from writes/search/gantt until every project finishes,
+    // leave zero orphaned search rows on rollback, and preserve issued invite links on published invitees.
+    sqlite
+      .prepare(
+        "INSERT INTO users (user_id, email, name, password_hash, role, status) VALUES ('issued', 'issued@example.com', 'Issued', '', 'member', 'invited')"
+      )
+      .run();
+    let issuedToken = '';
+    let midMemberStatus = 0;
+    let midAdminStatus = 0;
+    let midSearchHits = -1;
+    let midGanttProjects = -1;
+    const stagedFail = await traceBatches(
+      DB,
+      () =>
+        app.request('/api/migration/json/import', {
+          method: 'POST',
+          headers: as('admin'),
+          body: {
+            projects: [
+              {
+                project: { project_key: 'STG1', name: 'Staged 1' },
+                users: [
+                  { ref: 's1', name: '佐藤', email: 'sato@tasklog.example' },
+                  { ref: 'inv', name: 'Invited', email: 'issued@example.com' },
+                ],
+                issues: [{ key_id: 1, summary: 'stagedsearchneedle', start_date: '2026-12-01', due_date: '2026-12-02' }],
+              },
+              {
+                project: { project_key: 'STG2', name: 'Staged 2' },
+                issues: [
+                  { key_id: 1, summary: 'a' },
+                  { key_id: 1, summary: 'dup' },
+                ],
+              },
+            ],
+          },
+        }),
+      async (entries) => {
+        if (midMemberStatus === 0 && entries.some((s) => s.sql.includes('INSERT INTO issues ') && s.params.includes('STG1-1'))) {
+          midMemberStatus = (
+            await app.request('/api/projects/STG1/issues', { method: 'POST', headers: as('sato'), body: { summary: 'mid-m' } })
+          ).status;
+          midAdminStatus = (
+            await app.request('/api/projects/STG1/issues', { method: 'POST', headers: as('admin'), body: { summary: 'mid-a' } })
+          ).status;
+          const midQuick = await app.request('/api/search/quick?q=stagedsearchneedle', { headers: as('admin') });
+          midSearchHits = (midQuick.data.issues as unknown[]).length + (midQuick.data.projects as unknown[]).length;
+          const midGantt = await app.request('/api/gantt?projects=STG1', { headers: as('admin') });
+          midGanttProjects = (midGantt.data.issues as unknown[]).length + (midGantt.data.undatedIssues as unknown[]).length;
+          const invRow = one<{ id: number }>(sqlite, "SELECT id FROM users WHERE email = 'issued@example.com'");
+          const invRes = await app.request(`/api/org/users/${invRow.id}/invite`, { method: 'POST', headers: as('admin') });
+          assert.equal(invRes.status, 200);
+          issuedToken = invRes.data.token as string;
+        }
+      }
+    );
+    assert.equal(stagedFail.result.status, 400);
+    assert.equal(midMemberStatus, 404);
+    assert.equal(midAdminStatus, 404);
+    assert.equal(midSearchHits, 0);
+    assert.equal(midGanttProjects, 0);
+    assert.equal(one<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM projects WHERE project_key IN ('STG1', 'STG2')").n, 0);
+    assert.equal(
+      one<{ n: number }>(
+        sqlite,
+        "SELECT COUNT(*) AS n FROM search_index_meta m WHERE m.entity_key = 'STG1-1' OR NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = m.project_id)"
+      ).n,
+      0
+    );
+    const inviteCheck = await app.request(`/api/auth/invite?token=${encodeURIComponent(issuedToken)}`);
+    assert.equal(inviteCheck.status, 200);
+
+    // Cross-handle search backfill detects published imports even when a second D1 handle was pre-verified
+    // and indexed a newer normal issue while the import was still staged.
+    const db2 = sqliteAsD1(sqlite);
+    await ensureSearchIndexBackfilled(db2);
+    let injectedNormal = false;
+    const { result: midPubRes } = await traceBatches(
+      DB,
+      () =>
+        app.request('/api/migration/json/import', {
+          method: 'POST',
+          headers: as('admin'),
+          body: {
+            project: { project_key: 'PUBSRCH', name: 'Publish Search' },
+            issues: [{ key_id: 1, summary: 'publisheditem', comments: [{ content: 'commentsearchneedle' }] }],
+          },
+        }),
+      async (entries) => {
+        if (!injectedNormal && entries.some((s) => s.sql.includes('INSERT INTO issues ') && s.params.includes('PUBSRCH-1'))) {
+          injectedNormal = true;
+          await app.request('/api/search/quick?q=publisheditem', { headers: as('admin') });
+          sqlite
+            .prepare(
+              "INSERT INTO issues (project_id, key_id, issue_key, summary, created_by, updated_by) VALUES (1, 999, 'TASK-999', 'concurrentnormal', 1, 1)"
+            )
+            .run();
+          await ensureSearchIndexBackfilled(db2);
+        }
+      }
+    );
+    assert.equal(midPubRes.status, 201);
+    assert.ok((await ensureSearchIndexBackfilled(db2)) >= 1);
+    const afterPubSearch = await app.request('/api/search/quick?q=commentsearchneedle', { headers: as('admin') });
+    assert.equal((afterPubSearch.data.issues as { issue_key: string }[])[0]?.issue_key, 'PUBSRCH-1');
+
+    // Multi-bundle heartbeat refreshes previously staged projects too, even during large setup metadata batches.
+    let touchedDuringSlow2 = false;
+    let cleanedMidSlow2 = false;
+    const realNow = Date.now;
+    let nowOffset = 0;
+    Date.now = () => realNow() + nowOffset;
+    try {
+      const agedSelfRes = await traceBatches(
+        DB,
+        () =>
+          app.request('/api/migration/json/import', {
+            method: 'POST',
+            headers: as('admin'),
+            body: {
+              projects: [
+                { project: { project_key: 'SLOW1', name: 'Slow 1' }, issues: [{ key_id: 1, summary: 's1' }] },
+                {
+                  project: { project_key: 'SLOW2', name: 'Slow 2' },
+                  categories: Array.from({ length: 300 }, (_, i) => ({ name: `cat-${i}` })),
+                  issues: [{ key_id: 1, summary: 's2' }],
+                  wikis: [{ name: 'W2', content: 'w' }],
+                },
+              ],
+            },
+          }),
+        async (entries) => {
+          if (!touchedDuringSlow2 && entries.some((s) => s.sql.includes('INSERT INTO categories ') && s.params.includes('cat-0'))) {
+            touchedDuringSlow2 = true;
+            sqlite.prepare("UPDATE projects SET updated_at = datetime('now', '-10 minutes') WHERE project_key = 'SLOW1'").run();
+            nowOffset += 65_000;
+          } else if (!cleanedMidSlow2 && entries.some((s) => s.sql.includes('INSERT OR IGNORE INTO wikis ') && s.params.includes('W2'))) {
+            cleanedMidSlow2 = true;
+            await cleanupStaleImports(DB);
+          }
+        }
+      );
+      assert.equal(agedSelfRes.result.status, 201, JSON.stringify(agedSelfRes.result.data));
+      assert.equal(one<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM projects WHERE project_key IN ('SLOW1', 'SLOW2')").n, 2);
+    } finally {
+      Date.now = realNow;
+    }
+
+    // Backfill stops caching the epoch when an exact 50-issue page exhausts the budget before pending wikis,
+    // even when a higher-id indexed wiki already hides the gap from min/max boundary checks.
+    const wNewProj = sqlite
+      .prepare("INSERT INTO projects (project_key, name, created_by) VALUES ('WNEW', 'Newer Wiki Proj', 1) RETURNING id")
+      .get() as { id: number };
+    const dbBudget = sqliteAsD1(sqlite);
+    while ((await ensureSearchIndexBackfilled(dbBudget)) > 0) {}
+    const fiftyIssues = Array.from({ length: 50 }, (_, i) => ({ key_id: i + 1, summary: `b50-${i}` }));
+    const res50 = await app.request('/api/migration/json/import', {
+      method: 'POST',
+      headers: as('admin'),
+      body: {
+        project: { project_key: 'B50W', name: 'Budget 50 Wiki' },
+        issues: fiftyIssues,
+        wikis: [{ name: 'BudgetWikiNeedle', content: 'body' }],
+      },
+    });
+    assert.equal(res50.status, 201);
+    const newerWiki = sqlite
+      .prepare("INSERT INTO wikis (project_id, name, content, created_by, updated_by) VALUES (?, 'NewerW', 'w', 1, 1) RETURNING id")
+      .get(wNewProj.id) as { id: number };
+    await upsertSearchIndex(dbBudget, {
+      entityType: 'wiki',
+      entityId: newerWiki.id,
+      projectId: wNewProj.id,
+      entityKey: 'NewerW',
+      title: 'NewerW',
+      body: 'w',
+      updatedAt: '2026-12-10 00:00:00',
+    });
+    assert.equal(await ensureSearchIndexBackfilled(dbBudget), 50);
+    assert.ok((await ensureSearchIndexBackfilled(dbBudget)) >= 1);
+    assert.equal(
+      one<{ n: number }>(
+        sqlite,
+        "SELECT COUNT(*) AS n FROM search_index_meta WHERE entity_type = 'wiki' AND project_id = ?",
+        res50.data.project.id as number
+      ).n,
+      2
+    );
+
+    // Reusing an invite staged by another active import clears import_staging once the second import publishes.
+    let linkedMidImport = 0;
+    const reuseFail = await traceBatches(
+      DB,
+      () =>
+        app.request('/api/migration/json/import', {
+          method: 'POST',
+          headers: as('admin'),
+          body: {
+            project: { project_key: 'REUSEA', name: 'Reuse A' },
+            users: [{ ref: 'r1', name: 'Reused User', email: 'reused-invite@example.com' }],
+            issues: [
+              { key_id: 1, summary: 'a' },
+              { key_id: 1, summary: 'dup' },
+            ],
+          },
+        }),
+      async (entries) => {
+        if (linkedMidImport === 0 && entries.some((s) => s.sql.includes('INSERT INTO statuses'))) {
+          linkedMidImport = -1;
+          const reuseRes = await app.request('/api/migration/json/import', {
+            method: 'POST',
+            headers: as('admin'),
+            body: {
+              project: { project_key: 'REUSEB', name: 'Reuse B' },
+              users: [{ ref: 'r1', name: 'Reused User', email: 'reused-invite@example.com' }],
+            },
+          });
+          assert.equal(reuseRes.status, 201);
+          linkedMidImport = reuseRes.data.project.id as number;
+          // Removing REUSEB's membership BEFORE REUSEA rolls back must not let REUSEA's cleanup delete the published user.
+          sqlite.prepare('DELETE FROM project_members WHERE project_id = ?').run(linkedMidImport);
+        }
+      }
+    );
+    assert.equal(reuseFail.result.status, 400);
+    sqlite.prepare("UPDATE users SET updated_at = datetime('now', '-10 minutes') WHERE email = 'reused-invite@example.com'").run();
+    await cleanupStaleImports(DB);
+    assert.equal(one<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM users WHERE email = 'reused-invite@example.com'").n, 1);
+
+    // Stale interrupted staged projects and their staged invited users are reaped on the next import,
+    // without touching invited users from completed imports.
+    sqlite
+      .prepare(
+        "INSERT INTO users (user_id, email, name, password_hash, role, status, import_staging, updated_at) VALUES ('staleinv', 'stale-orphan@example.com', 'Stale', '', 'member', 'invited', 1, datetime('now', '-10 minutes'))"
+      )
+      .run();
+    sqlite
+      .prepare(
+        "INSERT INTO users (user_id, email, name, password_hash, role, status, import_staging, updated_at) VALUES ('doneinv', 'done-orphan@example.com', 'Done', '', 'member', 'invited', 0, datetime('now', '-10 minutes'))"
+      )
+      .run();
+    sqlite
+      .prepare(
+        "INSERT INTO projects (project_key, name, importing, created_by, updated_at) VALUES ('RETRY', 'Interrupted', 1, 1, datetime('now', '-10 minutes'))"
+      )
+      .run();
+    const retryRes = await app.request('/api/migration/json/import', {
+      method: 'POST',
+      headers: as('admin'),
+      body: { project: { project_key: 'RETRY', name: 'Retried' } },
+    });
+    assert.equal(retryRes.status, 201);
+    assert.equal(retryRes.data.project.project_key, 'RETRY');
+    assert.equal(one<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM projects WHERE project_key = 'RETRY'").n, 1);
+    assert.equal(one<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM users WHERE email = 'stale-orphan@example.com'").n, 0);
+    assert.equal(one<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM users WHERE email = 'done-orphan@example.com'").n, 1);
+
+    // 250+ linked members finalize in a single atomic batch with UPDATE importing = 0, and deleting a member before publish aborts publish.
+    const bulkMembers = Array.from({ length: 250 }, (_, i) => ({
+      ref: `m${i}`,
+      name: `Member ${i}`,
+      email: `bulk-member-${i}@example.com`,
+    }));
+    const membersOk = await app.request('/api/migration/json/import', {
+      method: 'POST',
+      headers: as('admin'),
+      body: { project: { project_key: 'MEM250', name: '250 Members' }, users: bulkMembers },
+    });
+    assert.equal(membersOk.status, 201, JSON.stringify(membersOk.data));
+    assert.equal(
+      one<{ n: number }>(sqlite, 'SELECT COUNT(*) AS n FROM project_members WHERE project_id = ?', membersOk.data.project.id as number).n,
+      251
+    );
+
+    let deletedVictim = false;
+    const memberDeletedFail = await traceBatches(
+      DB,
+      () =>
+        app.request('/api/migration/json/import', {
+          method: 'POST',
+          headers: as('admin'),
+          body: {
+            project: { project_key: 'MEMDEL', name: 'Member Deleted' },
+            users: [{ ref: 'v1', name: 'Victim', email: 'bulk-member-0@example.com' }],
+          },
+        }),
+      (entries) => {
+        if (!deletedVictim && entries.some((s) => s.sql.includes('INSERT INTO statuses'))) {
+          deletedVictim = true;
+          sqlite.prepare("DELETE FROM users WHERE email = 'bulk-member-0@example.com'").run();
+        }
+      }
+    );
+    assert.equal(memberDeletedFail.result.status, 400);
+    assert.equal(one<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM projects WHERE project_key = 'MEMDEL'").n, 0);
+
+    // Multi-project imports over 250 member batches still publish atomically (all or none) and keep heartbeat alive.
+    const shared2500 = Array.from({ length: 2_500 }, (_, i) => ({
+      ref: `s${i}`,
+      name: `Shared ${i}`,
+      email: `shared-${i}@example.com`,
+    }));
+    const insertMany = sqlite.prepare(
+      "INSERT OR IGNORE INTO users (user_id, email, name, password_hash, role, status) VALUES (?, ?, ?, '', 'member', 'active')"
+    );
+    for (let i = 0; i < 2_500; i++) insertMany.run(`sh${i}`, `shared-${i}@example.com`, `Shared ${i}`);
+    const epochBeforeFail = one<{ import_epoch: number }>(sqlite, 'SELECT import_epoch FROM space_settings WHERE id = 1').import_epoch;
+    let deletedShared = false;
+    const multiAtomicFail = await traceBatches(
+      DB,
+      () =>
+        app.request('/api/migration/json/import', {
+          method: 'POST',
+          headers: as('admin'),
+          body: {
+            projects: [
+              { project: { project_key: 'ATM1', name: 'Atomic 1' }, users: shared2500 },
+              { project: { project_key: 'ATM2', name: 'Atomic 2' }, users: shared2500 },
+            ],
+          },
+        }),
+      (entries) => {
+        if (!deletedShared && entries.some((s) => s.sql.includes('INSERT INTO project_members '))) {
+          deletedShared = true;
+          const del = sqlite
+            .prepare(
+              "DELETE FROM project_members WHERE project_id = (SELECT id FROM projects WHERE project_key = 'ATM2') AND user_id = (SELECT id FROM users WHERE email = 'shared-2400@example.com')"
+            )
+            .run();
+          assert.equal(del.changes, 1);
+        }
+      }
+    );
+    assert.equal(multiAtomicFail.result.status, 400);
+    assert.equal(one<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM projects WHERE project_key IN ('ATM1', 'ATM2')").n, 0);
+    assert.equal(
+      one<{ import_epoch: number }>(sqlite, 'SELECT import_epoch FROM space_settings WHERE id = 1').import_epoch,
+      epochBeforeFail
+    );
+
+    let touchedInMemberBatch = false;
+    let cleanedMidMembers = false;
+    const realNow2 = Date.now;
+    let nowOffset2 = 0;
+    Date.now = () => realNow2() + nowOffset2;
+    try {
+      const multiAtomicOk = await traceBatches(
+        DB,
+        () =>
+          app.request('/api/migration/json/import', {
+            method: 'POST',
+            headers: as('admin'),
+            body: {
+              projects: [
+                {
+                  project: { project_key: 'ATM1', name: 'Atomic 1' },
+                  users: [...shared2500, { ref: 'sNew', name: 'Staged New', email: 'staged-atomic@example.com' }],
+                },
+                {
+                  project: { project_key: 'ATM2', name: 'Atomic 2' },
+                  users: [...shared2500, { ref: 'sNew2', name: 'Staged Dup', email: 'staged-atomic@example.com' }],
+                },
+              ],
+            },
+          }),
+        async (entries) => {
+          if (!touchedInMemberBatch && entries.some((s) => s.sql.includes('INSERT INTO project_members '))) {
+            touchedInMemberBatch = true;
+            sqlite.prepare("UPDATE projects SET updated_at = datetime('now', '-10 minutes') WHERE project_key = 'ATM1'").run();
+            sqlite.prepare("UPDATE users SET updated_at = datetime('now', '-10 minutes') WHERE email = 'staged-atomic@example.com'").run();
+            nowOffset2 += 65_000;
+          } else if (touchedInMemberBatch && !cleanedMidMembers) {
+            cleanedMidMembers = true;
+            await cleanupStaleImports(DB);
+          }
+        }
+      );
+      assert.equal(multiAtomicOk.result.status, 201, JSON.stringify(multiAtomicOk.result.data));
+      assert.equal(cleanedMidMembers, true);
+      assert.equal(
+        one<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM projects WHERE project_key IN ('ATM1', 'ATM2') AND importing = 0").n,
+        2
+      );
+      assert.equal(
+        one<{ import_staging: number }>(sqlite, "SELECT import_staging FROM users WHERE email = 'staged-atomic@example.com'")
+          .import_staging,
+        0
+      );
+      assert.equal(
+        one<{ n: number }>(
+          sqlite,
+          "SELECT COUNT(*) AS n FROM project_members pm JOIN users u ON u.id = pm.user_id JOIN projects p ON p.id = pm.project_id WHERE u.email = 'staged-atomic@example.com' AND p.project_key IN ('ATM1', 'ATM2')"
+        ).n,
+        2
+      );
+      assert.equal(
+        one<{ import_epoch: number }>(sqlite, 'SELECT import_epoch FROM space_settings WHERE id = 1').import_epoch,
+        epochBeforeFail + 1
+      );
+    } finally {
+      Date.now = realNow2;
+    }
+
+    // deleteImportedProjects never removes already-published (importing = 0) projects.
+    await deleteImportedProjects(
+      DB,
+      [one<{ id: number }>(sqlite, "SELECT id FROM projects WHERE project_key = 'ATM1'").id],
+      new Error('post-publish')
+    );
+    assert.equal(one<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM projects WHERE project_key = 'ATM1'").n, 1);
+  });
+
+  it('splits large milestone, invitation, user-lookup, and quote-heavy comment batches under 1.5MB SQL+params wire bytes', async () => {
+    const { app, sqlite, DB, as } = await workspace();
+    const giantQuotes = '"'.repeat(1_100_000);
+    const { result: res, batches } = await traceBatches(DB, () =>
+      app.request('/api/migration/json/import', {
+        method: 'POST',
+        headers: as('admin'),
+        body: {
+          project: { project_key: 'WIRE', name: 'Wire' },
+          users: [
+            { ref: 'u1', name: 'a'.repeat(1_100_000), email: 'wire1@example.com' },
+            { ref: 'u2', name: 'b'.repeat(1_100_000), email: 'wire2@example.com' },
+            ...Array.from({ length: 28 }, (_, i) => ({
+              ref: `w${i}`,
+              name: `${String(i).padStart(2, '0')}${'c'.repeat(53_400)}`,
+              email: `w${i}@example.com`,
+            })),
+          ],
+          milestones: [
+            { name: 'M1', description: 'x'.repeat(1_100_000) },
+            { name: 'M2', description: 'y'.repeat(1_100_000) },
+            { name: 'M3', description: 'z'.repeat(399_900) },
+          ],
+          issues: [
+            {
+              key_id: 1,
+              summary: 'q',
+              comments: [{ content: '"'.repeat(600_000) }, { content: '"'.repeat(600_000) }, { content: giantQuotes }],
+            },
+          ],
+        },
+      })
+    );
+    assert.equal(res.status, 201, JSON.stringify(res.data));
+    assert.equal(res.data.counts.comments, 3);
+    const pid = res.data.project.id as number;
+    const saved = sqlite
+      .prepare('SELECT content FROM issue_comments c JOIN issues i ON i.id = c.issue_id WHERE i.project_id = ? ORDER BY c.id')
+      .all(pid) as { content: string }[];
+    assert.equal(saved[2].content, giantQuotes);
+    const wireBatches = batches.map((b) => Buffer.byteLength(JSON.stringify(b.map((s) => ({ sql: s.sql, params: s.params })))));
+    assert.ok(
+      wireBatches.every((b) => b <= 1_500_000),
+      `Expected every batch <= 1.5MB SQL+params wire bytes, got ${JSON.stringify(wireBatches)}`
+    );
+
+    // 11,000+ valid addresses (>2MB combined JSON) chunk cleanly within D1's 2MB value limit.
+    const bulkUsers = Array.from({ length: 11_000 }, (_, i) => ({
+      ref: `u${i}`,
+      name: `U${i}`,
+      email: `u${i}-${'a'.repeat(180)}@e.test`,
+    }));
+    const manyEmails = await app.request('/api/migration/json/import', {
+      method: 'POST',
+      headers: as('suzuki'),
+      body: { project: { project_key: 'MANYMAIL', name: 'Many Emails' }, users: bulkUsers },
+    });
+    assert.equal(manyEmails.status, 201, JSON.stringify(manyEmails.data));
+  });
+
+  it('hides staged invitees, reserves them across concurrent imports, avoids O(N^2) heartbeats, and keeps search cache fast after interrupted imports', async () => {
+    const { app, sqlite, DB, as } = await workspace();
+    const adminUser = one<AuthUser>(sqlite, "SELECT * FROM users WHERE user_id = 'admin'");
+
+    // 1. Staged invitee stays hidden from /api/users?status=invited and /api/org/users/:id/invite,
+    // and survives a rolling-back concurrent import when reserved by another import.
+    const linksA = await linkBundleUsers(DB, adminUser, [
+      { ref: 'u1', name: 'Concurrent Staged', email: 'concurrent-staged@example.com', role: 'member' },
+    ]);
+    const stagedId = linksA.invitedIds![0];
+    assert.equal(one<{ import_staging: number }>(sqlite, 'SELECT import_staging FROM users WHERE id = ?', stagedId).import_staging, 1);
+
+    const listWhileStaged = await app.request('/api/users?status=invited', { headers: as('admin') });
+    assert.equal(listWhileStaged.status, 200);
+    assert.equal(
+      (listWhileStaged.data.users as { email: string }[]).some((u) => u.email === 'concurrent-staged@example.com'),
+      false
+    );
+    const inviteWhileStaged = await app.request(`/api/org/users/${stagedId}/invite`, { method: 'POST', headers: as('admin') });
+    assert.equal(inviteWhileStaged.status, 409);
+    const patchWhileStaged = await app.request(`/api/org/users/${stagedId}`, {
+      method: 'PATCH',
+      headers: as('admin'),
+      body: { role: 'admin' },
+    });
+    assert.equal(patchWhileStaged.status, 404);
+    const deleteWhileStaged = await app.request(`/api/org/users/${stagedId}`, { method: 'DELETE', headers: as('admin') });
+    assert.equal(deleteWhileStaged.status, 404);
+    const addMemberWhileStaged = await app.request('/api/projects/TASK/members', {
+      method: 'POST',
+      headers: as('admin'),
+      body: { user_id: stagedId, role: 'member' },
+    });
+    assert.equal(addMemberWhileStaged.status, 404);
+
+    // Non-admin imports never see, reuse, or publish another import's staged invitees,
+    // and display-name comment attribution excludes staged invitees too.
+    const memberUser = one<AuthUser>(sqlite, "SELECT * FROM users WHERE user_id = 'suzuki'");
+    const linksNonAdmin = await linkBundleUsers(DB, memberUser, [
+      { ref: 'm1', name: 'Concurrent Staged', email: 'concurrent-staged@example.com', role: 'member' },
+    ]);
+    assert.equal(linksNonAdmin.byRef.get('m1'), undefined);
+    assert.equal(one<{ import_staging: number }>(sqlite, 'SELECT import_staging FROM users WHERE id = ?', stagedId).import_staging, 1);
+
+    const legacyStage = await stageProjectImport(
+      DB,
+      adminUser,
+      {
+        project: { project_key: 'LEGSTG', name: 'Legacy Staged' },
+        issues: [{ key_id: 1, summary: 'Leg', comments: [{ author: 'Concurrent Staged', content: 'hi' }] }],
+      },
+      { byRef: new Map(), invited: 0 }
+    );
+    assert.equal(
+      one<{ created_by: number }>(
+        sqlite,
+        'SELECT c.created_by FROM issue_comments c JOIN issues i ON i.id = c.issue_id WHERE i.project_id = ?',
+        legacyStage.project.id
+      ).created_by,
+      adminUser.id
+    );
+    await deleteImportedProjects(DB, [legacyStage.project.id], new Error('cleanup'));
+
+    // Failing during user-invite insertion after a reservation increment releases that reservation immediately.
+    const origPrepFail = DB.prepare.bind(DB);
+    DB.prepare = (sql: string) => {
+      if (sql.includes('INSERT INTO users ')) throw new Error('simulated invite insert error');
+      return origPrepFail(sql);
+    };
+    try {
+      await assert.rejects(
+        () =>
+          linkBundleUsers(DB, adminUser, [
+            { ref: 'b1', name: 'Concurrent Staged', email: 'concurrent-staged@example.com', role: 'member' },
+            { ref: 'b2', name: 'Failing New', email: 'failing-new@example.com', role: 'member' },
+          ]),
+        /simulated invite insert error/
+      );
+    } finally {
+      DB.prepare = origPrepFail;
+    }
+    assert.equal(one<{ import_staging: number }>(sqlite, 'SELECT import_staging FROM users WHERE id = ?', stagedId).import_staging, 1);
+
+    // Duplicate ref shadowing a different staged account never acquires an unused reservation.
+    const unusedStaged = await linkBundleUsers(DB, adminUser, [
+      { ref: 'x1', name: 'Unused Shadow', email: 'unused-shadow@example.com', role: 'member' },
+    ]);
+    const unusedStagedId = unusedStaged.invitedIds![0];
+    const linksB = await linkBundleUsers(DB, adminUser, [
+      { ref: 'b1', name: 'Concurrent Staged', email: 'concurrent-staged@example.com', role: 'member' },
+      { ref: 'b1', name: 'Unused Shadow', email: 'unused-shadow@example.com', role: 'member' },
+    ]);
+    assert.equal(linksB.byRef.get('b1'), stagedId);
+    assert.equal(one<{ import_staging: number }>(sqlite, 'SELECT import_staging FROM users WHERE id = ?', stagedId).import_staging, 2);
+    assert.equal(
+      one<{ import_staging: number }>(sqlite, 'SELECT import_staging FROM users WHERE id = ?', unusedStagedId).import_staging,
+      1
+    );
+    await cleanupInvitedUsers(DB, unusedStaged.invitedIds ?? []);
+
+    // Import A aborts and runs cleanup before Import B stages its project or memberships.
+    await cleanupInvitedUsers(DB, [...(linksA.invitedIds ?? []), ...(linksA.reservedStagedIds ?? [])]);
+    assert.equal(one<{ import_staging: number }>(sqlite, 'SELECT import_staging FROM users WHERE id = ?', stagedId).import_staging, 1);
+
+    const stagedB = await stageProjectImport(
+      DB,
+      adminUser,
+      {
+        project: { project_key: 'CONCB', name: 'Conc B' },
+        users: [{ ref: 'b1', name: 'Concurrent Staged', email: 'concurrent-staged@example.com' }],
+      },
+      linksB
+    );
+    await finalizeProjectImports(DB, [stagedB], [...(linksB.invitedIds ?? []), ...(linksB.reservedStagedIds ?? [])]);
+    assert.equal(one<{ import_staging: number }>(sqlite, 'SELECT import_staging FROM users WHERE id = ?', stagedId).import_staging, 0);
+
+    const listAfterPublish = await app.request('/api/users?status=invited', { headers: as('admin') });
+    assert.equal(
+      (listAfterPublish.data.users as { email: string }[]).some((u) => u.email === 'concurrent-staged@example.com'),
+      true
+    );
+    const inviteAfterPublish = await app.request(`/api/org/users/${stagedId}/invite`, { method: 'POST', headers: as('admin') });
+    assert.equal(inviteAfterPublish.status, 200);
+    const addMemberAfterPublish = await app.request('/api/projects/TASK/members', {
+      method: 'POST',
+      headers: as('admin'),
+      body: { user_id: stagedId, role: 'member' },
+    });
+    assert.equal(addMemberAfterPublish.status, 201);
+
+    // Same-import invited user resolves via unique display-name comment attribution.
+    const sameImportByName = await app.request('/api/migration/json/import', {
+      method: 'POST',
+      headers: as('admin'),
+      body: {
+        project: { project_key: 'NAMEINV', name: 'Name Invited' },
+        users: [{ ref: 'a1', name: 'Unique Staged Alice', email: 'unique-alice@example.com' }],
+        issues: [{ key_id: 1, summary: 'By Name', comments: [{ author: 'Unique Staged Alice', content: 'attributed' }] }],
+      },
+    });
+    assert.equal(sameImportByName.status, 201);
+    const aliceId = one<{ id: number }>(sqlite, "SELECT id FROM users WHERE email = 'unique-alice@example.com'").id;
+    assert.equal(
+      one<{ created_by: number }>(
+        sqlite,
+        'SELECT c.created_by FROM issue_comments c JOIN issues i ON i.id = c.issue_id WHERE i.project_id = ?',
+        sameImportByName.data.project.id
+      ).created_by,
+      aliceId
+    );
+
+    // 2. Multi-project bundle uses one time-gated heartbeat instead of per-bundle touch queries.
+    const bundles10 = Array.from({ length: 10 }, (_, i) => ({
+      project: { project_key: `HB${i}`, name: `Heartbeat ${i}` },
+      issues: [{ key_id: 1, summary: `Issue ${i}` }],
+    }));
+    const quickMulti = await traceBatches(DB, () =>
+      app.request('/api/migration/json/import', {
+        method: 'POST',
+        headers: as('admin'),
+        body: { projects: bundles10 },
+      })
+    );
+    assert.equal(quickMulti.result.status, 201);
+    const heartbeatTouches = quickMulti.batches.flat().filter((s) => s.sql.includes("UPDATE projects SET updated_at = datetime('now')"));
+    assert.equal(heartbeatTouches.length, 0);
+
+    // 3. An interrupted importing = 1 project does not prevent ensureSearchIndexBackfilled from using the boundary cache.
+    await ensureSearchIndexBackfilled(DB);
+    await ensureSearchIndexBackfilled(DB);
+    const stuckRes = sqlite
+      .prepare("INSERT INTO projects (project_key, name, importing, created_by) VALUES ('STUCK1', 'Stuck', 1, ?)")
+      .run(adminUser.id);
+    sqlite
+      .prepare(
+        "INSERT INTO issues (project_id, key_id, issue_key, summary, created_by, updated_by) VALUES (?, 1, 'STUCK1-1', 'Stuck Hidden', ?, ?)"
+      )
+      .run(Number(stuckRes.lastInsertRowid), adminUser.id, adminUser.id);
+
+    await ensureSearchIndexBackfilled(DB);
+    const seenSql: string[] = [];
+    const origPrep = DB.prepare.bind(DB);
+    DB.prepare = (sql: string) => {
+      seenSql.push(sql);
+      return origPrep(sql);
+    };
+    try {
+      await ensureSearchIndexBackfilled(DB);
+      await ensureSearchIndexBackfilled(DB);
+    } finally {
+      DB.prepare = origPrep;
+    }
+    assert.equal(seenSql.length, 2);
+    assert.equal(
+      seenSql.some((s) => s.includes('indexed_issues') || s.includes('NOT EXISTS')),
+      false
+    );
+
+    // Publishing another project increments import_epoch, invalidating the cache so new issues backfill immediately.
+    const pub = await app.request('/api/migration/json/import', {
+      method: 'POST',
+      headers: as('admin'),
+      body: {
+        project: { project_key: 'CACHEPUB', name: 'Cache Pub' },
+        issues: [{ key_id: 1, summary: 'Cache Published Unique Token' }],
+      },
+    });
+    assert.equal(pub.status, 201);
+    const indexedCount = await ensureSearchIndexBackfilled(DB);
+    assert.equal(indexedCount, 2);
+    assert.equal(
+      one<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM search_index_meta WHERE entity_type = 'issue' AND entity_key = 'CACHEPUB-1'").n,
+      1
+    );
+    assert.equal(
+      one<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM search_index_fts WHERE search_index_fts MATCH 'Cache'").n >= 1,
+      true
+    );
+    assert.equal(
+      one<{ n: number }>(
+        sqlite,
+        "SELECT COUNT(*) AS n FROM search_index_meta WHERE entity_type = 'issue' AND project_id = ?",
+        Number(stuckRes.lastInsertRowid)
+      ).n,
+      0
+    );
+
+    // Dropping the highest meta index entry invalidates cached bounds even when source issue bounds do not change.
+    await ensureSearchIndexBackfilled(DB);
+    sqlite.prepare("DELETE FROM search_index_meta WHERE entity_type = 'issue' AND entity_key = 'CACHEPUB-1'").run();
+    assert.equal((await ensureSearchIndexBackfilled(DB)) >= 1, true);
+    assert.equal(
+      one<{ n: number }>(sqlite, "SELECT COUNT(*) AS n FROM search_index_meta WHERE entity_type = 'issue' AND entity_key = 'CACHEPUB-1'").n,
+      1
+    );
+
+    // Partial backfill evicts cached bounds across handles so remaining interior gaps are not skipped after repairing the boundary row.
+    await ensureSearchIndexBackfilled(DB);
+    await ensureSearchIndexBackfilled(DB);
+    const dbWarm2 = sqliteAsD1(sqlite);
+    await ensureSearchIndexBackfilled(dbWarm2);
+    const issueBounds = one<{ minId: number; midId: number }>(
+      sqlite,
+      'SELECT MIN(id) AS minId, (SELECT id FROM issues WHERE id > (SELECT MIN(id) FROM issues) ORDER BY id ASC LIMIT 1) AS midId FROM issues'
+    );
+    sqlite
+      .prepare("DELETE FROM search_index_meta WHERE entity_type = 'issue' AND entity_id IN (?, ?)")
+      .run(issueBounds.minId, issueBounds.midId);
+    const origPrepEpochFail = DB.prepare.bind(DB);
+    DB.prepare = (sql: string) => {
+      if (sql.includes('UPDATE space_settings SET import_epoch')) throw new Error('simulated epoch fail');
+      return origPrepEpochFail(sql);
+    };
+    try {
+      await assert.rejects(() => ensureSearchIndexBackfilled(DB, { maxRows: 1 }), /simulated epoch fail/);
+    } finally {
+      DB.prepare = origPrepEpochFail;
+    }
+    assert.equal(await ensureSearchIndexBackfilled(DB, { maxRows: 1 }), 1);
+    assert.equal(await ensureSearchIndexBackfilled(dbWarm2, { maxRows: 1 }), 1);
+    assert.equal(
+      one<{ n: number }>(
+        sqlite,
+        "SELECT COUNT(*) AS n FROM search_index_meta WHERE entity_type = 'issue' AND entity_id IN (?, ?)",
+        issueBounds.minId,
+        issueBounds.midId
+      ).n,
+      2
+    );
   });
 });
 

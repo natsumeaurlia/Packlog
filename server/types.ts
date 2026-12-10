@@ -42,6 +42,7 @@ export interface SpaceSettingsRow {
   theme: string;
   allow_signup: number;
   github_default_token: string | null;
+  import_epoch: number;
   updated_at: string;
 }
 
@@ -53,6 +54,7 @@ export interface UserRow {
   password_hash: string;
   role: UserRole;
   status: UserStatus;
+  import_staging: number;
   invite_token_hash: string | null;
   invite_expires_at: string | null;
   avatar_color: string;
@@ -107,6 +109,7 @@ export interface ProjectRow {
   git_enabled: number;
   issue_seq: number;
   archived: number;
+  importing: number;
   theme: string;
   created_by: number | null;
   created_at: string;

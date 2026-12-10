@@ -31,7 +31,7 @@ npx wrangler login
 npx tasklog-cli@latest deploy
 ```
 
-- 最後に Worker の URL を表示します。最初に登録した人が管理者になるため、すぐ開いて登録します。すぐに登録できないときは、デプロイが終わったら登録より前に `npx wrangler secret put SETUP_TOKEN --name tasklog`（`--name` は Worker の名前）で [`SETUP_TOKEN`](#環境変数) を設定します。
+- 最後に Worker の URL を表示します。最初に登録した人が管理者になるため、すぐ開いて登録します。すぐに登録できないときは、デプロイが終わったら登録より前に `npx wrangler secret put SETUP_TOKEN --name tasklog`（`--name` は Worker の名前）で [`SETUP_TOKEN`](#環境変数) を設定します。設定するまでの間は誰でも最初の管理者になれるので、設定後に開いた登録画面にトークンの欄があることを確かめます。
 - 更新も同じコマンドです。いまの D1・R2 のままマイグレーションを適用し、`workers.dev`・カスタムドメイン・ルート・cron は変えません。
 - 版固定は `npx tasklog-cli@<版> deploy`、名前変更は `--name`、確認省略は `--yes` を使います。
 - 失敗したら原因を直して再実行します。

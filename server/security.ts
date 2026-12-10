@@ -131,8 +131,8 @@ async function enforceCsrf(c: Context, next: () => Promise<unknown>): Promise<Re
   const request = c.req.raw;
   if (SAFE_METHODS.has(request.method)) return invokeNext(next);
 
-  const url = new URL(request.url);
-  if (!url.pathname.startsWith('/api/') || isCsrfExemptPath(url.pathname) || hasAuthHeaderWithoutSession(request)) {
+  const path = c.req.path;
+  if (!path.startsWith('/api/') || isCsrfExemptPath(path) || hasAuthHeaderWithoutSession(request)) {
     return invokeNext(next);
   }
 
@@ -221,7 +221,8 @@ export async function applyEdgeSecurity(c: Context, next: () => Promise<unknown>
 
   const request = c.req.raw;
   const url = new URL(request.url);
-  const headersMiddleware = ATTACHMENT_DOWNLOAD_RE.test(url.pathname) ? honoAttachmentHeaders : honoSecureHeaders;
+  const path = c.req.path;
+  const headersMiddleware = ATTACHMENT_DOWNLOAD_RE.test(path) ? honoAttachmentHeaders : honoSecureHeaders;
   // These two are the issue share routes with the token `files`.
   const shareFiles = /^\/api\/share\/files\/(?!(?:comments|approve)$)/.test(c.req.path);
   const outcome = { shortCircuited: false };
@@ -233,8 +234,8 @@ export async function applyEdgeSecurity(c: Context, next: () => Promise<unknown>
       return;
     }
     const res = await enforceCsrf(c, async () => {
-      if (!SAFE_METHODS.has(request.method) && url.pathname.startsWith('/api/')) {
-        return enforceBodyLimit(c, url.pathname, next);
+      if (!SAFE_METHODS.has(request.method) && path.startsWith('/api/')) {
+        return enforceBodyLimit(c, path, next);
       }
       return invokeNext(next);
     });

@@ -365,7 +365,7 @@ describe('file share links', () => {
     );
   });
 
-  it('keeps public answers out of caches and the Referer, 404s unknown tokens and other spellings of a share path, and answers other encoded paths as main does', async () => {
+  it('keeps public answers out of caches and the Referer, 404s unknown tokens and other spellings of a share path, and answers other encoded paths as their plain spelling', async () => {
     const w = await setup();
     const a = await w.upload('a.pdf');
     const link = await w.shared({ attachment_ids: [a] });
@@ -406,28 +406,40 @@ describe('file share links', () => {
     }
     assert.equal(w.bucket('share:write:192.0.2.20'), 4, 'the issue share routes take a write slot first, as on main');
 
-    const download = (spelling: string) => w.app.request(`/api/attachments/${a}/${spelling}`, { headers: w.sato });
-    const [plain, encoded] = [await download('download'), await download('%64ownload')];
-    assert.deepEqual([plain.status, encoded.status, plain.headers.get('Content-Security-Policy')], [200, 200, null]);
-    assert.match(encoded.headers.get('Content-Security-Policy') ?? '', /script-src 'self'/, 'an encoded spelling gets the app CSP');
+    const download = async (path: string) => {
+      const res = await w.app.request(`/api/attachments/${a}/${path}`, { headers: w.sato });
+      return { status: res.status, headers: Object.fromEntries(res.headers) };
+    };
+    for (const query of ['', '?download=1']) {
+      const plain = await download(`download${query}`);
+      assert.equal(plain.status, 200);
+      assert.deepEqual(await download(`%64ownload${query}`), plain, query);
+    }
+    assert.equal((await download('%64ownload?download=1')).headers['content-security-policy'], "sandbox; default-src 'none'");
     const big = { filename: 'big.bin', content_base64: 'A'.repeat(2 * 1024 * 1024) };
     const upload = (spelling: string) =>
       w.app.request(`/api/projects/TASK/files/${spelling}`, { method: 'POST', headers: w.sato, body: big });
     const stored = () => (w.sqlite.prepare('SELECT COUNT(*) AS n FROM attachments').get() as { n: number }).n;
     const before = stored();
-    const tooLarge = await upload('%75pload');
-    assert.deepEqual([tooLarge.status, tooLarge.data.error?.code, stored()], [413, 'PAYLOAD_TOO_LARGE', before]);
-    assert.deepEqual([(await upload('upload')).status, stored()], [201, before + 1]);
-    const head = (path: string) => w.app.request(path, { method: 'HEAD', headers: w.sato });
-    assert.deepEqual([(await head('/api/health')).status, (await head('/api/he%61lth')).status], [200, 404]);
-    const alias = '/%61pi/projects/TASK/files/shares';
+    const plainUpload = await upload('upload');
+    assert.equal(plainUpload.status, 201);
+    assert.deepEqual([(await upload('%75pload')).status, stored()], [plainUpload.status, before + 2]);
+    const head = async (path: string) => (await w.app.request(path, { method: 'HEAD', headers: w.sato })).status;
+    const plainHead = await head('/api/health');
+    assert.equal(plainHead, 200);
+    assert.equal(await head('/api/he%61lth'), plainHead);
     const crossSite = {
       method: 'POST',
       headers: { Cookie: sessionCookieFor(w.sqlite, userIdOf(w.sqlite, 'sato')), Origin: 'https://other.example' },
       body: { attachment_ids: [a] },
     };
-    const viaAlias = [await w.app.request(alias, { headers: w.sato }), await w.app.request(alias), await w.app.request(alias, crossSite)];
-    assert.deepEqual([...viaAlias.map((res) => res.status), w.linkCount()], [401, 401, 401, 2]);
+    const shares = async (path: string) =>
+      [await w.app.request(path, { headers: w.sato }), await w.app.request(path), await w.app.request(path, crossSite)].map((res) => [
+        res.status,
+        res.data,
+      ]);
+    assert.deepEqual(await shares('/%61pi/projects/TASK/files/shares'), await shares('/api/projects/TASK/files/shares'));
+    assert.equal(w.linkCount(), 2);
   });
 
   it('ignores stale share responses and keeps concurrent one-time URLs until closed', async () => {

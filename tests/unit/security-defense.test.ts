@@ -276,6 +276,30 @@ describe('Layer 1 security headers and edge defense', () => {
     assert.equal(res.status, 201);
   });
 
+  it('gates an API path however its characters are percent-encoded', async () => {
+    const { app, sqlite } = await createSecurityHarness('https://tasklog.example.com');
+    const oversized = await app.request('/%61pi/projects/TASK/issues', {
+      method: 'POST',
+      headers: { 'X-API-Key': seededApiKey(sqlite, 'admin'), 'Content-Length': String(3 * 1024 * 1024) },
+      body: { summary: 'small body with oversized content-length' },
+    });
+    assert.deepEqual([oversized.status, oversized.data.error?.code], [413, 'PAYLOAD_TOO_LARGE']);
+
+    sqlite.prepare('UPDATE org_settings SET ip_restriction_enabled = 1, allowed_ips_json = ? WHERE id = 1').run('["203.0.113.0/24"]');
+    const encoded = await app.request('/%61pi/auth/login', {
+      method: 'POST',
+      headers: { 'CF-Connecting-IP': '198.51.100.1' },
+      body: { email: 'admin@tasklog.example', password: PASSWORD },
+    });
+    assert.deepEqual([encoded.status, encoded.data.error?.code], [403, 'IP_NOT_ALLOWED']);
+    const crossSite = await app.request('/%61pi/auth/register', {
+      method: 'POST',
+      headers: { 'CF-Connecting-IP': '203.0.113.5', Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' },
+      body: { email: 'x@example.com', name: 'x', password: PASSWORD },
+    });
+    assert.deepEqual([crossSite.status, crossSite.data.error?.code], [403, 'CSRF_REJECTED']);
+  });
+
   it('enforces the 2MB body limit on standard API routes', async () => {
     const { app, sqlite } = await createSecurityHarness('https://tasklog.example.com');
     const apiKey = seededApiKey(sqlite, 'admin');

@@ -514,6 +514,8 @@ export interface RecurringIssueRow {
   last_run_at: string | null;
   last_issue_key: string | null;
   created_by: number | null;
+  /** Null until someone edits the rule. */
+  updated_by: number | null;
   created_at: string;
   updated_at: string;
 }

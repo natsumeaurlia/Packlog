@@ -24,7 +24,7 @@ function showShareUrl(url: string, withPassword: boolean): void {
 
 function openShareCreateDialog(projectKey: string, files: ApiData[]): void {
   const body = `
-    <div class="share-modal-body">
+    <form id="fshare-create-form" class="share-modal-body">
       <div>
         <div class="form-label">共有するファイル（${files.length} 件）</div>
         <div class="text-sm">${files.map((f) => esc(f.filename)).join('<br>')}</div>
@@ -36,21 +36,24 @@ function openShareCreateDialog(projectKey: string, files: ApiData[]): void {
       </div>
       <div class="share-modal-actions">
         <button type="button" class="btn btn-sm" id="fshare-cancel">閉じる</button>
-        <button type="button" class="btn btn-primary btn-sm" id="fshare-create">${ICONS.link} 共有リンクを作成</button>
+        <button type="submit" class="btn btn-primary btn-sm" id="fshare-create">${ICONS.link} 共有リンクを作成</button>
       </div>
-    </div>
+    </form>
   `;
   openModal('共有リンクを作成', body, (dlg, close) => {
+    const form = dlg.querySelector<HTMLFormElement>('#fshare-create-form')!;
     const password = dlg.querySelector<HTMLInputElement>('#fshare-password')!;
     const locked = () => dlg.querySelector<HTMLInputElement>('input[name="fshare-access"]:checked')!.value === 'password';
     dlg.querySelectorAll<HTMLInputElement>('input[name="fshare-access"]').forEach((radio) => {
       radio.onchange = () => {
         password.hidden = !locked();
+        if (!password.hidden) password.focus();
       };
     });
     dlg.querySelector<HTMLElement>('#fshare-cancel')!.onclick = close;
     const create = dlg.querySelector<HTMLButtonElement>('#fshare-create')!;
-    create.onclick = async () => {
+    form.onsubmit = async (e) => {
+      e.preventDefault();
       const withPassword = locked();
       create.disabled = true;
       try {
@@ -92,9 +95,13 @@ function openShareListDialog(projectKey: string): void {
       body.querySelectorAll<HTMLElement>('[data-unshare]').forEach((btn) => {
         btn.onclick = async () => {
           if (!confirm('この共有リンクを削除しますか？URLを知っている人も開けなくなります。')) return;
-          await api(`${sharesPath(projectKey)}/${btn.dataset.unshare}`, { method: 'DELETE' });
-          toast('共有リンクを削除しました');
-          await render();
+          try {
+            await api(`${sharesPath(projectKey)}/${btn.dataset.unshare}`, { method: 'DELETE' });
+            toast('共有リンクを削除しました');
+            await render();
+          } catch (err) {
+            toast((err as Error).message, 'error');
+          }
         };
       });
     };

@@ -43,8 +43,10 @@ export async function renderPublicFileShare(container: HTMLElement, token: strin
       </form>
     `);
     const form = container.querySelector<HTMLFormElement>('#fshare-unlock')!;
+    const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     form.onsubmit = async (e) => {
       e.preventDefault();
+      submit.disabled = true;
       try {
         await api(`${base}/unlock`, {
           method: 'POST',
@@ -52,6 +54,7 @@ export async function renderPublicFileShare(container: HTMLElement, token: strin
         });
         await renderPublicFileShare(container, token);
       } catch (err) {
+        submit.disabled = false;
         toast((err as ApiError).message, 'error');
       }
     };

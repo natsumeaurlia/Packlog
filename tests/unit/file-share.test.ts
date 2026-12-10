@@ -32,18 +32,21 @@ async function setup() {
   const admin = { 'X-API-Key': seededApiKey(sqlite, 'admin') };
   const sato = { 'X-API-Key': seededApiKey(sqlite, 'sato') };
 
-  async function upload(filename: string, project = 'TASK', extra: Record<string, unknown> = {}): Promise<number> {
+  async function upload(filename: string, project = 'TASK', contentType = 'application/pdf'): Promise<number> {
     const res = await app.request(`/api/projects/${project}/files/upload`, {
       method: 'POST',
       headers: admin,
-      body: { filename, content_type: 'application/pdf', content_base64: Buffer.from(BYTES).toString('base64'), ...extra },
+      body: { filename, content_type: contentType, content_base64: Buffer.from(BYTES).toString('base64') },
     });
     assert.equal(res.status, 201);
     return res.data.attachment.id;
   }
 
+  const shares = (method = 'GET', suffix = '', body?: unknown, headers: Record<string, string> = sato, project = 'TASK') =>
+    app.request(`/api/projects/${project}/files/shares${suffix}`, { method, headers, body });
+
   async function shared(body: Record<string, unknown>) {
-    const res = await app.request('/api/projects/TASK/files/shares', { method: 'POST', headers: sato, body });
+    const res = await shares('POST', '', body);
     assert.equal(res.status, 201, JSON.stringify(res.data));
     const base = `/api/share/files/${res.data.token}`;
     const get = (path = '', headers: Record<string, string> = {}) => app.request(`${base}${path}`, { headers });
@@ -54,7 +57,9 @@ async function setup() {
 
   const bucket = (key: string) =>
     (sqlite.prepare('SELECT count FROM rate_limits WHERE bucket_key = ?').get(key) as { count: number } | undefined)?.count ?? 0;
-  return { DB, sqlite, app, admin, sato, upload, shared, bucket };
+  const linkCount = () => (sqlite.prepare('SELECT COUNT(*) AS n FROM file_share_links').get() as { n: number }).n;
+
+  return { DB, sqlite, app, admin, sato, upload, shares, shared, bucket, linkCount };
 }
 
 const countBy = (statuses: number[]) => Object.fromEntries([...new Set(statuses)].map((s) => [s, statuses.filter((x) => x === s).length]));
@@ -63,7 +68,7 @@ describe('file share links', () => {
   it('opens an open link to its files, serves each with ranges, and lists it for members', async () => {
     const w = await setup();
     const a = await w.upload('見積書.pdf');
-    const b = await w.upload('図面.png', 'TASK', { content_type: 'image/png' });
+    const b = await w.upload('図面.png', 'TASK', 'image/png');
     const link = await w.shared({ attachment_ids: [b, a, a] });
     assert.match(link.token, /^[0-9a-f]{48}$/);
     assert.equal(link.share_path, `#/share/files/${link.token}`);
@@ -100,12 +105,48 @@ describe('file share links', () => {
     assert.equal(part.headers.get('Content-Disposition'), "inline; filename*=UTF-8''%E8%A6%8B%E7%A9%8D%E6%9B%B8.pdf");
     assert.equal(part.headers.get('Content-Security-Policy'), null, 'a file answer gets no app CSP');
 
-    const members = await w.app.request('/api/projects/TASK/files/shares', { headers: w.sato });
+    const members = await w.shares();
     assert.deepEqual(
       members.data.links.map((l: { id: number; file_count: number }) => [l.id, l.file_count]),
       [[link.link.id, 2]]
     );
     assert.ok(!JSON.stringify(members.data).includes(link.token));
+  });
+
+  it('serves only safe inline types on public share links and sanitizes Content-Type parameters', async () => {
+    const w = await setup();
+    const cases: [string, string, string, 'inline' | 'attachment'][] = [
+      ['report.html', 'text/html', 'application/octet-stream', 'attachment'],
+      ['logo.svg', 'image/svg+xml', 'image/svg+xml', 'attachment'],
+      ['clip.xml', 'video/x+xml', 'application/octet-stream', 'attachment'],
+      ['list.txt', 'text/plain,text/html', 'application/octet-stream', 'attachment'],
+      ['mixed.txt', 'text/plain; charset=utf-8,text/html', 'text/plain', 'inline'],
+      ['quoted.txt', 'text/plain; charset="UTF-8"', 'text/plain; charset=utf-8', 'inline'],
+    ];
+    const uploaded = await Promise.all(
+      cases.map(async ([name, declared, expectedType, disposition]) => ({
+        id: await w.upload(name, 'TASK', declared),
+        name,
+        declared,
+        expectedType,
+        disposition,
+      }))
+    );
+    const link = await w.shared({ attachment_ids: uploaded.map((u) => u.id) });
+
+    const listed = (await link.get()).data.files as { id: number; content_type: string; previewable: boolean }[];
+    for (const u of uploaded) {
+      const entry = listed.find((f) => f.id === u.id)!;
+      assert.deepEqual([entry.content_type, entry.previewable], [u.expectedType, u.disposition === 'inline'], u.declared);
+      const res = await link.get(`/items/${u.id}`);
+      assert.equal(res.status, 200);
+      const policy = u.disposition === 'inline' ? null : "sandbox; default-src 'none'";
+      assert.deepEqual(
+        ['Content-Type', 'Content-Disposition', 'Content-Security-Policy', 'X-Content-Type-Options'].map((h) => res.headers.get(h)),
+        [u.expectedType, `${u.disposition}; filename*=UTF-8''${u.name}`, policy, 'nosniff'],
+        u.declared
+      );
+    }
   });
 
   it('refuses folders, files of another project, missing ids, bad input, guests and projects without files', async () => {
@@ -114,38 +155,29 @@ describe('file share links', () => {
     const folder = (await w.app.request('/api/projects/TASK/files/folder', { method: 'POST', headers: w.sato, body: { name: '納品' } }))
       .data.folder.id;
     const other = await w.upload('other.pdf', 'WEB');
-    const create = (body: unknown, headers = w.sato) => w.app.request('/api/projects/TASK/files/shares', { method: 'POST', headers, body });
 
     for (const ids of [[a, folder], [a, other], [a, 999999], [], ['1'], Array.from({ length: 51 }, (_, i) => i + 1)]) {
-      assert.equal((await create({ attachment_ids: ids })).status, 400, JSON.stringify(ids));
+      assert.equal((await w.shares('POST', '', { attachment_ids: ids })).status, 400, JSON.stringify(ids));
     }
-    for (const password of ['short', 'x'.repeat(129), 12345678]) {
-      assert.equal((await create({ attachment_ids: [a], password })).status, 400, String(password));
+    for (const password of ['short', 'x'.repeat(129), 12345678, null]) {
+      assert.equal((await w.shares('POST', '', { attachment_ids: [a], password })).status, 400, String(password));
     }
-    const broken = await w.app.request('/api/projects/TASK/files/shares', {
-      method: 'POST',
-      headers: { ...w.sato, 'Content-Type': 'application/json' },
-    });
+    const broken = await w.shares('POST', '', undefined, { ...w.sato, 'Content-Type': 'application/json' });
     assert.equal(broken.status, 400, 'a body that is not JSON creates nothing');
-    assert.equal((await create(null)).status, 400, 'a JSON null body creates nothing');
+    assert.equal((await w.shares('POST', '', null)).status, 400, 'a JSON null body creates nothing');
 
-    const link = await w.app.request('/api/projects/TASK/files/shares', {
-      method: 'POST',
-      headers: w.admin,
-      body: { attachment_ids: [a] },
-    });
+    const link = await w.shares('POST', '', { attachment_ids: [a] }, w.admin);
     w.sqlite.prepare("UPDATE project_members SET role = 'guest' WHERE user_id = (SELECT id FROM users WHERE user_id = 'sato')").run();
-    assert.equal((await create({ attachment_ids: [a] })).status, 403);
-    assert.equal((await w.app.request('/api/projects/TASK/files/shares', { headers: w.sato })).status, 403);
-    const guestDelete = await w.app.request(`/api/projects/TASK/files/shares/${link.data.link.id}`, { method: 'DELETE', headers: w.sato });
-    assert.equal(guestDelete.status, 403);
+    assert.equal((await w.shares('POST', '', { attachment_ids: [a] })).status, 403);
+    assert.equal((await w.shares()).status, 403);
+    assert.equal((await w.shares('DELETE', `/${link.data.link.id}`)).status, 403);
 
     w.sqlite.prepare("UPDATE projects SET files_enabled = 0 WHERE project_key = 'TASK'").run();
-    const off = await create({ attachment_ids: [a] }, w.admin);
+    const off = await w.shares('POST', '', { attachment_ids: [a] }, w.admin);
     assert.deepEqual([off.status, off.data.error.code], [403, 'FEATURE_DISABLED']);
     const closed = await w.app.request(`/api/share/files/${link.data.token}`);
     assert.deepEqual([closed.status, closed.data.error.code], [404, 'SHARE_NOT_FOUND']);
-    assert.equal(w.sqlite.prepare('SELECT COUNT(*) AS n FROM file_share_links').get()!.n, 1);
+    assert.equal(w.linkCount(), 1);
   });
 
   it('answers 409 and keeps no link when the chosen files are deleted while it is made', async () => {
@@ -156,9 +188,9 @@ describe('file share links', () => {
       if (sql.startsWith('INSERT INTO file_share_links')) w.sqlite.prepare('DELETE FROM attachments WHERE id = ?').run(a);
       return prepare(sql);
     };
-    const res = await w.app.request('/api/projects/TASK/files/shares', { method: 'POST', headers: w.sato, body: { attachment_ids: [a] } });
+    const res = await w.shares('POST', '', { attachment_ids: [a] });
     assert.deepEqual([res.status, res.data.error.code], [409, 'CONFLICT']);
-    assert.equal(w.sqlite.prepare('SELECT COUNT(*) AS n FROM file_share_links').get()!.n, 0);
+    assert.equal(w.linkCount(), 0);
   });
 
   it('shows nothing of a password link until the right password sets its cookie', async () => {
@@ -171,8 +203,11 @@ describe('file share links', () => {
     assert.equal((await link.get(`/items/${a}`)).status, 401);
     const wrong = await link.unlock('wrong password');
     assert.deepEqual([wrong.status, wrong.data.error.code, wrong.headers.get('Set-Cookie')], [401, 'INVALID_PASSWORD', null]);
-    const nullBody = await w.app.request(`${link.base}/unlock`, { method: 'POST', body: null });
-    assert.equal(nullBody.status, 401, 'a JSON null body is no password');
+    assert.equal(
+      (await w.app.request(`${link.base}/unlock`, { method: 'POST', body: null })).status,
+      401,
+      'a JSON null body is no password'
+    );
 
     const right = await link.unlock(PASSWORD);
     assert.equal(right.status, 200);
@@ -236,6 +271,7 @@ describe('file share links', () => {
     const link = await w.shared({ attachment_ids: [a, b] });
 
     assert.equal((await link.get(`/items/${outside}`)).status, 404);
+    assert.equal((await link.get('/items/not-an-id')).status, 404);
     assert.equal((await w.app.request(`/api/attachments/${b}`, { method: 'DELETE', headers: w.admin })).status, 200);
     assert.deepEqual(
       (await link.get()).data.files.map((f: { id: number }) => f.id),
@@ -243,14 +279,10 @@ describe('file share links', () => {
     );
     assert.equal((await link.get(`/items/${b}`)).status, 404);
 
-    const viaOther = await w.app.request(`/api/projects/WEB/files/shares/${link.link.id}`, { method: 'DELETE', headers: w.admin });
-    assert.equal(viaOther.status, 404);
-    const removed = await w.app.request(`/api/projects/TASK/files/shares/${link.link.id}`, { method: 'DELETE', headers: w.sato });
-    assert.equal(removed.status, 200);
-    assert.equal(
-      (await w.app.request(`/api/projects/TASK/files/shares/${link.link.id}`, { method: 'DELETE', headers: w.sato })).status,
-      404
-    );
+    assert.equal((await w.shares('DELETE', '/not-an-id')).status, 404);
+    assert.equal((await w.shares('DELETE', `/${link.link.id}`, undefined, w.admin, 'WEB')).status, 404);
+    assert.equal((await w.shares('DELETE', `/${link.link.id}`)).status, 200);
+    assert.equal((await w.shares('DELETE', `/${link.link.id}`)).status, 404);
     for (const path of ['', `/items/${a}`]) {
       const gone = await link.get(path);
       assert.deepEqual([gone.status, gone.data.error.code], [404, 'SHARE_NOT_FOUND'], path);

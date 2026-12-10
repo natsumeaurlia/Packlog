@@ -314,9 +314,10 @@ describe('tasklog deploy', () => {
       const run = await deploy(['--yes'], { wrangler: { ...stopped(), [VIEW_COMMAND]: view(TASKLOG_BINDINGS, tag) } });
 
       assert.equal(run.code, 1);
-      assert.match(
+      // It cannot see whether the bucket holds files, or what else uses it: a clone can deploy onto a bucket in use.
+      assert.equal(
         run.err,
-        /Worker「tasklog」は D1 が空で、このコマンドで作ったか確認できないため中止しました。.*Worker「tasklog」と R2「bucket-in-use」、D1（ID: db-in-use）を削除して再実行し、.*--name/
+        'エラー: Worker「tasklog」は D1 が空で、このコマンドで作ったか確認できないため中止しました。初回デプロイが途中で止まったものなら、R2 が空で R2 と D1 をほかの Worker が使っていないことを確かめてから、Worker「tasklog」、R2「bucket-in-use」、D1（ID: db-in-use）を削除して再実行してください。別のアプリなら --name で別の名前を指定してください'
       );
       assert.equal(run.calls.at(-1)!.command, TABLES_COMMAND);
     }
@@ -324,7 +325,7 @@ describe('tasklog deploy', () => {
     // A bucket is deleted by its name and its jurisdiction. The name alone would be another bucket.
     const kept = TASKLOG_BINDINGS.map((binding) => (binding.name === 'STORAGE' ? { ...binding, jurisdiction: 'eu' } : binding));
     const run = await deploy(['--yes'], { wrangler: { ...stopped(), [VIEW_COMMAND]: view(kept) } });
-    assert.match(run.err, /Worker「tasklog」と R2「bucket-in-use」（jurisdiction: eu）、D1（ID: db-in-use）を削除して再実行し/);
+    assert.match(run.err, /Worker「tasklog」、R2「bucket-in-use」（jurisdiction: eu）、D1（ID: db-in-use）を削除して再実行して/);
   });
 
   it('points at what wrangler printed when the report names no address', async () => {

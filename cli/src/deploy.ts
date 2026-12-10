@@ -251,7 +251,7 @@ function fetchPlan(job: Job, tag: unknown, { databaseId, bucketName, jurisdictio
   }
   if (tag !== TAG) {
     throw new Stop(
-      `Worker「${name}」は D1 が空で、このコマンドで作ったか確認できないため中止しました。Tasklog の初回デプロイが途中で止まったものなら、Worker「${name}」と R2「${bucketName}」${jurisdiction ? `（jurisdiction: ${jurisdiction}）` : ''}、D1（ID: ${databaseId}）を削除して再実行し、別のアプリなら --name で別の名前を指定してください`
+      `Worker「${name}」は D1 が空で、このコマンドで作ったか確認できないため中止しました。初回デプロイが途中で止まったものなら、R2 が空で R2 と D1 をほかの Worker が使っていないことを確かめてから、Worker「${name}」、R2「${bucketName}」${jurisdiction ? `（jurisdiction: ${jurisdiction}）` : ''}、D1（ID: ${databaseId}）を削除して再実行してください。別のアプリなら --name で別の名前を指定してください`
     );
   }
   // Migrating comes after `wrangler deploy`, so a database with the record has its address and its schedule already.

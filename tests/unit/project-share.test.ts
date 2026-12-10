@@ -1,4 +1,4 @@
-import { describe, it, setSystemTime } from 'bun:test';
+import { describe, it, setSystemTime, spyOn } from 'bun:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { sha256Hex } from '../../server/auth.ts';
@@ -304,7 +304,9 @@ describe('project share links', () => {
         await w.app.request('/api/projects/TASK/files/upload', { method: 'POST', headers: w.admin, body: form })
       ).data.attachment.id;
     }
-    for (const name of ['noted', 'both', 'quotedByOthers', 'addedByEdit', 'described']) files[name] = await upload(w.admin, true);
+    for (const name of ['noted', 'both', 'quotedByOthers', 'addedByEdit', 'described', 'quotedElsewhere']) {
+      files[name] = await upload(w.admin, true);
+    }
     files.publicQuoted = await upload(w.admin, false);
     const note = await comment(w.admin, `note ${md(files.noted)}`, true);
     const noteUrl = `/api/issues/TASK-1/comments/${note}`;
@@ -316,6 +318,7 @@ describe('project share links', () => {
     const later = await comment(w.admin, 'public, file added later');
     await w.adminCall('PATCH', `/api/issues/TASK-1/comments/${later}`, { content: `public ${md(files.addedByEdit)}` });
     await w.adminCall('PATCH', '/api/issues/TASK-1', { description: `spec ${md(files.described)}` });
+    await w.adminCall('POST', '/api/issues/TASK-2/comments', { content: `see ${md(files.quotedElsewhere)}` });
     const guestOwn = await upload(w.as('suzuki'), true);
 
     const seen = async (call: (url: string) => Promise<{ status: number; data: any }>) => {
@@ -340,6 +343,7 @@ describe('project share links', () => {
       'quotedByOthers',
       'addedByEdit',
       'described',
+      'quotedElsewhere',
       'publicQuoted',
       'guestOwn',
     ];
@@ -422,13 +426,15 @@ describe('project share links', () => {
     const w = await setup();
     const issue_id = w.one<{ id: number }>("SELECT id FROM issues WHERE issue_key = 'TASK-1'").id;
     const ids: Record<string, number> = {};
-    for (const name of ['noted', 'padded', 'suffixed', 'othersNote', 'alsoPublic', 'described', 'nowhere', 'uploaderDeleted']) {
+    const names = ['noted', 'padded', 'suffixed', 'othersNote', 'alsoPublic', 'described', 'nowhere', 'uploaderDeleted'];
+    for (const name of [...names, 'quotedElsewhere', 'describedElsewhere', 'quotedInWeb']) {
       ids[name] = (
         await w.adminCall('POST', '/api/projects/TASK/files/upload', { filename: `${name}.txt`, content_base64: 'eA==', issue_id })
       ).data.attachment.id;
     }
     const url = (id: number | string) => `/api/attachments/${id}/download`;
-    const note = [url(ids.noted), url(`000${ids.padded}`), url(`9${ids.suffixed}`), url(ids.alsoPublic), url(ids.described)].join(' ');
+    const notedIds = [ids.noted, `000${ids.padded}`, `9${ids.suffixed}`, ids.alsoPublic, ids.described];
+    const note = [...notedIds, ids.quotedElsewhere, ids.describedElsewhere, ids.quotedInWeb].map(url).join(' ');
     await w.adminCall('POST', '/api/issues/TASK-1/comments', { content: note, is_internal: true });
     await w.app.request('/api/issues/TASK-1/comments', {
       method: 'POST',
@@ -437,6 +443,9 @@ describe('project share links', () => {
     });
     await w.adminCall('POST', '/api/issues/TASK-1/comments', { content: url(ids.alsoPublic) });
     await w.adminCall('PATCH', '/api/issues/TASK-1', { description: url(ids.described) });
+    await w.adminCall('POST', '/api/issues/TASK-2/comments', { content: url(ids.quotedElsewhere) });
+    await w.adminCall('PATCH', '/api/issues/TASK-2', { description: url(ids.describedElsewhere) });
+    await w.adminCall('POST', '/api/issues/WEB-1/comments', { content: url(ids.quotedInWeb) });
     const gone = await w.adminCall('POST', '/api/issues/TASK-1/comments', { content: url(ids.uploaderDeleted), is_internal: true });
     w.sqlite.prepare('UPDATE attachments SET uploaded_by = NULL WHERE id = ?').run(ids.uploaderDeleted);
     w.sqlite.prepare('UPDATE issue_comments SET created_by = NULL WHERE id = ?').run(gone.data.commentId);
@@ -452,7 +461,26 @@ describe('project share links', () => {
       described: 0,
       nowhere: 0,
       uploaderDeleted: 1,
+      quotedElsewhere: 0,
+      describedElsewhere: 0,
+      quotedInWeb: 1,
     });
+  });
+
+  it('leaves a file internal when the comment that makes it public is not stored', async () => {
+    const w = await setup();
+    const issue_id = w.one<{ id: number }>("SELECT id FROM issues WHERE issue_key = 'TASK-1'").id;
+    const file = { filename: 'f.txt', content_base64: 'eA==', issue_id, is_internal: true };
+    const { id } = (await w.adminCall('POST', '/api/projects/TASK/files/upload', file)).data.attachment;
+    w.sqlite.exec("CREATE TRIGGER no_comment BEFORE INSERT ON issue_comments BEGIN SELECT RAISE(ABORT, 'no comment'); END");
+    const quiet = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const res = await w.adminCall('POST', '/api/issues/TASK-1/comments', { content: `/api/attachments/${id}/download` });
+      assert.equal(res.status, 500);
+    } finally {
+      quiet.mockRestore();
+    }
+    assert.equal(w.one<{ is_internal: number }>('SELECT is_internal FROM attachments WHERE id = ?', id).is_internal, 1);
   });
 
   it('never opens settings, members, integrations, keys, exports or imports', async () => {

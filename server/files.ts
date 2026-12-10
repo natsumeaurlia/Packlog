@@ -49,13 +49,13 @@ export function normalizeFolder(p: unknown): string {
 
 const attachmentIds = (text: string) => [...new Set([...text.matchAll(/\/api\/attachments\/(\d+)\/download/g)].map((m) => Number(m[1])))];
 
-/** Makes the files of the issue that `userId` uploaded and has now put in public `text` visible to every reader. */
-export async function publishAttachments(db: D1Database, issueId: number, userId: number, text: string): Promise<void> {
+/** Makes the files of the project that `userId` uploaded and has now put in public `text` visible to every reader. */
+export async function publishAttachments(db: D1Database, projectId: number, userId: number, text: string): Promise<void> {
   const ids = attachmentIds(text);
   if (ids.length === 0) return;
   await db
-    .prepare('UPDATE attachments SET is_internal = 0 WHERE issue_id = ? AND uploaded_by = ? AND id IN (SELECT value FROM json_each(?))')
-    .bind(issueId, userId, JSON.stringify(ids))
+    .prepare('UPDATE attachments SET is_internal = 0 WHERE project_id = ? AND uploaded_by = ? AND id IN (SELECT value FROM json_each(?))')
+    .bind(projectId, userId, JSON.stringify(ids))
     .run();
 }
 

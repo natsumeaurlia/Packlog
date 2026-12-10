@@ -18,7 +18,8 @@ UPDATE attachments SET is_internal = 1
    AND EXISTS (SELECT 1 FROM issue_comments c WHERE c.issue_id = attachments.issue_id AND c.is_internal = 1
                 AND c.created_by IS attachments.uploaded_by
                 AND instr(c.content, '/api/attachments/' || attachments.id || '/download') > 0)
-   AND NOT EXISTS (SELECT 1 FROM issue_comments c WHERE c.issue_id = attachments.issue_id AND c.is_internal = 0
+   AND NOT EXISTS (SELECT 1 FROM issue_comments c JOIN issues i ON i.id = c.issue_id
+                    WHERE i.project_id = attachments.project_id AND c.is_internal = 0
                     AND instr(c.content, '/api/attachments/' || attachments.id || '/download') > 0)
-   AND NOT EXISTS (SELECT 1 FROM issues i WHERE i.id = attachments.issue_id
+   AND NOT EXISTS (SELECT 1 FROM issues i WHERE i.project_id = attachments.project_id
                     AND instr(COALESCE(i.description, ''), '/api/attachments/' || attachments.id || '/download') > 0);

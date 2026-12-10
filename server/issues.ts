@@ -1,3 +1,4 @@
+import { and, eq, sql } from 'drizzle-orm';
 import type { CloudContext } from 'void';
 import {
   buildPeopleSyncStatements,
@@ -18,8 +19,10 @@ import type { BackgroundContext } from './db.ts';
 import { claimInlineAttachments } from './files.ts';
 import { reindexIssue, touchIssueSearchUpdatedAt, upsertSearchIndex } from './jp-search.ts';
 import { gatherIssueParticipants } from './notification-prefs.ts';
+import { orm } from './orm.ts';
 import { isGuestRole, isProjectGuest, parseBoolFlag, projectRole } from './projects.ts';
-import { DATE_TIME_PAIRS, normalizeIssueDate, resolveTimes } from './time-of-day.ts';
+import { issues } from './schema.ts';
+import { DATE_TIME_PAIRS, resolveTimes } from './time-of-day.ts';
 import type { TimeField } from './time-of-day.ts';
 import { dispatchProjectWebhooks } from './webhooks.ts';
 import type {
@@ -380,8 +383,7 @@ export async function applyIssueUpdate(
     if (parentError) return { error: parentError, issue: null, changeLog: null, commentId: null };
   }
 
-  const updates: string[] = [];
-  const vals: unknown[] = [];
+  const set: Partial<IssueRow> = {};
   const pendingChanges: {
     field: keyof IssueRow;
     label: string;
@@ -403,39 +405,25 @@ export async function applyIssueUpdate(
     const normNew = newVal === '' ? null : newVal;
     const normOld = rawOld === '' ? null : rawOld;
     if (String(normNew ?? '') !== String(normOld ?? '')) {
-      updates.push(`${field} = ?`);
-      vals.push(storeVal);
+      Object.assign(set, { [field]: storeVal });
       pendingChanges.push({ field, label, oldVal: normOld, newVal: normNew, ...opts });
     }
   };
 
-  const normalizedDates: RequestBody = {};
-  for (const { date } of DATE_TIME_PAIRS) {
-    if (body[date] !== undefined) normalizedDates[date] = normalizeIssueDate(body[date]);
-  }
-  const times = resolveTimes(issue, { ...body, ...normalizedDates });
+  const times = resolveTimes(issue, body);
   if (times.error !== null) {
     return { error: times.error.message, status: 400, code: times.error.code, issue: null, changeLog: null, commentId: null };
   }
-  for (const { date, time } of DATE_TIME_PAIRS) {
-    if (body[date] === undefined && times.value[time]) {
-      const clean = normalizeIssueDate(issue[date]);
-      if (clean !== issue[date]) normalizedDates[date] = clean;
-    }
-  }
-  const textBody: RequestBody = { ...body, ...normalizedDates, ...times.value };
+  const textBody: RequestBody = { ...body, ...times.value };
   for (const { field, label } of TEXT_FIELD_SPECS) {
     if (textBody[field] !== undefined) stageChange(field, label, textBody[field], String(textBody[field] || ''));
   }
-  // Guard concurrent edits: check any touched date/time pair against the read row so stale updates cannot commit.
-  const pairGuards: string[] = [];
-  const pairBinds: string[] = [];
-  for (const { date, time } of DATE_TIME_PAIRS) {
-    if (body[date] !== undefined || body[time] !== undefined) {
-      pairGuards.push(`COALESCE(${date}, '') = ? AND ${time} = ?`);
-      pairBinds.push(String(issue[date] || ''), String(issue[time] || ''));
-    }
-  }
+  // The times were checked against the dates as read. Another request may have changed the other half of a pair since,
+  // which would leave a time without its date, so a pair is written only while it is still as read.
+  const pairsAsRead = DATE_TIME_PAIRS.filter(({ date, time }) => date in set || time in set).flatMap(({ date, time }) => [
+    sql`${issues[date]} IS ${issue[date]}`,
+    eq(issues[time], issue[time]),
+  ]);
   for (const { field, label, table } of FK_FIELD_SPECS) {
     if (body[field] !== undefined) {
       const n = body[field] ? Number(body[field]) : null;
@@ -461,8 +449,7 @@ export async function applyIssueUpdate(
   const ballChanged = people.ballHolderId !== undefined && currentPeople.ballHolderId !== people.ballHolderId;
   const nextPrimaryAssigneeId = nextAssigneeIds[0] ?? null;
   if (people.assigneeIds !== undefined && nextPrimaryAssigneeId !== issue.assignee_id) {
-    updates.push('assignee_id = ?');
-    vals.push(nextPrimaryAssigneeId);
+    set.assignee_id = nextPrimaryAssigneeId;
   }
 
   const extraCustomLogs: ChangeLogEntry[] = [];
@@ -478,8 +465,7 @@ export async function applyIssueUpdate(
       }
     }
     if (JSON.stringify(merged.values) !== JSON.stringify(current)) {
-      updates.push('custom_fields_json = ?');
-      vals.push(JSON.stringify(merged.values));
+      set.custom_fields_json = JSON.stringify(merged.values);
     }
   }
 
@@ -558,22 +544,15 @@ export async function applyIssueUpdate(
 
   const now = nextUpdatedAt(issue.updated_at);
   let updated: IssueRow = issue;
-  const guardWhere = ['id = ?'];
-  const guardVals: unknown[] = [issue.id];
-  if (expectedUpdatedAt !== null) {
-    guardWhere.push('updated_at = ?');
-    guardVals.push(expectedUpdatedAt);
-  }
-  if (pairGuards.length > 0) {
-    guardWhere.push(...pairGuards);
-    guardVals.push(...pairBinds);
-  }
-  if (updates.length > 0 || peopleChanged) {
-    updates.push('updated_by = ?', 'updated_at = ?');
-    vals.push(user.id, now, ...guardVals);
-    const saved = await env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} WHERE ${guardWhere.join(' AND ')} RETURNING *`)
-      .bind(...vals)
-      .first<IssueRow>();
+  if (Object.keys(set).length > 0 || peopleChanged) {
+    const written = await orm(env.DB)
+      .update(issues)
+      .set({ ...set, updated_by: user.id, updated_at: now })
+      .where(
+        and(eq(issues.id, issue.id), expectedUpdatedAt !== null ? eq(issues.updated_at, expectedUpdatedAt) : undefined, ...pairsAsRead)
+      )
+      .returning();
+    const saved = written.at(0);
     if (!saved) {
       const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
       return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
@@ -590,15 +569,6 @@ export async function applyIssueUpdate(
       now
     );
     if (peopleStmts.length > 0) await env.DB.batch(peopleStmts);
-  } else if (expectedUpdatedAt !== null || pairGuards.length > 0) {
-    const matched = await env.DB.prepare(`SELECT * FROM issues WHERE ${guardWhere.join(' AND ')}`)
-      .bind(...guardVals)
-      .first<IssueRow>();
-    if (!matched) {
-      const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
-      return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
-    }
-    updated = matched;
   }
   if (body.description !== undefined) {
     await claimInlineAttachments(env.DB, {
@@ -702,7 +672,7 @@ export async function applyIssueUpdate(
   const textChanged = body.summary !== undefined || body.description !== undefined || Boolean(commentText);
   if (textChanged) {
     await reindexIssue(env.DB, issue.id);
-  } else if (updates.length > 0) {
+  } else if (updated !== issue) {
     await touchIssueSearchUpdatedAt(env.DB, issue.id, now);
   }
 
@@ -756,41 +726,33 @@ export async function createIssue(
 
   const issueKey = `${project.project_key}-${nextSeq}`;
   const hours = (v: unknown) => (v !== '' && v != null ? Number(v) : null);
-  const created = (await env.DB.prepare(
-    `INSERT INTO issues (
-      project_id, key_id, issue_key, parent_issue_id, issue_type_id, summary, description,
-      status_id, priority_id, assignee_id, category_id, milestone_id,
-      start_date, due_date, start_time, due_time, estimated_hours, actual_hours, custom_fields_json,
-      created_by, updated_by, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    RETURNING *`
-  )
-    .bind(
-      project.id,
-      nextSeq,
-      issueKey,
-      body.parent_issue_id ? Number(body.parent_issue_id) : null,
-      issueTypeId,
+  const [created] = await orm(env.DB)
+    .insert(issues)
+    .values({
+      project_id: project.id,
+      key_id: nextSeq,
+      issue_key: issueKey,
+      parent_issue_id: body.parent_issue_id ? Number(body.parent_issue_id) : null,
+      issue_type_id: issueTypeId,
       summary,
       description,
-      statusId,
-      body.priority_id ? Number(body.priority_id) : 3,
-      primaryAssigneeId,
-      body.category_id ? Number(body.category_id) : null,
-      body.milestone_id ? Number(body.milestone_id) : null,
-      normalizeIssueDate(body.start_date),
-      normalizeIssueDate(body.due_date),
-      times.start_time ?? '',
-      times.due_time ?? '',
-      hours(body.estimated_hours),
-      hours(body.actual_hours),
-      JSON.stringify(customFields),
-      user.id,
-      user.id,
-      now,
-      now
-    )
-    .first<IssueRow>())!;
+      status_id: statusId,
+      priority_id: body.priority_id ? Number(body.priority_id) : 3,
+      assignee_id: primaryAssigneeId,
+      category_id: body.category_id ? Number(body.category_id) : null,
+      milestone_id: body.milestone_id ? Number(body.milestone_id) : null,
+      start_date: String(body.start_date || ''),
+      due_date: String(body.due_date || ''),
+      ...times,
+      estimated_hours: hours(body.estimated_hours),
+      actual_hours: hours(body.actual_hours),
+      custom_fields_json: JSON.stringify(customFields),
+      created_by: user.id,
+      updated_by: user.id,
+      created_at: now,
+      updated_at: now,
+    })
+    .returning();
 
   const issueId = created.id;
   const syncStmts = buildPeopleSyncStatements(

@@ -7,17 +7,38 @@ import {
   draftBannerHtml,
   draftStatusHtml,
   draftStore,
-  issueEditDescPatchScope,
-  issueEditDraftScope,
-  loadIssueEditDraft,
   setDraftStatus,
   type DraftRecord,
   type DraftSession,
-  type IssueEditDraft,
 } from '../drafts.ts';
 import { bindMarkdownToolbar, bindNotifyChips, renderMarkdownToolbarHtml, renderNotifyChipsHtml } from '../markdown.ts';
 import { mountPeoplePicker, resolveIssueAssignees, resolveIssueReviewers } from './assignee-ui.ts';
 import { customFieldRowsHtml, takeCustomFieldValues } from './custom-fields.ts';
+
+interface IssueFormDraft {
+  summary?: string;
+  description?: string;
+  issue_type_id?: string;
+  status_id?: string;
+  priority_id?: string;
+  assignee_id?: string;
+  assignee_ids?: number[];
+  reviewer_ids?: number[];
+  ball_holder_id?: string;
+  category_id?: string;
+  milestone_id?: string;
+  start_date?: string;
+  due_date?: string;
+  start_time?: string;
+  due_time?: string;
+  estimated_hours?: string;
+  actual_hours?: string;
+  parent_issue_id?: string;
+  parent_label?: string;
+  related_issue_keys?: string[];
+  notify_user_ids?: number[];
+  custom_fields?: Record<string, string>;
+}
 
 function normalizeCustomFields(raw: Record<string, unknown> | null | undefined): Record<string, string> {
   const out: Record<string, string> = {};
@@ -38,7 +59,7 @@ function sameNumberList(a: readonly number[], b: readonly number[]): boolean {
   return sa.length === sb.length && sa.every((item, idx) => item === sb[idx]);
 }
 
-function isIssueDraftDirty(current: Required<IssueEditDraft>, base: Required<IssueEditDraft>): boolean {
+function isIssueDraftDirty(current: Required<IssueFormDraft>, base: Required<IssueFormDraft>): boolean {
   return (
     current.summary !== base.summary ||
     current.description !== base.description ||
@@ -73,7 +94,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
   const pendingFiles: File[] = [];
   const templates = meta.templates || [];
   let draftSession: DraftSession | null = null;
-  let restoredDraft: DraftRecord<IssueEditDraft> | null = null;
+  let restoredDraft: DraftRecord<IssueFormDraft> | null = null;
   let serverChangedSinceDraft = false;
   let lockUpdatedAt: string | undefined;
 
@@ -86,9 +107,9 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
 
   await fetchExisting();
 
-  const draftScope = existing ? issueEditDraftScope(existing.issue_key) : `issue-new:${projectKey}`;
+  const draftScope = existing ? `issue-edit:${existing.issue_key}` : `issue-new:${projectKey}`;
 
-  function buildBaseValues(): Required<IssueEditDraft> {
+  function buildBaseValues(): Required<IssueFormDraft> {
     const parentId = String(sp.get('parentId') || existing?.parent_issue_id || '');
     const parentLabel = existingParent ? `${existingParent.issue_key} ${existingParent.summary}` : parentId ? `#${parentId}` : '';
     const statusId = String(sp.get('statusId') || existing?.status_id || meta.statuses[0]?.id || '');
@@ -107,8 +128,8 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
       ball_holder_id: existing?.ball_holder_id != null ? String(existing.ball_holder_id) : '',
       category_id: existing?.category_id != null ? String(existing.category_id) : '',
       milestone_id: existing?.milestone_id != null ? String(existing.milestone_id) : '',
-      start_date: String(existing?.start_date || '').trim(),
-      due_date: String(existing?.due_date || '').trim(),
+      start_date: String(existing?.start_date || ''),
+      due_date: String(existing?.due_date || ''),
       start_time: String(existing?.start_time || ''),
       due_time: String(existing?.due_time || ''),
       estimated_hours: existing?.estimated_hours != null ? String(existing.estimated_hours) : '',
@@ -122,14 +143,12 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
   }
 
   let baseValues = buildBaseValues();
-  let initialValues: Required<IssueEditDraft> = { ...baseValues };
+  let initialValues: Required<IssueFormDraft> = { ...baseValues };
   lockUpdatedAt = existing?.updated_at;
 
-  const savedDraft = existing
-    ? await loadIssueEditDraft(userId, existing.issue_key)
-    : await draftStore.load<IssueEditDraft>(userId, draftScope);
+  const savedDraft = await draftStore.load<IssueFormDraft>(userId, draftScope);
   if (savedDraft) {
-    const merged: Required<IssueEditDraft> = {
+    const merged: Required<IssueFormDraft> = {
       ...baseValues,
       ...savedDraft.data,
       assignee_ids: Array.isArray(savedDraft.data.assignee_ids) ? savedDraft.data.assignee_ids : baseValues.assignee_ids,
@@ -205,14 +224,9 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
     ];
   }
 
-  const clearFormDraft = async () => {
-    await draftStore.clear(userId, draftScope);
-    if (existing) await draftStore.clear(userId, issueEditDescPatchScope(existing.issue_key));
-  };
-
   async function resetToLatestServer(): Promise<void> {
     draftSession?.dispose();
-    await clearFormDraft();
+    await draftStore.clear(userId, draftScope);
     await fetchExisting();
     restoredDraft = null;
     serverChangedSinceDraft = false;
@@ -448,7 +462,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
     });
     bindNotifyChips(notifyHost, notifyUserIds);
 
-    const readFormDraft = (): Required<IssueEditDraft> => {
+    const readFormDraft = (): Required<IssueFormDraft> => {
       const raw: Record<string, unknown> = Object.fromEntries(new FormData(form).entries());
       const customFields = normalizeCustomFields(takeCustomFieldValues(raw));
       return {
@@ -477,7 +491,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
       };
     };
 
-    const session = createDraftSession<Required<IssueEditDraft>>({
+    const session = createDraftSession<Required<IssueFormDraft>>({
       userId,
       scope: draftScope,
       getData: readFormDraft,
@@ -765,7 +779,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
         try {
           const res = await api(`/api/issues/${encodeURIComponent(existing.issue_key)}`, { method: 'PATCH', body });
           session.dispose();
-          await clearFormDraft();
+          await draftStore.clear(userId, draftScope);
           await addRelations(existing.issue_key);
           toast(res.commentId ? `${existing.issue_key} を更新しました` : '変更はありません');
           navigate(`/view/${existing.issue_key}`);

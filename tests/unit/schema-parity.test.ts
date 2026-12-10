@@ -59,7 +59,7 @@ test('every Drizzle table matches the migrated database column for column', () =
       type: UNCONVERTED[c.type],
       notNull: c.pk && singlePk ? null : !!c.notnull,
       pk: c.pk,
-      default: c.dflt_value === null || DEFAULT_DEPENDS_ON_DB_AGE.has(`${name}.${c.name}`) ? null : unwrap(c.dflt_value),
+      default: [null, 'NULL'].includes(c.dflt_value) || DEFAULT_DEPENDS_ON_DB_AGE.has(`${name}.${c.name}`) ? null : unwrap(c.dflt_value!),
     }));
     expect({ table: name, columns: declared }).toEqual({ table: name, columns: actual });
   }

@@ -1,55 +1,43 @@
-import * as v from 'valibot';
-
 export type TimeField = 'start_time' | 'due_time';
-type Checked<T> = { error: { code: 'INVALID_TIME' | 'TIME_WITHOUT_DATE'; message: string }; value?: undefined } | { error: null; value: T };
+type Resolved =
+  | { error: { code: 'INVALID_TIME' | 'TIME_WITHOUT_DATE'; message: string }; value?: undefined }
+  | { error: null; value: Partial<Record<TimeField, string>> };
 
 export const DATE_TIME_PAIRS = [
   { date: 'start_date', time: 'start_time', label: '開始' },
   { date: 'due_date', time: 'due_time', label: '期限' },
 ] as const;
 
-export const CSV_TIME_COLUMNS = { startTime: ['開始時刻', 'Start Time', 'start_time'], dueTime: ['期限時刻', 'Due Time', 'due_time'] };
-
-/** Orders due times within a date so empty due times sort last regardless of direction. */
+/** A due date without a time sorts after the timed ones of its day, whichever the direction. */
 export const dueTimeOrderSql = (dir: 'ASC' | 'DESC') => `(i.due_time = '') ASC, i.due_time ${dir}`;
 
-function isCalendarDate(raw: string): boolean {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
-  if (!m) return false;
-  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  if (year === 0) return false;
-  const d = new Date(0);
-  d.setUTCFullYear(year, month - 1, day);
-  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+export const isTimeOfDay = (value: unknown): value is string => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+
+/** A day that exists, as `YYYY-MM-DD`: the only kind of date that can carry a time. */
+export function isIssueDate(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return false;
+  const ms = Date.parse(raw);
+  return !Number.isNaN(ms) && new Date(ms).toISOString().startsWith(raw);
 }
 
-const DateSchema = v.pipe(v.string(), v.trim(), v.regex(/^\d{4}-\d{2}-\d{2}$/), v.check(isCalendarDate));
-const TimeSchema = v.pipe(v.string(), v.regex(/^([01]\d|2[0-3]):[0-5]\d$/));
-const ClearOrTime = v.union([v.literal(''), v.null(), TimeSchema]);
-
-export const normalizeIssueDate = (raw: unknown): string => (typeof raw === 'string' ? raw.trim() : '');
-export const isIssueDate = (raw: unknown): raw is string => v.is(DateSchema, raw);
-export const isTimeOfDay = (value: unknown): value is string => v.is(TimeSchema, value);
-
-/** Resolves `start_time`/`due_time` changes, rejecting invalid times or times without a valid date. */
+/** The times to store once `body` is applied to `current`: a time needs its date, and goes when the date is emptied. */
 export function resolveTimes(
-  current: Partial<Record<'start_date' | 'due_date' | TimeField, unknown>>,
+  current: Partial<Record<'start_date' | 'due_date' | TimeField, string | null>>,
   body: Record<string, unknown>
-): Checked<Partial<Record<TimeField, string>>> {
-  const changes: Partial<Record<TimeField, string>> = {};
+): Resolved {
+  const value: Partial<Record<TimeField, string>> = {};
   for (const { date, time, label } of DATE_TIME_PAIRS) {
     if (body[date] === undefined && body[time] === undefined) continue;
-    const parsed = body[time] === undefined ? undefined : v.safeParse(ClearOrTime, body[time]);
-    if (parsed && !parsed.success)
+    const asked = body[time] === null ? '' : body[time];
+    if (asked !== undefined && asked !== '' && !isTimeOfDay(asked)) {
       return { error: { code: 'INVALID_TIME', message: '時刻は HH:MM の形式で入力してください（例: 09:30）' } };
-    const nextTime = parsed ? (parsed.output ?? '') : undefined;
-    const nextDate = body[date] !== undefined ? body[date] : current[date];
-    if (!isIssueDate(nextDate)) {
-      const emptyDate = !normalizeIssueDate(nextDate);
-      const resultingTime = emptyDate ? nextTime : (nextTime ?? (isTimeOfDay(current[time]) ? current[time] : undefined));
-      if (resultingTime) return { error: { code: 'TIME_WITHOUT_DATE', message: `${label}時刻を付けるには${label}日を入力してください` } };
-      if (emptyDate || nextTime !== undefined) changes[time] = '';
-    } else if (nextTime !== undefined) changes[time] = nextTime;
+    }
+    const nextDate = String((body[date] !== undefined ? body[date] : current[date]) || '');
+    const nextTime = asked !== undefined ? String(asked) : nextDate ? current[time] || '' : '';
+    if (nextTime && !isIssueDate(nextDate)) {
+      return { error: { code: 'TIME_WITHOUT_DATE', message: `${label}時刻を付けるには${label}日を入力してください` } };
+    }
+    value[time] = nextTime;
   }
-  return { error: null, value: changes };
+  return { error: null, value };
 }

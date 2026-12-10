@@ -6,7 +6,6 @@ import { csvEscape, error, json } from '#server/http.ts';
 import { PRIORITY_MAP, RESOLUTION_MAP } from '#server/issues.ts';
 import { buildFtsQuery, containsLikePattern, ensureSearchIndexBackfilled } from '#server/jp-search.ts';
 import { visibleInternalSql, visibleProjects } from '#server/projects.ts';
-import { CSV_TIME_COLUMNS } from '#server/time-of-day.ts';
 import type { AuthUser, IssueRow } from '#server/types.ts';
 
 type SqlValue = string | number;
@@ -378,7 +377,7 @@ function pageSortJoins(filter: SearchFilter, sort: string): string {
 }
 
 function csvDate(value: string | null): string {
-  return (value || '').trim().slice(0, 10).replace(/-/g, '/');
+  return (value || '').slice(0, 10).replace(/-/g, '/');
 }
 
 /** Every matching issue as CSV, with one column per comment when `withComments` is set. */
@@ -418,16 +417,8 @@ async function csvResponse(
         .bind(...filter.params, ...commentVis.params)
     );
   }
-  stmts.push(
-    db
-      .prepare(`SELECT DISTINCT name FROM custom_fields WHERE project_id IN (SELECT i.project_id ${FROM} WHERE ${filter.where})`)
-      .bind(...filter.params)
-  );
   const batchRes = await db.batch(stmts);
   const issues = batchRes[0].results as (SearchHit & Pick<IssueRow, 'description'>)[];
-  // Avoid colliding with project custom field names on re-import.
-  const fieldNames = new Set((batchRes.at(-1)!.results as { name: string }[]).map((f) => f.name));
-  const [startTime, dueTime] = Object.values(CSV_TIME_COLUMNS).map((names) => names.filter((name) => !fieldNames.has(name)).slice(0, 1));
 
   const commentsByIssue = new Map<number, string[]>();
   if (withComments) {
@@ -460,8 +451,8 @@ async function csvResponse(
     '更新日',
     '親課題',
     ...Array.from({ length: commentColumns }, (_, n) => `コメント${n + 1}`),
-    ...startTime,
-    ...dueTime,
+    '開始時刻',
+    '期限時刻',
   ];
   const rows = issues.map((r) => {
     const comments = commentsByIssue.get(r.id) ?? [];
@@ -486,8 +477,8 @@ async function csvResponse(
       csvDate(r.updated_at),
       r.parent_issue_key ?? '',
       ...Array.from({ length: commentColumns }, (_, n) => comments[n] ?? ''),
-      ...startTime.map(() => r.start_time),
-      ...dueTime.map(() => r.due_time),
+      r.start_time,
+      r.due_time,
     ];
   });
   const body = [header, ...rows].map((cells) => cells.map(csvEscape).join(',')).join('\r\n');

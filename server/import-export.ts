@@ -2,26 +2,8 @@ import { DEFAULT_ISSUE_TYPES, DEFAULT_STATUSES } from './db.ts';
 import { isValidHexColor, nowSql, sanitizeProjectKey } from './http.ts';
 import type { AuthUser, RequestBody, UserRole, UserRow } from './types.ts';
 import { DEFAULT_THEME, isThemeId } from './themes.ts';
-import { isIssueDate, isTimeOfDay, normalizeIssueDate } from './time-of-day.ts';
+import { isIssueDate, isTimeOfDay } from './time-of-day.ts';
 import { AVATAR_COLORS, validEmail } from './users.ts';
-
-export const PROJECT_CSV_FIXED_HEADERS = [
-  'キー',
-  '種別',
-  '件名',
-  '詳細',
-  '状態',
-  '優先度',
-  '担当者',
-  'カテゴリー',
-  'マイルストーン',
-  '開始日',
-  '期限日',
-  '予定時間',
-  '実績時間',
-  '登録日',
-  '更新日',
-] as const;
 
 export interface ImportedProject {
   project: { id: number; project_key: string; name: string };
@@ -362,8 +344,6 @@ export async function importTasklogBundle(
         issueItems.map((item, i) => {
           const { keyId, issueKey } = issueKeys[i];
           const creatorId = author(item.created_by_ref) ?? userId;
-          const startDate = normalizeIssueDate(item.start_date);
-          const dueDate = normalizeIssueDate(item.due_date);
           return db
             .prepare(
               `INSERT INTO issues (
@@ -385,10 +365,10 @@ export async function importTasklogBundle(
               (item.category_name && categoryMap[item.category_name]) || null,
               (item.milestone_name && milestoneMap[item.milestone_name]) || null,
               linked(item.assignee_ref) ?? null,
-              startDate,
-              dueDate,
-              isIssueDate(startDate) && isTimeOfDay(item.start_time) ? item.start_time : '',
-              isIssueDate(dueDate) && isTimeOfDay(item.due_time) ? item.due_time : '',
+              String(item.start_date || ''),
+              String(item.due_date || ''),
+              isIssueDate(item.start_date) && isTimeOfDay(item.start_time) ? item.start_time : '',
+              isIssueDate(item.due_date) && isTimeOfDay(item.due_time) ? item.due_time : '',
               importedHours(item.estimated_hours),
               importedHours(item.actual_hours),
               [0, 1, 2, 3, 4].includes(item.resolution_id) ? item.resolution_id : null,

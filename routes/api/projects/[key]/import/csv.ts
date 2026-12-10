@@ -4,9 +4,8 @@ import { RESOLUTIONS } from '#server/db.ts';
 import { json, error, parseBody, nowSql } from '#server/http.ts';
 import { checkCustomFields, PRIORITY_MAP } from '#server/issues.ts';
 import type { CustomFieldValues } from '#server/issues.ts';
-import { PROJECT_CSV_FIXED_HEADERS } from '#server/import-export.ts';
 import { requireProject } from '#server/projects.ts';
-import { CSV_TIME_COLUMNS, isIssueDate, isTimeOfDay } from '#server/time-of-day.ts';
+import { isIssueDate, isTimeOfDay } from '#server/time-of-day.ts';
 import type { CategoryRow, CustomFieldRow, IssueTypeRow, MilestoneRow, ProjectRow, StatusRow, UserRow } from '#server/types.ts';
 
 function parseCsvRows(text: string): string[][] {
@@ -75,11 +74,10 @@ const COLUMNS = {
 /** `2024/1/5` or `2024-01-05 10:00` as `2024-01-05`; null when the text is not a date. */
 function csvDate(text: string): string | null {
   const m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(text);
-  if (!m) return null;
-  const iso = `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
-  return isIssueDate(iso) ? iso : null;
+  return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : null;
 }
 
+/** `9:30` or `09:30:00` as `09:30`; null when the text is not a time of day. */
 function csvTime(text: string): string | null {
   const m = /^(\d{1,2}):(\d{2})(?::[0-5]\d)?$/.exec(text);
   const time = m ? `${m[1].padStart(2, '0')}:${m[2]}` : '';
@@ -100,30 +98,10 @@ export const POST = defineHandler(async (c) => {
   if (rows.length < 2) return error('CSVにデータ行がありません', 400);
 
   const header = rows[0].map((h) => h.trim());
-  const projectExport =
-    header.length >= PROJECT_CSV_FIXED_HEADERS.length && PROJECT_CSV_FIXED_HEADERS.every((name, idx) => header[idx] === name);
-  const col: Record<keyof typeof COLUMNS, number> = projectExport
-    ? {
-        key: 0,
-        type: 1,
-        summary: 2,
-        description: 3,
-        status: 4,
-        priority: 5,
-        resolution: -1,
-        assignee: 6,
-        category: 7,
-        milestone: 8,
-        start: 9,
-        due: 10,
-        estimated: 11,
-        actual: 12,
-        parent: -1,
-      }
-    : (Object.fromEntries(Object.entries(COLUMNS).map(([k, names]) => [k, header.findIndex((h) => names.includes(h))])) as Record<
-        keyof typeof COLUMNS,
-        number
-      >);
+  const col = Object.fromEntries(Object.entries(COLUMNS).map(([k, names]) => [k, header.findIndex((h) => names.includes(h))])) as Record<
+    keyof typeof COLUMNS,
+    number
+  >;
   if (col.summary === -1) return error('CSVに「件名」または「Summary」列が必要です', 400);
 
   const db = env.DB;
@@ -156,27 +134,11 @@ export const POST = defineHandler(async (c) => {
     ['Low', 4],
   ]);
   const resolutionIds = new Map(RESOLUTIONS.map((r) => [r.name, r.id]));
-  // Project exports emit fixed positions (including read-only 登録日/更新日 and no 親課題/完了理由) before custom fields.
-  const usedCols = new Set(projectExport ? PROJECT_CSV_FIXED_HEADERS.map((_, idx) => idx) : Object.values(col).filter((i) => i !== -1));
-  const fieldColumns = cfRows.flatMap((field) => {
-    const at = header.findIndex((h, i) => h === field.name && !usedCols.has(i));
-    if (at === -1) return [];
-    usedCols.add(at);
-    return [{ field, at }];
-  });
-  if (projectExport) {
-    // Allow manually appended resolution/parent columns on project exports when no custom field claimed them.
-    for (const k of ['resolution', 'parent'] as const) {
-      const at = header.findIndex((h, i) => COLUMNS[k].includes(h) && !usedCols.has(i));
-      if (at !== -1) {
-        col[k] = at;
-        usedCols.add(at);
-      }
-    }
-  }
-  const timeCol = Object.fromEntries(
-    Object.entries(CSV_TIME_COLUMNS).map(([k, names]) => [k, header.findLastIndex((h, i) => names.includes(h) && !usedCols.has(i))])
-  ) as Record<keyof typeof CSV_TIME_COLUMNS, number>;
+  const fieldColumns = cfRows.map((f) => ({ field: f, at: header.indexOf(f.name) })).filter((f) => f.at !== -1);
+  // A project export puts the times last, after a custom field that may bear the same name.
+  const fieldAt = new Set(fieldColumns.map((f) => f.at));
+  const timeAt = (names: string[]) => header.findLastIndex((h, i) => names.includes(h) && !fieldAt.has(i));
+  const timeCol = { start: timeAt(['開始時刻', 'Start Time', 'start_time']), due: timeAt(['期限時刻', 'Due Time', 'due_time']) };
 
   // Values that cannot be used are left empty and reported once per column and value.
   const unmatched = new Map<string, number>();
@@ -211,14 +173,14 @@ export const POST = defineHandler(async (c) => {
     if (!Number.isFinite(n) || n < 0) miss(label, value, '時間として読めない');
     return Number.isFinite(n) && n >= 0 ? n : null;
   };
-  const time = (r: string[], at: number, day: string, label: string) => {
+  const time = (r: string[], at: number, dateAt: number, label: string) => {
     const value = pick(r, at);
     if (!value) return '';
     const t = csvTime(value);
-    const validDay = isIssueDate(day);
+    const dated = isIssueDate(csvDate(pick(r, dateAt)));
     if (t === null) miss(label, value, '時刻として読めない');
-    else if (!validDay) miss(label, value, `${label.replace('時刻', '日')}が無い`);
-    return t !== null && validDay ? t : '';
+    else if (!dated) miss(label, value, `${label.replace('時刻', '日')}が無い`);
+    return (dated && t) || '';
   };
 
   const skipped: string[] = [];
@@ -233,33 +195,27 @@ export const POST = defineHandler(async (c) => {
       skipped.push(`${i + 2}行目「${summary}」: ${fields.error}`);
       continue;
     }
-    // Read columns in CSV order so warnings keep their existing sequence.
-    const leading = [
-      lookup(r, col.type, typeIds, '種別') ?? typeRows.at(0)?.id ?? null,
-      summary,
-      col.description === -1 ? '' : r[col.description] || '',
-      lookup(r, col.status, statusIds, '状態') ?? statusRows.at(0)?.id ?? null,
-      lookup(r, col.priority, priorityIds, '優先度') ?? 3,
-      lookup(r, col.resolution, resolutionIds, '完了理由'),
-      lookup(r, col.assignee, memberIds, '担当者'),
-      lookup(r, col.category, categoryIds, 'カテゴリー'),
-      lookup(r, col.milestone, milestoneIds, 'マイルストーン'),
-    ];
-    const startDate = date(r, col.start, '開始日');
-    const dueDate = date(r, col.due, '期限日');
     prepared.push({
       id: 0,
       oldKey: pick(r, col.key),
       parentKey: pick(r, col.parent),
       values: [
-        ...leading,
-        startDate,
-        dueDate,
+        lookup(r, col.type, typeIds, '種別') ?? typeRows.at(0)?.id ?? null,
+        summary,
+        col.description === -1 ? '' : r[col.description] || '',
+        lookup(r, col.status, statusIds, '状態') ?? statusRows.at(0)?.id ?? null,
+        lookup(r, col.priority, priorityIds, '優先度') ?? 3,
+        lookup(r, col.resolution, resolutionIds, '完了理由'),
+        lookup(r, col.assignee, memberIds, '担当者'),
+        lookup(r, col.category, categoryIds, 'カテゴリー'),
+        lookup(r, col.milestone, milestoneIds, 'マイルストーン'),
+        date(r, col.start, '開始日'),
+        date(r, col.due, '期限日'),
         hours(r, col.estimated, '予定時間'),
         hours(r, col.actual, '実績時間'),
         JSON.stringify(fields.values satisfies CustomFieldValues),
-        time(r, timeCol.startTime, startDate, '開始時刻'),
-        time(r, timeCol.dueTime, dueDate, '期限時刻'),
+        time(r, timeCol.start, col.start, '開始時刻'),
+        time(r, timeCol.due, col.due, '期限時刻'),
       ],
     });
   }

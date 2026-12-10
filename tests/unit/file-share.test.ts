@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom';
 import { seedDemoDataIfEmpty } from '../../db/seed.ts';
 import * as downloadRoute from '../../routes/api/attachments/[id]/download.ts';
 import * as attachmentRoute from '../../routes/api/attachments/[id]/index.ts';
+import * as healthRoute from '../../routes/api/health.ts';
 import * as folderRoute from '../../routes/api/projects/[key]/files/folder.ts';
 import * as shareRoute from '../../routes/api/projects/[key]/files/shares/[id].ts';
 import * as sharesRoute from '../../routes/api/projects/[key]/files/shares/index.ts';
@@ -25,6 +26,7 @@ async function setup() {
   const { DB, sqlite } = createMemoryDb();
   await seedDemoDataIfEmpty({ DB });
   const app = createRouteApp({ DB, STORAGE: createMemoryBucket(), APP_URL: 'http://localhost:8787' } as unknown as Env, {
+    '/api/health': healthRoute,
     '/api/attachments/:id': attachmentRoute,
     '/api/attachments/:id/download': downloadRoute,
     '/api/projects/:key/files/folder': folderRoute,
@@ -394,6 +396,16 @@ describe('file share links', () => {
     const [plain, encoded] = [await download('download'), await download('%64ownload')];
     assert.deepEqual([plain.status, encoded.status, plain.headers.get('Content-Security-Policy')], [200, 200, null]);
     assert.match(encoded.headers.get('Content-Security-Policy') ?? '', /script-src 'self'/, 'an encoded spelling gets the app CSP');
+    const big = { filename: 'big.bin', content_base64: 'A'.repeat(2 * 1024 * 1024) };
+    const upload = (spelling: string) =>
+      w.app.request(`/api/projects/TASK/files/${spelling}`, { method: 'POST', headers: w.sato, body: big });
+    const stored = () => (w.sqlite.prepare('SELECT COUNT(*) AS n FROM attachments').get() as { n: number }).n;
+    const before = stored();
+    const tooLarge = await upload('%75pload');
+    assert.deepEqual([tooLarge.status, tooLarge.data.error?.code, stored()], [413, 'PAYLOAD_TOO_LARGE', before]);
+    assert.deepEqual([(await upload('upload')).status, stored()], [201, before + 1]);
+    const head = (path: string) => w.app.request(path, { method: 'HEAD', headers: w.sato });
+    assert.deepEqual([(await head('/api/health')).status, (await head('/api/he%61lth')).status], [200, 404]);
     const alias = '/%61pi/projects/TASK/files/shares';
     const crossSite = {
       method: 'POST',

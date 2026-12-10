@@ -223,18 +223,20 @@ describe('Layer 1 security headers and edge defense', () => {
     assert.equal(bearerRes.status, 201);
   });
 
-  for (const [credential, path, headers, gap] of [
-    ['an apiKey parameter', '/api/issues/TASK-2?apiKey=pk_nothing', {}, ''],
-    ['an X-API-Key header', '/api/issues/TASK-2', { 'X-API-Key': 'pk_nothing' }, ''],
-    ['an Authorization header', '/api/issues/TASK-2', { Authorization: 'Bearer nothing' }, ''],
-    ['an X-API-Key header', '/api/issues/TASK-2', { 'X-API-Key': 'pk_nothing' }, ' '],
-    ['an Authorization header', '/api/issues/TASK-2', { Authorization: 'Bearer nothing' }, ' '],
-    ['an X-API-Key header', '/api/issues/TASK-2', { 'X-API-Key': 'pk_nothing' }, '\t'],
-    ['an Authorization header', '/api/issues/TASK-2', { Authorization: 'Bearer nothing' }, '\t'],
+  for (const [credential, path, headers, name] of [
+    ['an apiKey parameter', '/api/issues/TASK-2?apiKey=pk_nothing', {}, 'tasklog_session='],
+    ['an X-API-Key header', '/api/issues/TASK-2', { 'X-API-Key': 'pk_nothing' }, 'tasklog_session='],
+    ['an Authorization header', '/api/issues/TASK-2', { Authorization: 'Bearer nothing' }, 'tasklog_session='],
+    ['an X-API-Key header', '/api/issues/TASK-2', { 'X-API-Key': 'pk_nothing' }, 'tasklog_session ='],
+    ['an Authorization header', '/api/issues/TASK-2', { Authorization: 'Bearer nothing' }, 'tasklog_session ='],
+    ['an X-API-Key header', '/api/issues/TASK-2', { 'X-API-Key': 'pk_nothing' }, 'tasklog_session\t='],
+    ['an Authorization header', '/api/issues/TASK-2', { Authorization: 'Bearer nothing' }, 'tasklog_session\t='],
+    ['an X-API-Key header', '/api/issues/TASK-2', { 'X-API-Key': 'pk_nothing' }, 'other=1; tasklog_session='],
+    ['an Authorization header', '/api/issues/TASK-2', { Authorization: 'Bearer nothing' }, 'other=1;tasklog_session='],
   ] as const) {
-    it(`rejects a cross-site request with the cookie ${JSON.stringify(`tasklog_session${gap}=`)} and an unusable key in ${credential}`, async () => {
+    it(`rejects a cross-site request with the cookie ${JSON.stringify(name)} and an unusable key in ${credential}`, async () => {
       const { app, sqlite } = await createSecurityHarness('https://tasklog.example.com');
-      const cookie = sessionCookieFor(sqlite, userIdOf(sqlite, 'sato')).replace('=', `${gap}=`);
+      const cookie = sessionCookieFor(sqlite, userIdOf(sqlite, 'sato')).replace('tasklog_session=', name);
       const res = await app.request(path, {
         method: 'DELETE',
         headers: { ...headers, Cookie: cookie, Origin: 'https://other.example.com', 'Sec-Fetch-Site': 'same-site' },
@@ -250,7 +252,7 @@ describe('Layer 1 security headers and edge defense', () => {
     const res = await app.request('/api/auth/login?apiKey=pk_nothing', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' },
-      body: new URLSearchParams({ email: 'admin@tasklog.example', password: PASSWORD }).toString(),
+      body: new URLSearchParams({ email: 'admin@tasklog.example', password: PASSWORD }),
     });
     assert.equal(res.status, 403);
     assert.equal(res.data.error.code, 'CSRF_REJECTED');

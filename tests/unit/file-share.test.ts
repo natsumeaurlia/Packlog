@@ -10,6 +10,8 @@ import * as folderRoute from '../../routes/api/projects/[key]/files/folder.ts';
 import * as shareRoute from '../../routes/api/projects/[key]/files/shares/[id].ts';
 import * as sharesRoute from '../../routes/api/projects/[key]/files/shares/index.ts';
 import * as uploadRoute from '../../routes/api/projects/[key]/files/upload.ts';
+import * as issueShareApproveRoute from '../../routes/api/share/[token]/approve.ts';
+import * as issueShareCommentsRoute from '../../routes/api/share/[token]/comments.ts';
 import * as publicRoute from '../../routes/api/share/files/[token]/index.ts';
 import * as publicItemRoute from '../../routes/api/share/files/[token]/items/[id].ts';
 import * as unlockRoute from '../../routes/api/share/files/[token]/unlock.ts';
@@ -33,6 +35,8 @@ async function setup() {
     '/api/projects/:key/files/upload': uploadRoute,
     '/api/projects/:key/files/shares': sharesRoute,
     '/api/projects/:key/files/shares/:id': shareRoute,
+    '/api/share/:token/comments': issueShareCommentsRoute,
+    '/api/share/:token/approve': issueShareApproveRoute,
     '/api/share/files/:token': publicRoute,
     '/api/share/files/:token/unlock': unlockRoute,
     '/api/share/files/:token/items/:id': publicItemRoute,
@@ -391,6 +395,16 @@ describe('file share links', () => {
         path
       );
     }
+    const ip = { 'CF-Connecting-IP': '192.0.2.20' };
+    for (const spelling of ['comments', 'comm%65nts', 'approve', '%61pprove']) {
+      const res = await w.app.request(`/api/share/files/${spelling}`, { method: 'POST', headers: ip, body: {} });
+      assert.deepEqual(
+        [res.status, res.data.error?.code, res.headers.get('Cache-Control'), res.headers.get('X-Robots-Tag')],
+        [404, 'SHARE_NOT_FOUND', 'no-store', null],
+        spelling
+      );
+    }
+    assert.equal(w.bucket('share:write:192.0.2.20'), 4, 'the issue share routes take a write slot first, as on main');
 
     const download = (spelling: string) => w.app.request(`/api/attachments/${a}/${spelling}`, { headers: w.sato });
     const [plain, encoded] = [await download('download'), await download('%64ownload')];

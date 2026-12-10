@@ -222,7 +222,8 @@ export async function applyEdgeSecurity(c: Context, next: () => Promise<unknown>
   const request = c.req.raw;
   const url = new URL(request.url);
   const headersMiddleware = ATTACHMENT_DOWNLOAD_RE.test(url.pathname) ? honoAttachmentHeaders : honoSecureHeaders;
-  const shareFiles = c.req.path.startsWith('/api/share/files/');
+  // These two are the issue share routes with the token `files`.
+  const shareFiles = /^\/api\/share\/files\/(?!(?:comments|approve)$)/.test(c.req.path);
   const outcome = { shortCircuited: false };
 
   const runProtected = async () => {

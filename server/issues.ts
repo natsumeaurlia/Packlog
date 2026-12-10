@@ -383,7 +383,8 @@ export async function applyIssueUpdate(
     if (parentError) return { error: parentError, issue: null, changeLog: null, commentId: null };
   }
 
-  const set: Partial<IssueRow> = {};
+  // Keyed by IssueRow, so a field staged below has to be a column: Drizzle leaves out of the UPDATE a key it does not know.
+  const set: { [K in keyof IssueRow]?: (typeof issues.$inferInsert)[K] } = {};
   const pendingChanges: {
     field: keyof IssueRow;
     label: string;
@@ -544,15 +545,19 @@ export async function applyIssueUpdate(
 
   const now = nextUpdatedAt(issue.updated_at);
   let updated: IssueRow = issue;
-  if (Object.keys(set).length > 0 || peopleChanged) {
-    const written = await orm(env.DB)
+  const written = Object.keys(set).length > 0 || peopleChanged;
+  if (written) {
+    const where = and(
+      eq(issues.id, issue.id),
+      expectedUpdatedAt !== null ? eq(issues.updated_at, expectedUpdatedAt) : undefined,
+      ...pairsAsRead
+    );
+    const rows = await orm(env.DB)
       .update(issues)
       .set({ ...set, updated_by: user.id, updated_at: now })
-      .where(
-        and(eq(issues.id, issue.id), expectedUpdatedAt !== null ? eq(issues.updated_at, expectedUpdatedAt) : undefined, ...pairsAsRead)
-      )
+      .where(where)
       .returning();
-    const saved = written.at(0);
+    const saved = rows.at(0);
     if (!saved) {
       const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
       return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
@@ -672,7 +677,7 @@ export async function applyIssueUpdate(
   const textChanged = body.summary !== undefined || body.description !== undefined || Boolean(commentText);
   if (textChanged) {
     await reindexIssue(env.DB, issue.id);
-  } else if (updated !== issue) {
+  } else if (written) {
     await touchIssueSearchUpdatedAt(env.DB, issue.id, now);
   }
 

@@ -44,34 +44,6 @@ export const projects = sqliteTable('projects', {
   theme: text().notNull(),
 });
 
-export const issues = sqliteTable('issues', {
-  id: integer().primaryKey({ autoIncrement: true }),
-  project_id: integer().notNull(),
-  key_id: integer().notNull(),
-  issue_key: text().notNull(),
-  parent_issue_id: integer(),
-  issue_type_id: integer(),
-  summary: text().notNull(),
-  description: text().default(''),
-  status_id: integer(),
-  priority_id: integer().notNull().default(3),
-  resolution_id: integer(),
-  assignee_id: integer(),
-  category_id: integer(),
-  milestone_id: integer(),
-  start_date: text().default(''),
-  due_date: text().default(''),
-  estimated_hours: real(),
-  actual_hours: real(),
-  custom_fields_json: text().default('{}'),
-  created_by: integer(),
-  updated_by: integer(),
-  created_at: text().notNull().default(now),
-  updated_at: text().notNull().default(now),
-  start_time: text().notNull().default(''),
-  due_time: text().notNull().default(''),
-});
-
 export const issueTemplates = sqliteTable('issue_templates', {
   id: integer().primaryKey({ autoIncrement: true }),
   project_id: integer().notNull(),
@@ -103,3 +75,31 @@ export const projectMembers = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.project_id, t.user_id] })]
 );
+
+export const issues = sqliteTable('issues', {
+  id: integer().primaryKey({ autoIncrement: true }),
+  project_id: integer().notNull(),
+  key_id: integer().notNull(),
+  issue_key: text().notNull(),
+  parent_issue_id: integer(),
+  issue_type_id: integer(),
+  summary: text().notNull(),
+  description: text().default(''),
+  status_id: integer(),
+  priority_id: integer().notNull().default(3),
+  resolution_id: integer(),
+  assignee_id: integer(),
+  category_id: integer(),
+  milestone_id: integer(),
+  start_date: text().default(''),
+  due_date: text().default(''),
+  estimated_hours: real(),
+  actual_hours: real(),
+  custom_fields_json: text().default('{}'),
+  created_by: integer(),
+  updated_by: integer(),
+  created_at: text().notNull().default(now),
+  updated_at: text().notNull().default(now),
+  start_time: text().notNull().default(''),
+  due_time: text().notNull().default(''),
+});

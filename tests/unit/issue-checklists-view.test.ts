@@ -1,0 +1,162 @@
+import { afterAll, beforeAll, beforeEach, describe, it } from 'bun:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+
+type El = { value: string; checked: boolean; innerHTML: string; click(): void; focus(): void; dispatchEvent(event: unknown): boolean };
+type Dom = { querySelector(selector: string): El | null; activeElement: El | null };
+type DomWindow = { document: Dom; FormData: unknown; Event: new (type: string, init?: object) => unknown };
+
+const window = new JSDOM('<div id="host"></div><div id="add-host"></div><div id="next"></div><div id="next-add"></div>')
+  .window as unknown as DomWindow;
+
+const modulePath = '../../src/views/issue-checklists.ts';
+let mountIssueChecklists: (...args: unknown[]) => unknown;
+
+type Item = { id: number; content: string; checked: number; assignee_id?: number | null; assignee_name?: string };
+type Sent = { path: string; method: string; body: any; answer: (checklists: unknown, status?: number) => Promise<void> };
+
+const lists = (...items: Item[][]) => items.map((list, at) => ({ id: at + 1, title: `リスト${at + 1}`, items: list }));
+const item = (id: number, checked = 0, more: Partial<Item> = {}): Item => ({ id, content: `項目${id}`, checked, ...more });
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+let sent: Sent[] = [];
+const fetchStub = (path: string, init: RequestInit) =>
+  new Promise<Response>((resolve) => {
+    sent.push({
+      path,
+      method: init.method!,
+      body: init.body ? JSON.parse(init.body as string) : undefined,
+      answer: async (checklists, status = 200) => {
+        resolve(Response.json(status === 200 ? { checklists } : { error: '保存できませんでした' }, { status }));
+        await tick();
+      },
+    });
+  });
+
+const browser = { window, document: window.document, FormData: window.FormData, confirm: () => true, fetch: fetchStub };
+const outside = Object.fromEntries(Object.keys(browser).map((name) => [name, Reflect.get(globalThis, name)]));
+beforeAll(async () => {
+  Object.assign(globalThis, browser);
+  ({ mountIssueChecklists } = await import(modulePath));
+});
+afterAll(() => {
+  Object.assign(globalThis, outside);
+});
+
+const host = window.document.querySelector('#host') as El & Dom;
+const addHost = window.document.querySelector('#add-host')!;
+const $ = (selector: string) => host.querySelector(selector)!;
+const mount = (checklists: unknown, previous?: unknown) =>
+  mountIssueChecklists(host, addHost, 'TASK-1', checklists, [{ id: 7, name: '佐藤' }], previous);
+
+function check(id: number) {
+  const box = $(`#cl-check-${id}`);
+  box.focus();
+  box.checked = true;
+  box.dispatchEvent(new window.Event('change', { bubbles: true }));
+}
+
+function submit(form: El) {
+  form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+}
+
+describe('the checklist section of an issue', () => {
+  beforeEach(() => {
+    sent = [];
+    host.innerHTML = '';
+  });
+
+  it('serializes checks while keeping focus and other open forms intact', async () => {
+    mount(lists([item(1), item(2)], [item(3)]));
+    $('[data-cl-item-edit="3"]').click();
+    $('#cl-item-edit-3 [name="content"]').value = '書きかけ';
+    $('#cl-items-1 [name="content"]').value = '追加する前';
+
+    check(1);
+    check(2);
+    await tick();
+    assert.deepEqual(
+      sent.map((s) => s.path),
+      ['/api/issues/TASK-1/checklist-items/1']
+    );
+
+    await sent[0].answer(lists([item(1, 1), item(2)], [item(3)]));
+    assert.equal($('#cl-check-2').checked, true);
+    await sent[1].answer(lists([item(1, 1), item(2, 1)], [item(3)]));
+    assert.deepEqual([$('#cl-check-1').checked, $('#cl-check-2').checked], [true, true]);
+    assert.equal(window.document.activeElement, $('#cl-check-2'));
+    assert.equal($('#cl-item-edit-3 [name="content"]').value, '書きかけ');
+    assert.equal($('#cl-items-1 [name="content"]').value, '追加する前');
+  });
+
+  it('guards double submit, keeps failed or newly typed input, and isolates cancel', async () => {
+    mount(lists([item(1)]));
+    const form = $('#cl-items-1');
+    $('#cl-items-1 [name="content"]').value = '新しい項目';
+    submit(form);
+    submit(form);
+    await tick();
+    assert.equal(sent.length, 1);
+
+    await sent[0].answer(null, 400);
+    assert.equal($('#cl-items-1 [name="content"]').value, '新しい項目');
+
+    submit(form);
+    await tick();
+    // Typing a follow-up item while the first add is in flight must not be wiped on response.
+    $('#cl-items-1 [name="content"]').value = '次の項目';
+    await sent[1].answer(lists([item(1), item(3)]));
+    assert.equal($('#cl-items-1 [name="content"]').value, '次の項目');
+    assert.ok($('#cl-check-3'));
+
+    // Cancelling add-list leaves an open item edit alone, and editing an in-flight add/edit preserves the newer draft.
+    $('[data-cl-item-edit="1"]').click();
+    $('#cl-item-edit-1 [name="content"]').value = '編集中';
+    $('[data-cl-add]').click();
+    $('#cl-add-form [data-cl-cancel]').click();
+    assert.equal($('#cl-add-form'), null);
+    assert.equal($('#cl-item-edit-1 [name="content"]').value, '編集中');
+
+    $('[data-cl-add]').click();
+    $('#cl-add-form [name="title"]').value = 'リストA';
+    submit($('#cl-add-form'));
+    await tick();
+    $('#cl-add-form [name="title"]').value = '書き直し';
+    await sent[2].answer(lists([item(1), item(3)]));
+    assert.equal($('#cl-add-form [name="title"]').value, '書き直し');
+    $('#cl-add-form [data-cl-cancel]').click();
+  });
+
+  it('sends only changed item fields, keeps non-member assignees, and rejects stale reads after redraws', async () => {
+    mount(lists([item(1, 0, { assignee_id: 99, assignee_name: '管理者' }), item(2)]));
+    $('[data-cl-item-edit="1"]').click();
+    assert.equal($('#cl-item-edit-1 [name="assignee_id"]').value, '99');
+    $('#cl-item-edit-1 [name="content"]').value = '名前だけ変更';
+    submit($('#cl-item-edit-1'));
+    await tick();
+    assert.deepEqual(sent[0].body, { content: '名前だけ変更' });
+    $('#cl-item-edit-1 [name="content"]').value = '変更後の下書き';
+    await sent[0].answer(lists([item(1, 0, { assignee_id: 99, assignee_name: '管理者' }), item(2)]));
+    assert.equal($('#cl-item-edit-1 [name="content"]').value, '変更後の下書き');
+    $('#cl-item-edit-1 [data-cl-cancel]').click();
+
+    $('[data-cl-item-edit="2"]').click();
+    $('#cl-item-edit-2 [name="content"]').value = '書きかけ';
+    $('#cl-items-1 [name="content"]').value = '並列追加';
+    submit($('#cl-items-1'));
+    await tick();
+    await sent[1].answer(lists([item(1, 0, { assignee_id: 99, assignee_name: '管理者' }), item(2)]));
+    assert.equal($('#cl-item-edit-2 [name="content"]').value, '書きかけ');
+
+    // A stale GET started before a mutation (fetchedAtVersion=0) must not overwrite newer saved state.
+    const section = mount(lists([item(1)])) as { version: number };
+    const fetchedAt = section.version;
+    check(1);
+    await tick();
+    await sent[2].answer(lists([item(1, 1)]));
+    const next = window.document.querySelector('#next') as El & Dom;
+    mountIssueChecklists(next, window.document.querySelector('#next-add'), 'TASK-1', lists([item(1, 0)]), [], section, fetchedAt);
+    assert.equal(next.querySelector('#cl-check-1')!.checked, true);
+    next.innerHTML = '';
+  });
+});

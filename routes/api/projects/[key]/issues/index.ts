@@ -1,5 +1,6 @@
 import { defineHandler } from 'void';
 import { hydrateIssuesWithPeople } from '#server/assignees.ts';
+import { CHECKLIST_COUNT_COLUMNS, CHECKLIST_COUNTS_JOIN } from '#server/checklists.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody, csvEscape, safeJsonParse } from '#server/http.ts';
 import { PRIORITY_MAP, checkIssueInput, createIssue, mergeCustomFields } from '#server/issues.ts';
@@ -278,7 +279,8 @@ export const GET = defineHandler(async (c) => {
               COALESCE(chc.child_closed_count, 0) as child_closed_count,
               COALESCE(cmc.comment_count, 0) as comment_count,
               COALESCE(atc.attachment_count, 0) as attachment_count,
-              COALESCE(src.star_count, 0) as star_count
+              COALESCE(src.star_count, 0) as star_count,
+              ${CHECKLIST_COUNT_COLUMNS}
          FROM page
          JOIN issues i ON i.id = page.id
          JOIN projects p ON p.id = i.project_id
@@ -315,6 +317,7 @@ export const GET = defineHandler(async (c) => {
              WHERE target_type = 'issue' AND target_id IN (SELECT id FROM page)
              GROUP BY target_id
          ) src ON src.target_id = i.id
+         ${CHECKLIST_COUNTS_JOIN}
          ORDER BY ${sortCol} ${orderDir}, i.key_id DESC`
     ).bind(...params, limit, offset),
   ]);

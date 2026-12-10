@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { JSDOM } from 'jsdom';
 import { seedDemoDataIfEmpty } from '../../db/seed.ts';
+import * as downloadRoute from '../../routes/api/attachments/[id]/download.ts';
 import * as attachmentRoute from '../../routes/api/attachments/[id]/index.ts';
 import * as folderRoute from '../../routes/api/projects/[key]/files/folder.ts';
 import * as shareRoute from '../../routes/api/projects/[key]/files/shares/[id].ts';
@@ -25,6 +26,7 @@ async function setup() {
   await seedDemoDataIfEmpty({ DB });
   const app = createRouteApp({ DB, STORAGE: createMemoryBucket(), APP_URL: 'http://localhost:8787' } as unknown as Env, {
     '/api/attachments/:id': attachmentRoute,
+    '/api/attachments/:id/download': downloadRoute,
     '/api/projects/:key/files/folder': folderRoute,
     '/api/projects/:key/files/upload': uploadRoute,
     '/api/projects/:key/files/shares': sharesRoute,
@@ -354,7 +356,7 @@ describe('file share links', () => {
     );
   });
 
-  it('keeps public answers out of caches and the Referer, 404s unknown tokens and other spellings of a share path, and guards an encoded API path', async () => {
+  it('keeps public answers out of caches and the Referer, 404s unknown tokens and other spellings of a share path, and answers other encoded paths as main does', async () => {
     const w = await setup();
     const a = await w.upload('a.pdf');
     const link = await w.shared({ attachment_ids: [a] });
@@ -366,25 +368,37 @@ describe('file share links', () => {
         ['private, no-store', 'no-referrer', 'noindex, nofollow']
       );
     }
-    for (const badPath of [`/api/share/%66iles/${link.token}/items/${a}`, `/%61pi/share/files/${link.token}`]) {
-      const res = await w.app.request(badPath);
-      assert.equal(res.status, 404, badPath);
+    const locked = await w.shared({ attachment_ids: [a], password: PASSWORD });
+    for (const [path, init] of [
+      [`${link.base}/it%65ms/${a}`],
+      [`/api/share/%66iles/${link.token}/items/${a}`],
+      [`/%61pi/share/files/${link.token}`],
+      [`${locked.base}/unl%6fck`, { method: 'POST', body: { password: PASSWORD } }],
+    ] as const) {
+      const res = await w.app.request(path, init);
       assert.deepEqual(
-        ['Cache-Control', 'Referrer-Policy', 'X-Robots-Tag'].map((name) => res.headers.get(name)),
-        ['private, no-store', 'no-referrer', 'noindex, nofollow'],
-        badPath
+        [
+          res.status,
+          res.data.error?.code,
+          ...['Set-Cookie', 'Cache-Control', 'Referrer-Policy', 'X-Robots-Tag'].map((name) => res.headers.get(name)),
+        ],
+        [404, 'NOT_FOUND', null, 'private, no-store', 'no-referrer', 'noindex, nofollow'],
+        path
       );
     }
+
+    const download = (spelling: string) => w.app.request(`/api/attachments/${a}/${spelling}`, { headers: w.sato });
+    const [plain, encoded] = [await download('download'), await download('%64ownload')];
+    assert.deepEqual([plain.status, encoded.status, plain.headers.get('Content-Security-Policy')], [200, 200, null]);
+    assert.match(encoded.headers.get('Content-Security-Policy') ?? '', /script-src 'self'/, 'an encoded spelling gets the app CSP');
     const alias = '/%61pi/projects/TASK/files/shares';
-    const viaAlias = await w.app.request(alias, { headers: w.sato });
-    assert.deepEqual([viaAlias.status, viaAlias.data], [200, (await w.shares()).data]);
-    assert.equal((await w.app.request(alias)).status, 401);
-    const crossSite = await w.app.request(alias, {
+    const crossSite = {
       method: 'POST',
       headers: { Cookie: sessionCookieFor(w.sqlite, userIdOf(w.sqlite, 'sato')), Origin: 'https://other.example' },
       body: { attachment_ids: [a] },
-    });
-    assert.deepEqual([crossSite.status, crossSite.data.error?.code, w.linkCount()], [403, 'CSRF_REJECTED', 1]);
+    };
+    const viaAlias = [await w.app.request(alias, { headers: w.sato }), await w.app.request(alias), await w.app.request(alias, crossSite)];
+    assert.deepEqual([...viaAlias.map((res) => res.status), w.linkCount()], [401, 401, 401, 2]);
   });
 
   it('ignores stale share responses and keeps concurrent one-time URLs until closed', async () => {

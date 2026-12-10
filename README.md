@@ -111,7 +111,32 @@ Tasklog は、プロジェクト全体の JSON 入出力、課題 CSV のイン�
 - 読む列: キー、件名（必須）、詳細、種別、状態、優先度、完了理由、担当者、カテゴリー、マイルストーン、開始日、期限日、予定時間、実績時間、親課題、カスタム属性（日本語・英語の列名に対応）
 - 使えなかった値と行、知らない列は結果画面に表示します。
 
-### 3. REST API / `tasklog` CLI を用いた投入
+### 3. Backlog からの移行
+
+1. **課題のみ（Web UI の CSV インポート）**: Backlog の課題一覧から出力した CSV（Shift_JIS / UTF-8）を、**プロジェクト設定 → インポート・エクスポート** からそのまま取り込めます。
+2. **コメントや Wiki も含めた移行（ローカル CLI `tasklog import backlog`）**: コメント、状態の変更履歴（バーンダウンチャート用）、Wiki、親子課題、カスタム属性、メンバー構成まで移す場合は、手元の端末で `tasklog import backlog` を実行します。Backlog API v2 に対して読み取り専用（GET のみ）で動作し、Backlog の API キーは Tasklog サーバーへ送信しません。
+
+```bash
+# 参加中のプロジェクト一覧を確認する
+BACKLOG_API_KEY=... tasklog import backlog --domain example.backlog.com --list-projects
+
+# ローカルにポータブル JSON を書き出して Web UI から取り込む（Tasklog へのログイン不要）
+BACKLOG_API_KEY=... tasklog import backlog --domain example.backlog.com -p PROJ -o proj-export.json
+
+# tasklog auth login 済みの環境から直接 Tasklog へ取り込む
+BACKLOG_API_KEY=... tasklog import backlog --domain example.backlog.com -p PROJ
+
+# 参加中の全プロジェクト（アーカイブ済みを除く）をまとめて取り込む
+BACKLOG_API_KEY=... tasklog import backlog --domain example.backlog.com --all-projects
+```
+
+- 課題や Wiki の添付ファイル、共有ファイルの本体、関連課題のリンクはポータブル JSON に含まれません。また、Backlog 記法のテキストは変換せずそのまま取り込みます。
+- 権限不足などで一部のコメントや Wiki を取得できなかった場合は警告を表示し、`--allow-partial` を指定しない限り直接取り込みを中断します。
+- Backlog API v2 では通常メンバーと制限なしゲストが同じ `roleType: 2` として返るため、新規招待アカウントの既定権限は `guest` です。通常メンバーとして招待する場合は `--invite-role member` を指定してください（いずれかの移行対象プロジェクトで管理者 `roleType: 1` またはプロジェクト管理者であるユーザーは常に `member` として招待され、メールアドレスが一致する既存アカウントは元のアカウント権限を保ちます）。また、Tasklog には課題削除不可・閲覧専用のロールがないため、登録限定（`roleType: 3 / 5`）と閲覧限定（`roleType: 4 / 6`）は既定で除外します（必要な場合は `--include-reporters` / `--include-viewers` でプロジェクトゲストとして登録できます）。
+- スペース管理者（`admin`）以外が直接取り込む場合、新規ユーザー招待や他ユーザーの課題登録者・コメント投稿者の維持はできません（`--out` で JSON を書き出して管理者へ依頼するか、`--allow-partial` を指定して本文先頭に元の氏名を保持した状態で取り込みます）。
+- Backlog は株式会社ヌーラボの登録商標です。Tasklog は株式会社ヌーラボと提携・関係するものではありません。
+
+### 4. REST API / `tasklog` CLI を用いた投入
 
 外部ツールや独自スクリプトからの一括登録には、[REST API](#rest-api) または [`tasklog` CLI](#tasklog-cli) を利用できます。
 

@@ -159,14 +159,16 @@ export const GET = defineHandler(async (c) => {
        LIMIT 50`
   ).bind(...issueParams);
 
-  const visibleCommentAct = visibleInternalSql(user, 'a.project_id', 'COALESCE(cm_vis.is_internal, 0)');
-  const visibleWikiAct = visibleInternalSql(user, 'a.project_id', 'COALESCE(w_vis.is_internal, 0)');
+  const visibleInternalAct = visibleInternalSql(
+    user,
+    'a.project_id',
+    "COALESCE(CASE WHEN json_valid(a.content_json) THEN json_extract(a.content_json, '$.is_internal') END, cm_vis.is_internal, w_vis.is_internal, 0)"
+  );
   const internalActJoin =
     user.role === 'admin'
       ? ''
       : 'LEFT JOIN issue_comments cm_vis ON cm_vis.id = a.comment_id LEFT JOIN wikis w_vis ON w_vis.id = a.wiki_id';
-  const internalActWhere = user.role === 'admin' ? '' : `AND ${visibleCommentAct.sql} AND ${visibleWikiAct.sql}`;
-  const internalActParams = user.role === 'admin' ? [] : [...visibleCommentAct.params, ...visibleWikiAct.params];
+  const internalActWhere = user.role === 'admin' ? '' : `AND ${visibleInternalAct.sql}`;
 
   const activitiesStmt = env.DB.prepare(
     `WITH page AS (
@@ -194,7 +196,7 @@ export const GET = defineHandler(async (c) => {
            GROUP BY target_id
        ) sc ON sc.target_id = a.id
        ORDER BY a.created_at DESC`
-  ).bind(...visibleAct.params, ...internalActParams);
+  ).bind(...visibleAct.params, ...visibleInternalAct.params);
 
   const [projectsRes, assignedRes, reviewingRes, ballHolderRes, createdRes, watchingRes, myIssuesRes, activitiesRes] = await env.DB.batch([
     projectsStmt,

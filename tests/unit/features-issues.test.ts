@@ -334,4 +334,19 @@ describe('issue list export and saved filters', () => {
     });
     assert.equal(own.status, 201);
   });
+
+  it('are refused for a project that does not exist, even to an admin', async () => {
+    const { app, sqlite, as } = await workspace();
+    const count = () => (sqlite.prepare('SELECT COUNT(*) AS c FROM saved_filters').get() as { c: number }).c;
+    const before = count();
+    for (const project_id of [9999, 1.5, 'abc']) {
+      const missing = await app.request('/api/filters', {
+        method: 'POST',
+        headers: as('admin'),
+        body: { name: 'x', project_id, query: {} },
+      });
+      assert.equal(missing.status, 404, String(project_id));
+    }
+    assert.equal(count(), before);
+  });
 });

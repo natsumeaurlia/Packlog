@@ -44,11 +44,7 @@ export async function renderDiagram(code: Element) {
   if (!code.isConnected) return;
   const svg = diagramSvg((await mermaid.render('mermaid-svg', source)).svg);
   const src = `data:image/svg+xml,${encodeURIComponent(new XMLSerializer().serializeToString(svg))}`;
-  const pre = code.closest('pre') ?? code;
-  const fold = Object.assign(document.createElement('details'), { className: 'fold-toggle' });
-  fold.innerHTML = '<summary>Mermaid のコード</summary><div class="fold-toggle-body"></div>';
   // An <img> runs no script and keeps the diagram's ids, styles and links out of the page.
-  pre.replaceWith(Object.assign(new Image(), { className: 'mermaid-diagram', alt: 'Mermaid の図', src }), fold);
-  // The image has no text of its own, so the code stays for a screen reader and for copying.
-  fold.lastElementChild!.append(pre);
+  // Its alt is the code, the only text of the diagram a screen reader can reach.
+  (code.closest('pre') ?? code).replaceWith(Object.assign(new Image(), { className: 'mermaid-diagram', alt: source, src }));
 }

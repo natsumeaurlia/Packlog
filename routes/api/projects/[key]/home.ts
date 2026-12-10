@@ -106,7 +106,9 @@ export const GET = defineHandler(async (c) => {
   const guestActJoin = guest
     ? 'LEFT JOIN issue_comments cm_vis ON cm_vis.id = a.comment_id LEFT JOIN wikis w_vis ON w_vis.id = a.wiki_id'
     : '';
-  const guestActWhere = guest ? 'AND COALESCE(cm_vis.is_internal, 0) = 0 AND COALESCE(w_vis.is_internal, 0) = 0' : '';
+  const guestActWhere = guest
+    ? "AND COALESCE(CASE WHEN json_valid(a.content_json) THEN json_extract(a.content_json, '$.is_internal') END, cm_vis.is_internal, w_vis.is_internal, 0) = 0"
+    : '';
 
   const activityFilter = url.searchParams.get('activityFilter') || 'all';
   const actTypeClause = buildActivityTypeClause(activityFilter);

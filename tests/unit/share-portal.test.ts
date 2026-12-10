@@ -554,3 +554,98 @@ describe('wiki internal-only flag isolation', () => {
     assert.equal(nowVisible.status, 200);
   });
 });
+
+describe('what a guest sees of the time a page or note was internal', () => {
+  type Activity = {
+    id: number;
+    project_key: string;
+    wiki_id: number | null;
+    content: { version?: number; name?: string; comment?: string; is_internal?: number };
+  };
+
+  async function setupInternalHistory() {
+    const w = await setupWorkspace();
+    const member = w.as('sato');
+    const staff = [member, w.as('admin')];
+    const guests = [w.as('client_guest'), w.as('proj_guest')];
+    const send = async (path: string, method: string, body?: Record<string, unknown>) => {
+      const res = await w.app.request(path, { method, headers: member, body });
+      assert.ok(res.status < 300, `${method} ${path}`);
+      return res.data;
+    };
+    const get = async (path: string, headers: Record<string, string>) => {
+      const res = await w.app.request(path, { headers });
+      assert.equal(res.status, 200, path);
+      return res.data;
+    };
+    const create = async (name: string, isInternal: boolean) =>
+      (await send('/api/projects/TASK/wikis', 'POST', { name, content: '一版', is_internal: isInternal })).wiki.id as number;
+    const save = (id: number, body: Record<string, unknown>) => send(`/api/projects/TASK/wikis/${id}`, 'PATCH', body);
+    const published = await create('INTERNAL_ERA_NAME', true);
+    await save(published, { content: '社内の二版' });
+    await save(published, { name: '公開後の名前', content: '公開版', is_internal: false });
+    const alwaysPublic = await create('ずっと公開', false);
+    await save(alwaysPublic, { content: '二版' });
+    await save(alwaysPublic, { content: '三版' });
+    const unreadable = `{"changes":${'['.repeat(1500)}${']'.repeat(1500)}}`;
+    w.sqlite
+      .prepare('INSERT INTO activities (project_id, type, wiki_id, content_json) VALUES (?, 6, ?, ?)')
+      .run(w.taskId, alwaysPublic, unreadable);
+    assert.equal((w.sqlite.prepare('SELECT json_valid(?) AS v').get(unreadable) as { v: number }).v, 0);
+    return { member, staff, guests, send, get, create, save, published, alwaysPublic };
+  }
+
+  it('shows a guest only the versions saved while the page was public', async () => {
+    const { staff, guests, get, create, save, published, alwaysPublic } = await setupInternalHistory();
+    const reopened = await create('公開から社内', false);
+    await save(reopened, { is_internal: true });
+    await save(reopened, { is_internal: false });
+    const toggled = await create('公開に切り替えのみ', true);
+    await save(toggled, { is_internal: false });
+    const versions = async (id: number, headers: Record<string, string>) =>
+      (await get(`/api/projects/TASK/wikis/${id}`, headers)).revisions.map((r: { version: number }) => r.version);
+    for (const headers of staff) assert.deepEqual(await versions(published, headers), [3, 2, 1]);
+    for (const guest of guests) {
+      assert.deepEqual(await versions(published, guest), [3]);
+      assert.deepEqual(await versions(reopened, guest), [3, 1]);
+      assert.deepEqual(await versions(toggled, guest), [2]);
+      assert.deepEqual(await versions(alwaysPublic, guest), [3, 2, 1]);
+    }
+  });
+
+  it("keeps out of a guest's feeds every activity recorded as internal, and nothing else", async () => {
+    const { member, staff, guests, send, get, create, save, published } = await setupInternalHistory();
+    const internalNow = await create('今は社内', false);
+    await save(internalNow, { is_internal: true });
+    await send(`/api/projects/TASK/wikis/${await create('DELETED_INTERNAL_PAGE', true)}`, 'DELETE');
+    const comment = async (content: string, isInternal: boolean) =>
+      (await send('/api/issues/TASK-1/comments', 'POST', { content, is_internal: isInternal })).commentId as number;
+    await comment('公開の連絡', false);
+    await comment('社内のメモ', true);
+    await send(`/api/issues/TASK-1/comments/${await comment('DELETED_INTERNAL_NOTE', true)}`, 'DELETE');
+    const feeds = async (headers: Record<string, string>) =>
+      [await get('/api/projects/TASK/home', headers), await get('/api/dashboard', headers)].map((data) =>
+        (data.activities as Activity[]).filter((a) => a.project_key === 'TASK').sort((a, b) => a.id - b.id)
+      );
+    const versions = (list: Activity[], id: number) => list.filter((a) => a.wiki_id === id).map((a) => a.content.version ?? 1);
+    for (const headers of staff) {
+      for (const list of await feeds(headers)) {
+        assert.deepEqual(versions(list, published), [1, 2, 3]);
+        assert.deepEqual(versions(list, internalNow), [1, 2]);
+      }
+    }
+    const memberFeeds = await feeds(member);
+    const deleted = memberFeeds[0]
+      .filter((a) => [a.content.comment, a.content.name].some((t) => t?.startsWith('DELETED_INTERNAL_')))
+      .map((a) => a.id);
+    assert.equal(deleted.length, 2);
+    for (const guest of guests) {
+      const guestFeeds = await feeds(guest);
+      assert.deepEqual(
+        guestFeeds,
+        memberFeeds.map((list) => list.filter((a) => !a.content.is_internal && a.wiki_id !== internalNow))
+      );
+      for (const list of guestFeeds) assert.ok(!list.some((a) => deleted.includes(a.id)));
+    }
+  });
+});

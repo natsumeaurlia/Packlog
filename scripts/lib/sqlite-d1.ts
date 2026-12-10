@@ -4,6 +4,9 @@ export interface SqliteHandle {
     get(...params: unknown[]): unknown;
     all(...params: unknown[]): unknown[];
     run(...params: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint };
+    /** `node:sqlite` turns on rows as arrays with this, `better-sqlite3` with `raw(true)`. */
+    setReturnArrays?(enabled: boolean): void;
+    raw?(enabled: boolean): unknown;
   };
 }
 
@@ -32,6 +35,8 @@ export function sqliteAsD1(sqlite: SqliteHandle): D1Database {
   }
 
   function wrapStatement(sql: string, boundParams: unknown[] = []) {
+    if (/^\s*(BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(sql))
+      throw new Error('D1_ERROR: D1 does not run transaction statements; use batch()');
     return {
       bind(...params: unknown[]) {
         if (params.length > D1_MAX_BOUND_PARAMETERS) {
@@ -54,6 +59,17 @@ export function sqliteAsD1(sqlite: SqliteHandle): D1Database {
         return { success: true, meta: metaOf(sqlite.prepare(sql).run(...boundParams)) };
       },
       _execSync: () => runSync(sql, boundParams),
+      // Drizzle reads rows as arrays: objects would merge same-named columns of a JOIN.
+      async raw(options?: { columnNames?: boolean }) {
+        if (options?.columnNames) throw new Error('raw({ columnNames }) is not implemented here');
+        // better-sqlite3 refuses raw() on a statement that returns no rows, where D1 runs it.
+        if (!RETURNS_ROWS.test(sql)) return runSync(sql, boundParams).results;
+        const stmt = sqlite.prepare(sql);
+        if (stmt.setReturnArrays) stmt.setReturnArrays(true);
+        else if (stmt.raw) stmt.raw(true);
+        else throw new Error('This SQLite handle cannot return rows as arrays');
+        return stmt.all(...boundParams);
+      },
     };
   }
 

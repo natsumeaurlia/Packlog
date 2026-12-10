@@ -227,13 +227,14 @@ export async function importTasklogBundle(
     ...parseBundleUsers(bundle.users).flatMap((u) => {
       const memberId = linked(u.ref);
       if (memberId === undefined || memberId === userId) return [];
+      const projRole = u.project_role === 'admin' || u.project_role === 'guest' ? u.project_role : 'member';
       return [
         db
           .prepare(
             `INSERT OR IGNORE INTO project_members (project_id, user_id, role, pinned)
-               SELECT ?, id, CASE WHEN role = 'guest' THEN 'member' ELSE ? END, 0 FROM users WHERE id = ?`
+               SELECT ?, id, CASE WHEN role = 'guest' AND ? = 'admin' THEN 'member' ELSE ? END, 0 FROM users WHERE id = ?`
           )
-          .bind(projectId, u.project_role === 'admin' ? 'admin' : 'member', memberId),
+          .bind(projectId, projRole, projRole, memberId),
       ];
     }),
   ];
@@ -389,7 +390,8 @@ export async function importTasklogBundle(
     for (const cm of item.comments || []) {
       const changeLog = Array.isArray(cm.change_log) ? cm.change_log : [];
       if (!cm.content && changeLog.length === 0) continue;
-      const authorId = author(cm.author_ref) ?? (cm.author ? byName.get(String(cm.author)) : undefined) ?? userId;
+      const hasAuthorRef = cm.author_ref !== null && cm.author_ref !== undefined && String(cm.author_ref).trim() !== '';
+      const authorId = (hasAuthorRef ? author(cm.author_ref) : cm.author ? byName.get(String(cm.author)) : undefined) ?? userId;
       followUpStmts.push(
         db
           .prepare(

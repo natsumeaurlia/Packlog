@@ -4,7 +4,7 @@ import { accountPolicy, createSession, passwordSignInBlocked, ssoRequiredError, 
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
 import { issueMfaChallenge, MFA_PAUSED_MESSAGE, mfaState } from '#server/mfa.ts';
-import { clearRateLimits, clientRateKey, consumeRateLimit, rateLimitError, refundRateLimits } from '#server/rate-limit.ts';
+import { clearRateLimits, clientRateKey, consumeRateLimit, isRateLimited, rateLimitError, refundRateLimits } from '#server/rate-limit.ts';
 import type { UserRow } from '#server/types.ts';
 
 const LOGIN_WINDOW_SEC = 900;
@@ -39,6 +39,11 @@ export const POST = defineHandler(async (c) => {
     { key: acctKey, limit: LOGIN_ACCOUNT_LIMIT, windowSec: LOGIN_WINDOW_SEC },
     { key: `login:acct-all:${login}`, limit: LOGIN_ACCOUNT_TOTAL_LIMIT, windowSec: 3600 },
   ];
+  // A full bucket refuses with reads alone, so a flood of refused attempts does not spend D1 writes.
+  for (const rule of rules) {
+    const full = await isRateLimited(env.DB, rule.key, rule.limit);
+    if (!full.allowed) return rateLimitError(full.retryAfterSec, LOGIN_RATE_LIMITED_MSG);
+  }
   // Counted before the password is checked, so guesses sent at once cannot all pass a limit none of them has reached.
   // A refused attempt is given back, so one address cannot fill the account's total and lock its owner out.
   const taken: { key: string; resetAt: string }[] = [];

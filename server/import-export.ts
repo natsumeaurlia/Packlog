@@ -168,12 +168,34 @@ function importedHours(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+/** Rejects malformed or unknown `category_refs` before creating users or projects during JSON import. */
+export function validateBundleCategories(bundle: RequestBody): void {
+  const declaredRefs = new Set<string>();
+  for (const cat of Array.isArray(bundle.categories) ? bundle.categories : []) {
+    if (cat && cat.name && cat.ref !== undefined && cat.ref !== null) {
+      declaredRefs.add(String(cat.ref));
+    }
+  }
+  for (const item of Array.isArray(bundle.issues) ? bundle.issues : []) {
+    if (!item || item.category_refs === undefined) continue;
+    if (!Array.isArray(item.category_refs)) {
+      throw new Error('category_refs は配列で指定してください');
+    }
+    for (const rawRef of item.category_refs) {
+      if ((typeof rawRef !== 'string' && typeof rawRef !== 'number') || !declaredRefs.has(String(rawRef))) {
+        throw new Error(`不明なカテゴリー参照が含まれています: ${String(rawRef)}`);
+      }
+    }
+  }
+}
+
 export async function importTasklogBundle(
   db: D1Database,
   importer: AuthUser,
   bundle: RequestBody,
   links: UserLinks
 ): Promise<ImportedProject> {
+  validateBundleCategories(bundle);
   const userId = importer.id;
   const linked = (ref: unknown) => (ref === null || ref === undefined ? undefined : links.byRef.get(String(ref)));
   // A record says who wrote it. Only a space administrator's import may say that of other people; in anyone else's,
@@ -358,7 +380,11 @@ export async function importTasklogBundle(
     };
     if (Array.isArray(item.category_refs)) {
       for (const rawRef of item.category_refs) {
-        if (rawRef !== null && rawRef !== undefined) addId(categoryByRef.get(String(rawRef)));
+        const resolvedId = rawRef !== null && rawRef !== undefined ? categoryByRef.get(String(rawRef)) : undefined;
+        if (resolvedId === undefined) {
+          throw new Error(`不明なカテゴリー参照が含まれています: ${String(rawRef)}`);
+        }
+        addId(resolvedId);
       }
       return ids;
     }

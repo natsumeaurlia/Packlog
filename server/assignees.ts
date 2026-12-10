@@ -209,6 +209,72 @@ export async function validatePeopleMembership(
   return null;
 }
 
+/** Inserts initial assignees, reviewers, and ball holder inside the issue creation batch, keyed by `issue_key`. */
+export function buildPeopleInsertByIssueKeyStatements(
+  db: D1Database,
+  issueKey: string,
+  input: ParsedPeopleInput,
+  now: string
+): D1PreparedStatement[] {
+  const stmts: D1PreparedStatement[] = [];
+  const pairs: [number, IssueAssigneeRole][] = [
+    ...(input.assigneeIds ?? []).map((id): [number, IssueAssigneeRole] => [id, 'assignee']),
+    ...(input.reviewerIds ?? []).map((id): [number, IssueAssigneeRole] => [id, 'reviewer']),
+  ];
+  if (pairs.length > 0) {
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO issue_assignees (issue_id, user_id, role, created_at)
+           SELECT i.id, CAST(json_extract(j.value, '$[0]') AS INTEGER), json_extract(j.value, '$[1]'), ?
+             FROM issues i JOIN json_each(?) j
+            WHERE i.issue_key = ?
+            ORDER BY j.key ASC`
+        )
+        .bind(now, JSON.stringify(pairs), issueKey)
+    );
+  }
+  if (input.ballHolderId !== undefined && input.ballHolderId !== null) {
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO issue_ball_holders (issue_id, user_id, updated_at)
+           SELECT i.id, ?, ?
+             FROM issues i
+            WHERE i.issue_key = ?`
+        )
+        .bind(input.ballHolderId, now, issueKey)
+    );
+  }
+  return stmts;
+}
+
+/** Reads assignees and ball holder for one issue inside the same D1 batch as its creation, keyed by `issue_key`. */
+export function peopleHydrationByIssueKeyStatements(db: D1Database, issueKey: string): [D1PreparedStatement, D1PreparedStatement] {
+  return [
+    db
+      .prepare(
+        `SELECT ia.issue_id, ia.role, u.id, u.user_id, u.name, u.avatar_color
+           FROM issue_assignees ia
+           JOIN issues i ON i.id = ia.issue_id
+           JOIN users u ON u.id = ia.user_id
+          WHERE i.issue_key = ?
+          ORDER BY ia.rowid ASC`
+      )
+      .bind(issueKey),
+    db
+      .prepare(
+        `SELECT ib.issue_id, ib.user_id, u.name, u.avatar_color
+           FROM issue_ball_holders ib
+           JOIN issues i ON i.id = ib.issue_id
+           JOIN users u ON u.id = ib.user_id
+          WHERE i.issue_key = ?
+            AND ib.user_id IS NOT NULL`
+      )
+      .bind(issueKey),
+  ];
+}
+
 /** Builds D1 statements that replace assignees/reviewers and upsert ball holder for an issue. */
 export function buildPeopleSyncStatements(
   db: D1Database,
@@ -426,12 +492,16 @@ export async function passIssueBall(
     return { error: membershipError, issue: null, changeLog: null, commentId: null };
   }
 
+  const [roleStmt, ballStmt] = peopleHydrationStatements(env.DB, JSON.stringify([issue.id]));
   if (nextBallId === current.ballHolderId) {
-    const fresh = await env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.id = ?`)
-      .bind(issue.id)
-      .first<IssueRow & { categories_json?: string | null }>();
+    const [freshRes, roleRes, ballRes] = await env.DB.batch([
+      env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.id = ?`).bind(issue.id),
+      roleStmt,
+      ballStmt,
+    ]);
+    const fresh = freshRes.results[0] as (IssueRow & { categories_json?: string | null }) | undefined;
     if (!fresh) return { error: '課題が見つかりません', status: 404, code: 'NOT_FOUND', issue: null, changeLog: null, commentId: null };
-    const [hydrated] = await hydrateIssuesWithPeople(env.DB, [fresh]);
+    const [hydrated] = await applyPeopleHydration(env.DB, [fresh], [roleRes, ballRes, null]);
     return { error: null, issue: hydrated, changeLog: [], commentId: null };
   }
 
@@ -446,7 +516,7 @@ export async function passIssueBall(
   ];
 
   const wallNow = nowSql();
-  const [updatedRes, , cmRes, freshRes] = await env.DB.batch([
+  const [updatedRes, , cmRes, freshRes, roleRes, ballRes] = await env.DB.batch([
     env.DB.prepare(`UPDATE issues SET updated_by = ?, updated_at = ${MONOTONIC_UPDATED_AT_SQL} WHERE id = ? RETURNING *`).bind(
       user.id,
       wallNow,
@@ -464,6 +534,8 @@ export async function passIssueBall(
        RETURNING id`
     ).bind('', JSON.stringify(changeLog), user.id, issue.id),
     env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.id = ?`).bind(issue.id),
+    roleStmt,
+    ballStmt,
   ]);
   const saved = updatedRes.results[0] as IssueRow | undefined;
   if (!saved) {
@@ -519,6 +591,6 @@ export async function passIssueBall(
     },
   });
 
-  const [hydrated] = await hydrateIssuesWithPeople(env.DB, [updated]);
+  const [hydrated] = await applyPeopleHydration(env.DB, [updated], [roleRes, ballRes, null]);
   return { error: null, issue: hydrated, changeLog, commentId };
 }

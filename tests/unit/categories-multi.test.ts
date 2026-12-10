@@ -10,10 +10,12 @@ import * as categoriesRoute from '../../routes/api/projects/[key]/categories/ind
 import * as exportRoute from '../../routes/api/projects/[key]/export/json.ts';
 import * as homeRoute from '../../routes/api/projects/[key]/home.ts';
 import * as csvImportRoute from '../../routes/api/projects/[key]/import/csv.ts';
+import * as batchRoute from '../../routes/api/projects/[key]/issues/batch.ts';
 import * as issuesRoute from '../../routes/api/projects/[key]/issues/index.ts';
 import * as recurringRunRoute from '../../routes/api/projects/[key]/recurring-issues/[id]/run.ts';
 import * as recurringListRoute from '../../routes/api/projects/[key]/recurring-issues/index.ts';
 import * as searchIssuesRoute from '../../routes/api/search/issues.ts';
+import { notifyUsersAndEmail } from '../../server/db.ts';
 import type { Env } from '../../server/types.ts';
 import { createMemoryDb, seededApiKey } from '../helpers/memory-db.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
@@ -37,6 +39,7 @@ async function workspace() {
       '/api/projects/:key/home': homeRoute,
       '/api/projects/:key/import/csv': csvImportRoute,
       '/api/projects/:key/issues': issuesRoute,
+      '/api/projects/:key/issues/batch': batchRoute,
       '/api/projects/:key/recurring-issues': recurringListRoute,
       '/api/projects/:key/recurring-issues/:id/run': recurringRunRoute,
       '/api/search/issues': searchIssuesRoute,
@@ -51,7 +54,7 @@ async function workspace() {
     assert.equal(res.status, 201, JSON.stringify(res.data));
     return res.data.category.id as number;
   };
-  return { sqlite, call, addCategory };
+  return { DB, sqlite, app, call, addCategory };
 }
 
 describe('multiple categories per issue', () => {
@@ -110,10 +113,12 @@ describe('multiple categories per issue', () => {
     await call('PATCH', `/api/issues/${single.data.issue.issue_key}`, { category_id: '' });
     assert.deepEqual((await call('GET', `/api/issues/${single.data.issue.issue_key}`)).data.issue.category_ids, []);
 
-    const foreign = sqlite
-      .prepare("SELECT c.id FROM categories c JOIN projects p ON p.id = c.project_id WHERE p.project_key <> 'TASK' LIMIT 1")
-      .get() as { id: number } | undefined;
-    for (const bad of [{ category_ids: 'bad' }, { category_ids: [0] }, { category_ids: [design, foreign?.id ?? 999999] }]) {
+    const otherProj = sqlite.prepare("INSERT INTO projects (project_key, name, created_by) VALUES ('OTHER', '別プロジェクト', 1)").run();
+    const foreignId = Number(
+      sqlite.prepare("INSERT INTO categories (project_id, name) VALUES (?, '他プロジェクト分類')").run(otherProj.lastInsertRowid)
+        .lastInsertRowid
+    );
+    for (const bad of [{ category_ids: 'bad' }, { category_ids: [0] }, { category_ids: [design, foreignId] }]) {
       assert.equal((await call('POST', '/api/projects/TASK/issues', { summary: 'x', ...bad })).status, 400);
     }
   });
@@ -208,6 +213,141 @@ describe('multiple categories per issue', () => {
     assert.deepEqual(
       restored.categories.map((c: { name: string }) => c.name),
       ['副分類', 'Review', 'Review', '定例分類']
+    );
+  });
+
+  it('keeps legacy single-column issues in sync without resurrection, rejects unknown category_refs, and guards batch/delete/ball races', async () => {
+    const { DB, sqlite, call, addCategory } = await workspace();
+    const [catA, catB] = [await addCategory('移行A'), await addCategory('移行B')];
+
+    // 1. Issues carrying only issues.category_id (e.g. written by old Worker during deploy rollout) export and clear cleanly.
+    const legacyRes = sqlite
+      .prepare(
+        "INSERT INTO issues (project_id, key_id, issue_key, summary, category_id, created_by, updated_by) VALUES (1, 900, 'TASK-900', '移行中課題', ?, 1, 1)"
+      )
+      .run(catA);
+    const legacyId = Number(legacyRes.lastInsertRowid);
+    const expLegacy = await call('GET', '/api/projects/TASK/export/json');
+    assert.deepEqual(expLegacy.data.issues.find((i: Row) => i.issue_key === 'TASK-900').category_names, ['移行A']);
+    sqlite.prepare('UPDATE issues SET category_id = NULL WHERE id = ?').run(legacyId);
+    assert.deepEqual((await call('GET', '/api/issues/TASK-900')).data.issue.category_ids, []);
+
+    // 2. JSON import rejects unknown category_refs with 400 before creating users or projects.
+    const usersBefore = (sqlite.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;
+    const projectsBefore = (sqlite.prepare('SELECT COUNT(*) AS n FROM projects').get() as { n: number }).n;
+    const badImport = await call('POST', '/api/migration/json/import', {
+      project: { project_key: 'BADCAT', name: 'Bad Cat' },
+      categories: [{ ref: 'b', name: '移行B' }],
+      users: [{ ref: 'u1', name: 'New Invitee', email: 'new-invitee@example.com', role: 'member' }],
+      issues: [{ key_id: 1, summary: 'broken', category_refs: ['missing', 'b'] }],
+    });
+    assert.equal(badImport.status, 400);
+    assert.equal((sqlite.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n, usersBefore);
+    assert.equal((sqlite.prepare('SELECT COUNT(*) AS n FROM projects').get() as { n: number }).n, projectsBefore);
+
+    // 3. Batch create writes people atomically inside the creation batch and leaves zero orphan rows when refused.
+    const satoId = (sqlite.prepare("SELECT id FROM users WHERE user_id = 'sato'").get() as { id: number }).id;
+    const suzukiId = (sqlite.prepare("SELECT id FROM users WHERE user_id = 'suzuki'").get() as { id: number }).id;
+    const batchRes = await call('POST', '/api/projects/TASK/issues/batch', {
+      issues: [
+        { summary: '一括担当者', category_ids: [catB], assignee_ids: [satoId, suzukiId], reviewer_ids: [satoId], ball_holder_id: suzukiId },
+      ],
+    });
+    assert.equal(batchRes.status, 201);
+    const batchKey = batchRes.data.issueKeys[0] as string;
+    const batchIssue = (await call('GET', `/api/issues/${batchKey}`)).data.issue;
+    assert.deepEqual(batchIssue.assignee_ids, [satoId, suzukiId]);
+    assert.deepEqual(batchIssue.reviewer_ids, [satoId]);
+    assert.equal(batchIssue.ball_holder_id, suzukiId);
+
+    const withBatchHook = async (
+      hook: (stmts: D1PreparedStatement[], run: () => Promise<D1Result[]>) => Promise<D1Result[]>,
+      fn: () => Promise<void>
+    ) => {
+      const orig = DB.batch.bind(DB);
+      DB.batch = ((stmts: D1PreparedStatement[]) => hook(stmts, () => orig(stmts))) as D1Database['batch'];
+      try {
+        await fn();
+      } finally {
+        DB.batch = orig;
+      }
+    };
+
+    const raceCat = await addCategory('一括削除競合');
+    const issuesCountBefore = (sqlite.prepare('SELECT COUNT(*) AS n FROM issues').get() as { n: number }).n;
+    const assigneesCountBefore = (sqlite.prepare('SELECT COUNT(*) AS n FROM issue_assignees').get() as { n: number }).n;
+    const ballCountBefore = (sqlite.prepare('SELECT COUNT(*) AS n FROM issue_ball_holders').get() as { n: number }).n;
+    let deleteCatBeforeInsert = true;
+    await withBatchHook(
+      async (stmts, run) => {
+        if (deleteCatBeforeInsert && stmts.length === 5) {
+          deleteCatBeforeInsert = false;
+          sqlite.prepare('DELETE FROM categories WHERE id = ?').run(raceCat);
+        }
+        return run();
+      },
+      async () => {
+        const refusedBatch = await call('POST', '/api/projects/TASK/issues/batch', {
+          issues: [{ summary: '拒否一括', category_ids: [raceCat], assignee_ids: [satoId], ball_holder_id: suzukiId }],
+        });
+        assert.equal(refusedBatch.status, 400);
+      }
+    );
+    assert.equal((sqlite.prepare('SELECT COUNT(*) AS n FROM issues').get() as { n: number }).n, issuesCountBefore);
+    assert.equal((sqlite.prepare('SELECT COUNT(*) AS n FROM issue_assignees').get() as { n: number }).n, assigneesCountBefore);
+    assert.equal((sqlite.prepare('SELECT COUNT(*) AS n FROM issue_ball_holders').get() as { n: number }).n, ballCountBefore);
+
+    // 4. GET deleted mid-batch returns 404, and notifyUsersAndEmail ignores concurrently deleted issue/activity without 500.
+    let deleteOnce = true;
+    await withBatchHook(
+      async (stmts, run) => {
+        if (deleteOnce && stmts.length > 5) {
+          deleteOnce = false;
+          sqlite.prepare('DELETE FROM issues WHERE id = ?').run(batchIssue.id);
+        }
+        return run();
+      },
+      async () => {
+        const deletedDetail = await call('GET', `/api/issues/${batchKey}`);
+        assert.equal(deletedDetail.status, 404);
+      }
+    );
+    const adminUser = sqlite.prepare("SELECT * FROM users WHERE user_id = 'admin'").get() as never;
+    const emailed = await notifyUsersAndEmail(
+      { DB, APP_URL: ORIGIN } as unknown as Env,
+      { waitUntil: () => {} },
+      {
+        userIds: [satoId],
+        sender: adminUser,
+        origin: ORIGIN,
+        projectId: 1,
+        issueId: batchIssue.id,
+        issueKey: batchKey,
+        summary: 'deleted',
+        reason: 'ball',
+        ballHolderId: satoId,
+      }
+    );
+    assert.deepEqual(emailed, []);
+
+    // 5. PATCH /ball returns the ball_holder_id captured in the mutation batch even if another /ball runs before hydration finishes.
+    const raceIssue = (await call('POST', '/api/projects/TASK/issues', { summary: 'ボールスナップショット' })).data.issue;
+    const raceKey = raceIssue.issue_key as string;
+    let flipAfterBallBatch = true;
+    await withBatchHook(
+      async (stmts, run) => {
+        const res = await run();
+        if (flipAfterBallBatch && stmts.length === 6) {
+          flipAfterBallBatch = false;
+          sqlite.prepare('UPDATE issue_ball_holders SET user_id = ? WHERE issue_id = ?').run(suzukiId, raceIssue.id);
+        }
+        return res;
+      },
+      async () => {
+        const ballSnap = await call('PATCH', `/api/issues/${raceKey}/ball`, { ball_holder_id: satoId });
+        assert.equal(ballSnap.status, 200);
+        assert.equal(ballSnap.data.issue.ball_holder_id, satoId);
+      }
     );
   });
 });

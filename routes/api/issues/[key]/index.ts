@@ -1,7 +1,7 @@
 import { defineHandler } from 'void';
 import { applyPeopleHydration, hydrateIssuesWithPeople, peopleHydrationStatements } from '#server/assignees.ts';
 import { CATEGORIES_JSON_COLUMN } from '#server/categories.ts';
-import { apiContext } from '#server/context.ts';
+import { apiContext, apiNotFound } from '#server/context.ts';
 import { recordActivity } from '#server/db.ts';
 import { deleteStoredFiles } from '#server/files.ts';
 import { json, nowSql, safeJsonParse } from '#server/http.ts';
@@ -168,13 +168,14 @@ export const GET = defineHandler(async (c) => {
   stmts.push(
     env.DB.prepare(
       `INSERT INTO recently_viewed (user_id, target_type, target_id, viewed_at)
-       VALUES (?, 'issue', ?, ?)
+       SELECT ?, 'issue', id, ? FROM issues WHERE id = ?
        ON CONFLICT(user_id, target_type, target_id) DO UPDATE SET viewed_at = excluded.viewed_at`
-    ).bind(user.id, issue.id, nowSql())
+    ).bind(user.id, nowSql(), issue.id)
   );
 
   const batchRes = await env.DB.batch(stmts);
   const detail = batchRes[0].results[0] as IssueDetail | undefined;
+  if (!detail) return apiNotFound(c);
   const comments = batchRes[1].results as IssueCommentItem[];
   const children = batchRes[2].results as ChildIssueItem[];
   const attachments = batchRes[3].results as (AttachmentRow & { uploader_name: string | null })[];
@@ -187,7 +188,7 @@ export const GET = defineHandler(async (c) => {
     parentIdx !== -1 ? ((batchRes[parentIdx].results[0] as Pick<IssueRow, 'id' | 'issue_key' | 'summary'> | undefined) ?? null) : null;
 
   const [[hydratedDetail], hydratedChildren] = await Promise.all([
-    applyPeopleHydration(env.DB, [detail!], [batchRes[hydrationStart], batchRes[hydrationStart + 1], batchRes[hydrationStart + 2]]),
+    applyPeopleHydration(env.DB, [detail], [batchRes[hydrationStart], batchRes[hydrationStart + 1], batchRes[hydrationStart + 2]]),
     children.length > 0 ? hydrateIssuesWithPeople(env.DB, children) : Promise.resolve([]),
   ]);
 

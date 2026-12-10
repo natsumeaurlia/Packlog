@@ -1,12 +1,15 @@
 import type { CloudContext } from 'void';
 import {
+  applyPeopleHydration,
+  buildPeopleInsertByIssueKeyStatements,
   buildPeopleSyncStatements,
   currentIssuePeopleStatements,
   formatUserNames,
-  hydrateIssuesWithPeople,
   loadUserNameMap,
   parseCurrentIssuePeople,
   parsePeopleInput,
+  peopleHydrationByIssueKeyStatements,
+  peopleHydrationStatements,
   sameIdList,
   validatePeopleMembership,
 } from './assignees.ts';
@@ -590,6 +593,8 @@ export async function applyIssueUpdate(
   const wallNow = nowSql();
   let now = wallNow;
   let updated: IssueRow & { categories_json?: string | null } = issue;
+  const [roleStmt, ballStmt] = peopleHydrationStatements(env.DB, JSON.stringify([issue.id]));
+  let hydratedPeopleRes: [D1Result, D1Result];
   if (updates.length > 0 || peopleChanged) {
     updates.push('updated_by = ?', `updated_at = ${MONOTONIC_UPDATED_AT_SQL}`);
     vals.push(user.id, wallNow, wallNow);
@@ -618,8 +623,10 @@ export async function applyIssueUpdate(
       ...syncStmts,
       env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} WHERE ${where} RETURNING *`).bind(...vals, ...whereBinds),
       env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.id = ?`).bind(issue.id),
+      roleStmt,
+      ballStmt,
     ]);
-    const saved = batchRes.at(-2)?.results[0] as IssueRow | undefined;
+    const saved = batchRes.at(-4)?.results[0] as IssueRow | undefined;
     if (!saved) {
       const current = await loadIssueConflictSnapshot(env.DB, issue.id);
       if (!current) return deletedIssueResult();
@@ -629,11 +636,15 @@ export async function applyIssueUpdate(
       return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
     }
     now = saved.updated_at;
-    updated = (batchRes.at(-1)?.results[0] as (IssueRow & { categories_json?: string | null }) | undefined) ?? saved;
+    updated = (batchRes.at(-3)?.results[0] as (IssueRow & { categories_json?: string | null }) | undefined) ?? saved;
+    hydratedPeopleRes = [batchRes.at(-2)!, batchRes.at(-1)!];
   } else {
-    const fresh = await env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.id = ?`)
-      .bind(issue.id)
-      .first<IssueRow & { categories_json?: string | null }>();
+    const [freshRes, roleRes, ballRes] = await env.DB.batch([
+      env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.id = ?`).bind(issue.id),
+      roleStmt,
+      ballStmt,
+    ]);
+    const fresh = freshRes.results[0] as (IssueRow & { categories_json?: string | null }) | undefined;
     if (!fresh) return deletedIssueResult();
     if (expectedUpdatedAt !== null && fresh.updated_at !== expectedUpdatedAt) {
       const current = await loadIssueConflictSnapshot(env.DB, issue.id);
@@ -642,6 +653,7 @@ export async function applyIssueUpdate(
     }
     now = nextUpdatedAt(fresh.updated_at);
     updated = fresh;
+    hydratedPeopleRes = [roleRes, ballRes];
   }
   if (body.description !== undefined) {
     await claimInlineAttachments(env.DB, {
@@ -768,7 +780,7 @@ export async function applyIssueUpdate(
     await touchIssueSearchUpdatedAt(env.DB, issue.id, now);
   }
 
-  const [hydrated] = await hydrateIssuesWithPeople(env.DB, [updated]);
+  const [hydrated] = await applyPeopleHydration(env.DB, [updated], [...hydratedPeopleRes, null]);
   return { error: null, issue: hydrated, changeLog, commentId };
 }
 
@@ -837,8 +849,7 @@ async function finalizeCreatedIssue(
   project: Pick<ProjectRow, 'id' | 'project_key'>,
   created: IssueRow & { categories_json?: string | null },
   body: CheckedIssueInput,
-  origin: string,
-  now: string
+  origin: string
 ): Promise<void> {
   const summary = String(body.summary || '').trim();
   const description = String(body.description || '');
@@ -848,18 +859,6 @@ async function finalizeCreatedIssue(
   const ballHolderId = parsedPeople.value?.ballHolderId ?? null;
   const issueId = created.id;
   const issueKey = created.issue_key;
-
-  const syncStmts = buildPeopleSyncStatements(
-    env.DB,
-    issueId,
-    {
-      assigneeIds: assigneeIds.length > 0 ? assigneeIds : undefined,
-      reviewerIds: reviewerIds.length > 0 ? reviewerIds : undefined,
-      ballHolderId: ballHolderId !== null ? ballHolderId : undefined,
-    },
-    now
-  );
-  if (syncStmts.length > 0) await env.DB.batch(syncStmts);
 
   await upsertSearchIndex(env.DB, {
     entityType: 'issue',
@@ -878,6 +877,7 @@ async function finalizeCreatedIssue(
     content: { issue_key: issueKey, summary, description: description.slice(0, 140) },
     userId: user.id,
   });
+  if (activityId === null) return;
 
   const notifyList: number[] = [...assigneeIds, ...reviewerIds];
   if (ballHolderId !== null) notifyList.push(ballHolderId);
@@ -954,6 +954,7 @@ export async function createIssue(
 ): Promise<HydratedIssue<IssueRow>> {
   const now = nowSql();
   const categoryIds = parseCategoryIds(body).ids ?? [];
+  const parsedPeople = parsePeopleInput(body).value ?? { assigneeIds: undefined, reviewerIds: undefined, ballHolderId: undefined };
   const { endSeq, defaultTypeId, defaultStatusId } = await allocateCreateDefaults(
     env.DB,
     project.id,
@@ -979,15 +980,20 @@ export async function createIssue(
     ),
   ];
   if (categoryIds.length > 0) createStmts.push(insertCategoriesByIssueKeyStatement(env.DB, issueKey, categoryIds));
-  createStmts.push(env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.issue_key = ?`).bind(issueKey));
+  createStmts.push(...buildPeopleInsertByIssueKeyStatements(env.DB, issueKey, parsedPeople, now));
+  createStmts.push(
+    env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.issue_key = ?`).bind(issueKey),
+    ...peopleHydrationByIssueKeyStatements(env.DB, issueKey)
+  );
   const createRes = await env.DB.batch(createStmts);
-  const created = createRes.at(-1)!.results[0] as (IssueRow & { categories_json?: string | null }) | undefined;
+  const created = createRes.at(-3)!.results[0] as (IssueRow & { categories_json?: string | null }) | undefined;
   if (!created) {
     throw new IssueValidationError('カテゴリーにはこのプロジェクトのものを指定してください');
   }
+  const [roleRes, ballRes] = [createRes.at(-2)!, createRes.at(-1)!];
 
-  await finalizeCreatedIssue(env, ctx, user, project, created, body, origin, now);
-  const [hydrated] = await hydrateIssuesWithPeople(env.DB, [created]);
+  await finalizeCreatedIssue(env, ctx, user, project, created, body, origin);
+  const [hydrated] = await applyPeopleHydration(env.DB, [created], [roleRes, ballRes, null]);
   return hydrated;
 }
 
@@ -1021,6 +1027,7 @@ export async function createIssuesBatch(
     seq++;
     const issueKey = `${project.project_key}-${seq}`;
     keys.push(issueKey);
+    const parsedPeople = parsePeopleInput(item).value ?? { assigneeIds: undefined, reviewerIds: undefined, ballHolderId: undefined };
     createStmts.push(
       buildIssueInsertStatement(
         env.DB,
@@ -1037,6 +1044,7 @@ export async function createIssuesBatch(
       )
     );
     if (rowCategories[idx].length > 0) createStmts.push(insertCategoriesByIssueKeyStatement(env.DB, issueKey, rowCategories[idx]));
+    createStmts.push(...buildPeopleInsertByIssueKeyStatements(env.DB, issueKey, parsedPeople, now));
   }
   createStmts.push(
     env.DB.prepare(
@@ -1055,7 +1063,7 @@ export async function createIssuesBatch(
     throw new IssueValidationError(`${prefix}カテゴリーにはこのプロジェクトのものを指定してください`);
   }
   for (const [idx, created] of createdRows.entries()) {
-    await finalizeCreatedIssue(env, ctx, user, project, created, inputs[idx], origin, now);
+    await finalizeCreatedIssue(env, ctx, user, project, created, inputs[idx], origin);
   }
   return createdRows.map((c) => c.issue_key);
 }

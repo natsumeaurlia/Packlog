@@ -85,9 +85,10 @@ export const GET = defineHandler(async (c) => {
       ).bind(project.id),
       env.DB.prepare(
         `SELECT i.issue_key, c.id, c.name
-         FROM issue_categories ic
-         JOIN issues i ON i.id = ic.issue_id
-         JOIN categories c ON c.id = ic.category_id
+         FROM issues i
+         JOIN categories c
+           ON c.id = i.category_id
+           OR c.id IN (SELECT ic.category_id FROM issue_categories ic WHERE ic.issue_id = i.id)
          WHERE i.project_id = ?
          ORDER BY i.key_id ASC, c.id = i.category_id DESC, c.name ASC, c.id ASC`
       ).bind(project.id),

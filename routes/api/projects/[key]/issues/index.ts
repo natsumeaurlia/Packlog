@@ -3,7 +3,7 @@ import { hydrateIssuesWithPeople } from '#server/assignees.ts';
 import { ANY_CATEGORY_SQL, CATEGORIES_JSON_COLUMN } from '#server/categories.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody, csvEscape, safeJsonParse } from '#server/http.ts';
-import { PRIORITY_MAP, checkIssueInput, createIssue, mergeCustomFields } from '#server/issues.ts';
+import { IssueValidationError, PRIORITY_MAP, checkIssueInput, createIssue, mergeCustomFields } from '#server/issues.ts';
 import { buildFtsQuery, containsLikePattern, ensureSearchIndexBackfilled } from '#server/jp-search.ts';
 import { isGuestRole, requireProject } from '#server/projects.ts';
 import type { CustomFieldRow, IssueRow } from '#server/types.ts';
@@ -342,6 +342,11 @@ export const POST = defineHandler(async (c) => {
   if (checked.error !== null) return error(checked.error, 400);
   const customFields = await mergeCustomFields(env.DB, project.id, body.custom_fields, {});
   if (customFields.error !== null) return error(customFields.error, 400);
-  const issue = await createIssue(env, ctx, user, project, checked.input, new URL(request.url).origin, customFields.values);
-  return json({ issue }, 201);
+  try {
+    const issue = await createIssue(env, ctx, user, project, checked.input, new URL(request.url).origin, customFields.values);
+    return json({ issue }, 201);
+  } catch (err) {
+    if (err instanceof IssueValidationError) return error(err.message, 400);
+    throw err;
+  }
 });

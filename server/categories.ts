@@ -78,7 +78,7 @@ export function insertCategoriesByIssueKeyStatement(db: D1Database, issueKey: st
   return db
     .prepare(
       `INSERT OR IGNORE INTO issue_categories (issue_id, category_id)
-       SELECT i.id, c.id FROM issues i JOIN categories c ON c.id IN (SELECT value FROM json_each(?))
+       SELECT i.id, c.id FROM issues i JOIN categories c ON c.project_id = i.project_id AND c.id IN (SELECT value FROM json_each(?))
        WHERE i.issue_key = ?`
     )
     .bind(JSON.stringify(ids), issueKey);
@@ -161,7 +161,7 @@ export function promoteNextCategoryStatement(
               END,
               updated_by = ?4,
               updated_at = CASE
-                WHEN updated_at < ?3 THEN ?3
+                WHEN COALESCE(updated_at, '') < ?3 THEN ?3
                 ELSE strftime('%Y-%m-%d %H:%M:%f', updated_at, '+0.001 seconds')
               END
         WHERE project_id = ?2

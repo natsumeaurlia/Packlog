@@ -55,6 +55,10 @@ export function nowSql(): string {
   return new Date().toISOString().replace('T', ' ').slice(0, 19);
 }
 
+/** SQLite expression advancing `updated_at` monotonically against the stored row; bind `nowSql()` twice. */
+export const MONOTONIC_UPDATED_AT_SQL =
+  "CASE WHEN COALESCE(updated_at, '') < ? THEN ? ELSE strftime('%Y-%m-%d %H:%M:%f', updated_at, '+0.001 seconds') END";
+
 /**
  * Produces a UTC timestamp strictly greater than `previous` so back-to-back updates within the same wall-clock second
  * still get distinct `updated_at` values for optimistic locking while preserving lexicographical sort order.

@@ -2,7 +2,7 @@ import { defineHandler } from 'void';
 import { verifyHmacSha256 } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { recordActivity } from '#server/db.ts';
-import { json, error, nowSql, extractIssueKeys } from '#server/http.ts';
+import { json, error, MONOTONIC_UPDATED_AT_SQL, nowSql, extractIssueKeys } from '#server/http.ts';
 import type { GithubRepoRow, IssueRow, StatusRow } from '#server/types.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
 
@@ -94,8 +94,9 @@ export const POST = defineHandler(async (c) => {
         const commentBody = `**GitHub ${eventLabel}**: ${safeUrl ? `[詳細を見る](${safeUrl})` : ''}\n> ${text.slice(0, 300)}`;
         const changeLog: { field: string; label: string; old: string; new: string }[] = [];
         if (shouldClose && issue.status_id !== closedStatus.id) {
-          await env.DB.prepare('UPDATE issues SET status_id = ?, updated_at = ? WHERE id = ?')
-            .bind(closedStatus.id, nowSql(), issue.id)
+          const closeNow = nowSql();
+          await env.DB.prepare(`UPDATE issues SET status_id = ?, updated_at = ${MONOTONIC_UPDATED_AT_SQL} WHERE id = ?`)
+            .bind(closedStatus.id, closeNow, closeNow, issue.id)
             .run();
           changeLog.push({ field: 'status_id', label: '状態', old: issue.status_name || '未設定', new: closedStatus.name });
         }

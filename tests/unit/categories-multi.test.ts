@@ -2,6 +2,7 @@ import { describe, it } from 'bun:test';
 import assert from 'node:assert/strict';
 import { seedDemoDataIfEmpty } from '../../db/seed.ts';
 import * as ganttRoute from '../../routes/api/gantt.ts';
+import * as ballRoute from '../../routes/api/issues/[key]/ball.ts';
 import * as issueRoute from '../../routes/api/issues/[key]/index.ts';
 import * as jsonImportRoute from '../../routes/api/migration/json/import.ts';
 import * as categoryRoute from '../../routes/api/projects/[key]/categories/[id].ts';
@@ -28,6 +29,7 @@ async function workspace() {
     {
       '/api/gantt': ganttRoute,
       '/api/issues/:key': issueRoute,
+      '/api/issues/:key/ball': ballRoute,
       '/api/migration/json/import': jsonImportRoute,
       '/api/projects/:key/categories': categoriesRoute,
       '/api/projects/:key/categories/:id': categoryRoute,
@@ -83,6 +85,11 @@ describe('multiple categories per issue', () => {
       old: 'レビュー、設計',
       new: '運用、レビュー',
     });
+
+    const ballPassed = await call('PATCH', `/api/issues/${key}/ball`, { ball_holder_id: created.data.issue.created_by });
+    assert.equal(ballPassed.status, 200);
+    assert.ok(ballPassed.data.issue.updated_at > reordered.data.issue.updated_at);
+    assert.deepEqual(ballPassed.data.issue.category_ids, [ops, review]);
 
     const stale = await call('PATCH', `/api/issues/${key}`, { category_ids: [], expected_updated_at: issue.updated_at });
     assert.equal(stale.status, 409);

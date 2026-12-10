@@ -1,7 +1,7 @@
 import { defineHandler } from 'void';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
-import { checkIssueInput, createIssue, mergeCustomFields } from '#server/issues.ts';
+import { IssueValidationError, checkIssueInput, createIssue, mergeCustomFields } from '#server/issues.ts';
 import type { CheckedIssueInput } from '#server/issues.ts';
 import { requireProject } from '#server/projects.ts';
 
@@ -30,9 +30,14 @@ export const POST = defineHandler(async (c) => {
   }
 
   const createdKeys: string[] = [];
-  for (const item of inputs) {
-    const issue = await createIssue(env, ctx, user, project, item, new URL(request.url).origin);
-    createdKeys.push(issue.issue_key);
+  for (const [index, item] of inputs.entries()) {
+    try {
+      const issue = await createIssue(env, ctx, user, project, item, new URL(request.url).origin);
+      createdKeys.push(issue.issue_key);
+    } catch (err) {
+      if (err instanceof IssueValidationError) return error(`${index + 1}行目: ${err.message}`, 400);
+      throw err;
+    }
   }
   return json({ created: createdKeys.length, issueKeys: createdKeys }, 201);
 });

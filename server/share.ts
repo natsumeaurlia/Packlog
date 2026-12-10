@@ -1,7 +1,7 @@
 import { randomHex, sha256Hex } from './auth.ts';
 import { notifyUsersAndEmail, recordActivity } from './db.ts';
 import type { BackgroundContext } from './db.ts';
-import { error, json, nowSql } from './http.ts';
+import { error, json, MONOTONIC_UPDATED_AT_SQL, nowSql } from './http.ts';
 import { PRIORITY_MAP } from './issues.ts';
 import { reindexIssue } from './jp-search.ts';
 import { parseBoolFlag } from './projects.ts';
@@ -372,7 +372,7 @@ export async function handlePublicShareComment(
     .run();
   const commentId = cmRes.meta.last_row_id;
 
-  await env.DB.prepare('UPDATE issues SET updated_at = ? WHERE id = ?').bind(now, link.issue_id).run();
+  await env.DB.prepare(`UPDATE issues SET updated_at = ${MONOTONIC_UPDATED_AT_SQL} WHERE id = ?`).bind(now, now, link.issue_id).run();
   await reindexIssue(env.DB, link.issue_id);
 
   await notifyShareStakeholders(env, ctx, origin, link, {
@@ -451,7 +451,7 @@ export async function handlePublicShareApprove(
     .run();
   const commentId = cmRes.meta.last_row_id;
 
-  await env.DB.prepare('UPDATE issues SET updated_at = ? WHERE id = ?').bind(now, link.issue_id).run();
+  await env.DB.prepare(`UPDATE issues SET updated_at = ${MONOTONIC_UPDATED_AT_SQL} WHERE id = ?`).bind(now, now, link.issue_id).run();
   await reindexIssue(env.DB, link.issue_id);
 
   await notifyShareStakeholders(env, ctx, origin, link, {

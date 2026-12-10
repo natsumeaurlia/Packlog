@@ -99,7 +99,7 @@ export const GET = defineHandler(async (c) => {
          GROUP BY target_id
        ) sc ON sc.target_id = cm.id
        WHERE cm.issue_id = ? ${commentVisibilitySql}
-       ORDER BY cm.created_at ASC`
+       ORDER BY cm.created_at ASC, cm.id ASC`
     ).bind(issue.id, issue.id),
     env.DB.prepare(
       `SELECT i.*, st.name as status_name, st.color as status_color, st.is_closed,

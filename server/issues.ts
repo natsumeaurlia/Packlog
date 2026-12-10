@@ -17,14 +17,24 @@ import {
   buildCategorySyncStatements,
   CATEGORIES_JSON_COLUMN,
   categoryChangeLog,
-  categoryHydrationStatement,
   insertCategoriesByIssueKeyStatement,
   parseCategoryIds,
   readCategoryChange,
 } from './categories.ts';
-import type { CategoryHydrationRow, IssueCategoryHydration } from './categories.ts';
+import type { IssueCategoryHydration } from './categories.ts';
 import { apiContext, rawParam } from './context.ts';
-import { CONFLICT_MESSAGE, conflict, error, extractMentions, json, nextUpdatedAt, nowSql, parseBody, safeJsonParse } from './http.ts';
+import {
+  CONFLICT_MESSAGE,
+  MONOTONIC_UPDATED_AT_SQL,
+  conflict,
+  error,
+  extractMentions,
+  json,
+  nextUpdatedAt,
+  nowSql,
+  parseBody,
+  safeJsonParse,
+} from './http.ts';
 import { recordActivity, notifyUsersAndEmail, PRIORITIES, RESOLUTIONS } from './db.ts';
 import type { BackgroundContext } from './db.ts';
 import { claimInlineAttachments } from './files.ts';
@@ -266,7 +276,7 @@ type ConflictRow = IssueRow & {
 
 export type IssueConflictSnapshot = Omit<ConflictRow, 'categories_json'> & IssueCategoryHydration & { custom_fields: CustomFieldValues };
 
-async function loadIssueConflictSnapshot(db: D1Database, issueId: number, fallback: IssueRow): Promise<IssueConflictSnapshot> {
+async function loadIssueConflictSnapshot(db: D1Database, issueId: number): Promise<IssueConflictSnapshot | null> {
   const row = await db
     .prepare(
       `SELECT i.*,
@@ -284,24 +294,17 @@ async function loadIssueConflictSnapshot(db: D1Database, issueId: number, fallba
     )
     .bind(issueId)
     .first<ConflictRow>();
-  if (row) {
-    return {
-      ...attachCategories([row], [])[0],
-      custom_fields: safeJsonParse(row.custom_fields_json, {}),
-    };
-  }
-  const { results: catRows } = await categoryHydrationStatement(db, JSON.stringify([issueId])).all<CategoryHydrationRow>();
-  const base: ConflictRow = {
-    ...fallback,
-    status_name: null,
-    issue_type_name: null,
-    assignee_name: null,
-    updated_by_name: null,
-  };
+  if (!row) return null;
   return {
-    ...attachCategories([base], catRows)[0],
-    custom_fields: safeJsonParse(base.custom_fields_json, {}),
+    ...attachCategories([row], [])[0],
+    custom_fields: safeJsonParse(row.custom_fields_json, {}),
   };
+}
+
+export class IssueValidationError extends Error {}
+
+function deletedIssueResult(): IssueUpdateResult {
+  return { error: '課題が見つかりません', status: 404, code: 'NOT_FOUND', issue: null, changeLog: null, commentId: null };
 }
 
 /** PATCH /api/issues/:keyOrId, also reached from POST /api/issues/:keyOrId/comments with a rebuilt request. */
@@ -395,7 +398,8 @@ export async function applyIssueUpdate(
   const expectedUpdatedAt =
     typeof body.expected_updated_at === 'string' && body.expected_updated_at.length > 0 ? body.expected_updated_at : null;
   if (expectedUpdatedAt !== null && issue.updated_at !== expectedUpdatedAt) {
-    const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
+    const current = await loadIssueConflictSnapshot(env.DB, issue.id);
+    if (!current) return deletedIssueResult();
     return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
   }
   const parsedPeople = parsePeopleInput(body);
@@ -408,11 +412,10 @@ export async function applyIssueUpdate(
 
   const referenceError = await issueReferenceError(env.DB, issue.project_id, body, issue, people, currentPeople, categories?.added ?? []);
   if (referenceError) {
-    if (expectedUpdatedAt !== null) {
-      const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
-      if (current.updated_at !== expectedUpdatedAt) {
-        return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
-      }
+    const current = await loadIssueConflictSnapshot(env.DB, issue.id);
+    if (!current) return deletedIssueResult();
+    if (expectedUpdatedAt !== null && current.updated_at !== expectedUpdatedAt) {
+      return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
     }
     return { error: referenceError, issue: null, changeLog: null, commentId: null };
   }
@@ -584,16 +587,17 @@ export async function applyIssueUpdate(
     changeLog.splice(at, 0, categoryChangeLog(categories, resolveFk));
   }
 
-  const now = nextUpdatedAt(issue.updated_at);
+  const wallNow = nowSql();
+  let now = wallNow;
   let updated: IssueRow & { categories_json?: string | null } = issue;
   if (updates.length > 0 || peopleChanged) {
-    updates.push('updated_by = ?', 'updated_at = ?');
-    vals.push(user.id, now);
+    updates.push('updated_by = ?', `updated_at = ${MONOTONIC_UPDATED_AT_SQL}`);
+    vals.push(user.id, wallNow, wallNow);
     let where = expectedUpdatedAt !== null ? 'id = ? AND updated_at = ?' : 'id = ?';
     const whereBinds: (string | number)[] = expectedUpdatedAt !== null ? [issue.id, expectedUpdatedAt] : [issue.id];
     if (categories && categories.next.length > 0) {
-      where += ' AND (SELECT COUNT(*) FROM categories WHERE id IN (SELECT value FROM json_each(?))) = ?';
-      whereBinds.push(JSON.stringify(categories.next), categories.next.length);
+      where += ' AND (SELECT COUNT(*) FROM categories WHERE project_id = ? AND id IN (SELECT value FROM json_each(?))) = ?';
+      whereBinds.push(issue.project_id, JSON.stringify(categories.next), categories.next.length);
     }
     const categoryStmts = categories
       ? buildCategorySyncStatements(env.DB, issue.id, categories.next, `EXISTS (SELECT 1 FROM issues WHERE ${where})`, whereBinds)
@@ -605,9 +609,14 @@ export async function applyIssueUpdate(
     ]);
     const saved = batchRes.at(-2)?.results[0] as IssueRow | undefined;
     if (!saved) {
-      const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
+      const current = await loadIssueConflictSnapshot(env.DB, issue.id);
+      if (!current) return deletedIssueResult();
+      if (expectedUpdatedAt === null && current.updated_at === issue.updated_at) {
+        return { error: 'カテゴリーにはこのプロジェクトのものを指定してください', issue: null, changeLog: null, commentId: null };
+      }
       return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
     }
+    now = saved.updated_at;
     updated = (batchRes.at(-1)?.results[0] as (IssueRow & { categories_json?: string | null }) | undefined) ?? saved;
     const syncStmts = buildPeopleSyncStatements(
       env.DB,
@@ -620,6 +629,13 @@ export async function applyIssueUpdate(
       now
     );
     if (syncStmts.length > 0) await env.DB.batch(syncStmts);
+  } else {
+    const fresh = await env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.id = ?`)
+      .bind(issue.id)
+      .first<IssueRow & { categories_json?: string | null }>();
+    if (!fresh) return deletedIssueResult();
+    now = nextUpdatedAt(fresh.updated_at);
+    updated = fresh;
   }
   if (body.description !== undefined) {
     await claimInlineAttachments(env.DB, {
@@ -633,12 +649,15 @@ export async function applyIssueUpdate(
   let commentId: number | null = null;
   if (changeLog.length > 0 || commentText) {
     const storeInternal = isInternal ? 1 : 0;
-    const cmRes = await env.DB.prepare(
-      'INSERT INTO issue_comments (issue_id, content, change_log_json, is_internal, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    const cmRow = await env.DB.prepare(
+      `INSERT INTO issue_comments (issue_id, content, change_log_json, is_internal, created_by, created_at, updated_at)
+       SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM issues WHERE id = ?)
+       RETURNING id`
     )
-      .bind(issue.id, commentText, JSON.stringify(changeLog), storeInternal, user.id, now, now)
-      .run();
-    commentId = cmRes.meta.last_row_id;
+      .bind(issue.id, commentText, JSON.stringify(changeLog), storeInternal, user.id, now, now, issue.id)
+      .first<{ id: number }>();
+    if (!cmRow) return deletedIssueResult();
+    commentId = cmRow.id;
 
     const activityContent: Record<string, unknown> = {
       issue_key: issue.issue_key,
@@ -727,12 +746,6 @@ export async function applyIssueUpdate(
     await touchIssueSearchUpdatedAt(env.DB, issue.id, now);
   }
 
-  if (typeof updated.categories_json !== 'string') {
-    const fresh = await env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.id = ?`)
-      .bind(issue.id)
-      .first<IssueRow & { categories_json?: string | null }>();
-    if (fresh) updated = fresh;
-  }
   const [hydrated] = await hydrateIssuesWithPeople(env.DB, [updated]);
   return { error: null, issue: hydrated, changeLog, commentId };
 }
@@ -782,14 +795,25 @@ export async function createIssue(
 
   const issueKey = `${project.project_key}-${nextSeq}`;
   const hours = (v: unknown) => (v !== '' && v != null ? Number(v) : null);
+  const hasCategories = categoryIds.length > 0;
+  const categoriesJson = hasCategories ? JSON.stringify(categoryIds) : '';
   const createStmts: D1PreparedStatement[] = [
     env.DB.prepare(
-      `INSERT INTO issues (
-        project_id, key_id, issue_key, parent_issue_id, issue_type_id, summary, description,
-        status_id, priority_id, assignee_id, category_id, milestone_id,
-        start_date, due_date, estimated_hours, actual_hours, custom_fields_json,
-        created_by, updated_by, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      hasCategories
+        ? `INSERT INTO issues (
+             project_id, key_id, issue_key, parent_issue_id, issue_type_id, summary, description,
+             status_id, priority_id, assignee_id, category_id, milestone_id,
+             start_date, due_date, estimated_hours, actual_hours, custom_fields_json,
+             created_by, updated_by, created_at, updated_at
+           )
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE (SELECT COUNT(*) FROM categories WHERE project_id = ? AND id IN (SELECT value FROM json_each(?))) = ?`
+        : `INSERT INTO issues (
+             project_id, key_id, issue_key, parent_issue_id, issue_type_id, summary, description,
+             status_id, priority_id, assignee_id, category_id, milestone_id,
+             start_date, due_date, estimated_hours, actual_hours, custom_fields_json,
+             created_by, updated_by, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       project.id,
       nextSeq,
@@ -811,13 +835,17 @@ export async function createIssue(
       user.id,
       user.id,
       now,
-      now
+      now,
+      ...(hasCategories ? [project.id, categoriesJson, categoryIds.length] : [])
     ),
   ];
-  if (categoryIds.length > 0) createStmts.push(insertCategoriesByIssueKeyStatement(env.DB, issueKey, categoryIds));
+  if (hasCategories) createStmts.push(insertCategoriesByIssueKeyStatement(env.DB, issueKey, categoryIds));
   createStmts.push(env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.issue_key = ?`).bind(issueKey));
   const createRes = await env.DB.batch(createStmts);
-  const created = createRes.at(-1)!.results[0] as IssueRow & { categories_json?: string | null };
+  const created = createRes.at(-1)!.results[0] as (IssueRow & { categories_json?: string | null }) | undefined;
+  if (!created) {
+    throw new IssueValidationError('カテゴリーにはこのプロジェクトのものを指定してください');
+  }
 
   const issueId = created.id;
   const syncStmts = buildPeopleSyncStatements(

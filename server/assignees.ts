@@ -1,8 +1,8 @@
-import { attachCategories, categoryHydrationStatement } from './categories.ts';
+import { attachCategories, CATEGORIES_JSON_COLUMN, categoryHydrationStatement } from './categories.ts';
 import type { CategoryHydrationRow, IssueCategoryHydration } from './categories.ts';
 import { recordActivity, notifyUsersAndEmail } from './db.ts';
 import type { BackgroundContext } from './db.ts';
-import { nowSql } from './http.ts';
+import { MONOTONIC_UPDATED_AT_SQL, nowSql } from './http.ts';
 import type { AuthUser, Env, IssueAssigneeRole, IssueRow, RequestBody, UserRow } from './types.ts';
 import { dispatchProjectWebhooks } from './webhooks.ts';
 
@@ -294,7 +294,7 @@ export function peopleHydrationStatements(
 export async function applyPeopleHydration<T extends HydratableIssue>(
   db: D1Database,
   issues: T[],
-  [roleRes, ballRes, categoryRes]: [D1Result, D1Result, D1Result]
+  [roleRes, ballRes, categoryRes]: [D1Result, D1Result, D1Result | null]
 ): Promise<HydratedIssue<T>[]> {
   if (issues.length === 0) return [];
   const assigneesMap = new Map<number, IssuePerson[]>();
@@ -330,7 +330,7 @@ export async function applyPeopleHydration<T extends HydratableIssue>(
     for (const u of results) fallbackUsers.set(u.id, u);
   }
 
-  return attachCategories(issues, categoryRes.results as CategoryHydrationRow[]).map((issue) => {
+  return attachCategories(issues, (categoryRes?.results ?? []) as CategoryHydrationRow[]).map((issue) => {
     let rawAssignees = assigneesMap.get(issue.id) ?? [];
     if (rawAssignees.length === 0 && issue.assignee_id) {
       const fromRow =
@@ -367,12 +367,17 @@ export async function applyPeopleHydration<T extends HydratableIssue>(
 export async function hydrateIssuesWithPeople<T extends HydratableIssue>(db: D1Database, issues: T[]): Promise<HydratedIssue<T>[]> {
   if (issues.length === 0) return [];
   const idsJson = JSON.stringify([...new Set(issues.map((i) => i.id))]);
-  const [roleRes, ballRes, categoryRes] = await db.batch(peopleHydrationStatements(db, idsJson));
+  const [roleStmt, ballStmt, categoryStmt] = peopleHydrationStatements(db, idsJson);
+  if (issues.every((i) => typeof i.categories_json === 'string')) {
+    const [roleRes, ballRes] = await db.batch([roleStmt, ballStmt]);
+    return applyPeopleHydration(db, issues, [roleRes, ballRes, null]);
+  }
+  const [roleRes, ballRes, categoryRes] = await db.batch([roleStmt, ballStmt, categoryStmt]);
   return applyPeopleHydration(db, issues, [roleRes, ballRes, categoryRes]);
 }
 
 export type PassBallResult =
-  | { error: string; issue: null; changeLog: null; commentId: null }
+  | { error: string; status?: number; code?: string; issue: null; changeLog: null; commentId: null }
   | { error: null; issue: HydratedIssue<IssueRow>; changeLog: PeopleChangeEntry[]; commentId: number | null };
 
 /**
@@ -407,7 +412,11 @@ export async function passIssueBall(
   }
 
   if (nextBallId === current.ballHolderId) {
-    const [hydrated] = await hydrateIssuesWithPeople(env.DB, [issue]);
+    const fresh = await env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.id = ?`)
+      .bind(issue.id)
+      .first<IssueRow & { categories_json?: string | null }>();
+    if (!fresh) return { error: '課題が見つかりません', status: 404, code: 'NOT_FOUND', issue: null, changeLog: null, commentId: null };
+    const [hydrated] = await hydrateIssuesWithPeople(env.DB, [fresh]);
     return { error: null, issue: hydrated, changeLog: [], commentId: null };
   }
 
@@ -421,22 +430,32 @@ export async function passIssueBall(
     },
   ];
 
-  const now = nowSql();
-  const [ballUpsertStmt] = buildPeopleSyncStatements(
-    env.DB,
-    issue.id,
-    { assigneeIds: undefined, reviewerIds: undefined, ballHolderId: nextBallId },
-    now
-  );
-  const [, updatedRes, cmRes] = await env.DB.batch([
-    ballUpsertStmt,
-    env.DB.prepare('UPDATE issues SET updated_by = ?, updated_at = ? WHERE id = ? RETURNING *').bind(user.id, now, issue.id),
+  const wallNow = nowSql();
+  const [updatedRes, , cmRes, freshRes] = await env.DB.batch([
+    env.DB.prepare(`UPDATE issues SET updated_by = ?, updated_at = ${MONOTONIC_UPDATED_AT_SQL} WHERE id = ? RETURNING *`).bind(
+      user.id,
+      wallNow,
+      wallNow,
+      issue.id
+    ),
     env.DB.prepare(
-      'INSERT INTO issue_comments (issue_id, content, change_log_json, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
-    ).bind(issue.id, '', JSON.stringify(changeLog), user.id, now, now),
+      `INSERT INTO issue_ball_holders (issue_id, user_id, updated_at)
+       SELECT i.id, ?, i.updated_at FROM issues i WHERE i.id = ?
+       ON CONFLICT(issue_id) DO UPDATE SET user_id = excluded.user_id, updated_at = excluded.updated_at`
+    ).bind(nextBallId, issue.id),
+    env.DB.prepare(
+      `INSERT INTO issue_comments (issue_id, content, change_log_json, created_by, created_at, updated_at)
+       SELECT i.id, ?, ?, ?, i.updated_at, i.updated_at FROM issues i WHERE i.id = ?
+       RETURNING id`
+    ).bind('', JSON.stringify(changeLog), user.id, issue.id),
+    env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.id = ?`).bind(issue.id),
   ]);
-  const updated = (updatedRes.results[0] as IssueRow | undefined) ?? issue;
-  const commentId = cmRes.meta.last_row_id;
+  const saved = updatedRes.results[0] as IssueRow | undefined;
+  if (!saved) {
+    return { error: '課題が見つかりません', status: 404, code: 'NOT_FOUND', issue: null, changeLog: null, commentId: null };
+  }
+  const updated = (freshRes.results[0] as (IssueRow & { categories_json?: string | null }) | undefined) ?? saved;
+  const commentId = (cmRes.results[0] as { id: number } | undefined)?.id ?? null;
 
   const activityId = await recordActivity(env.DB, {
     projectId: issue.project_id,

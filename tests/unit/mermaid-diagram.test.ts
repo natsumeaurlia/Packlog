@@ -88,6 +88,15 @@ describe('Mermaid diagrams in Markdown', () => {
     assert.ok(!journey.svg?.includes('foreignObject'));
   });
 
+  it('keeps the code of a drawn diagram in a fold under the image', async () => {
+    const { host } = await draw('flowchart LR\n  A[Hello] --> B[World]');
+    assert.equal(
+      host.querySelector('img + details')?.outerHTML,
+      '<details class="fold-toggle"><summary>Mermaid のコード</summary>' +
+        '<div class="fold-toggle-body"><pre><code>flowchart LR\n  A[Hello] --&gt; B[World]</code></pre></div></details>'
+    );
+  });
+
   it('ignores directives that set htmlLabels, themeCSS, fontFamily or default secure keys', async () => {
     const init = await draw(
       '%%{init: {"theme": "forest", "maxTextSize": 5, "htmlLabels": true, "flowchart": {"htmlLabels": true}, ' +

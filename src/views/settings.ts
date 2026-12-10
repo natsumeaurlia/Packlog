@@ -149,7 +149,7 @@ export async function renderProjectSettings(
               <tr>
                 <td><div class="flex items-center gap-2">${avatarHtml(m.name, m.avatar_color, 'avatar-sm')} <strong>${esc(m.name)}</strong></div></td>
                 <td class="text-muted">${esc(m.email)}</td>
-                <td>${m.role === 'admin' ? '管理者' : 'メンバー'}</td>
+                <td>${m.role === 'admin' ? '管理者' : m.role === 'guest' ? 'ゲスト' : 'メンバー'}</td>
                 <td><button type="button" class="btn btn-xs" data-rm-mem="${m.id}">外す</button></td>
               </tr>
             `

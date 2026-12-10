@@ -38,6 +38,7 @@ let mfaSetupRequired = false;
 let ssoEnforced = false;
 /** This deployment can send mail, so a password reset link can reach its owner. */
 let passwordResetByMail = false;
+let setupTokenRequired = false;
 
 const AUTH_BRAND = `
   <div class="auth-brand">
@@ -99,6 +100,14 @@ async function renderAuthScreen(initialNotice = '') {
                   : `<input class="form-control" name="password" type="password" required minlength="${passwordMinLength}" autocomplete="new-password" placeholder="${passwordMinLength}文字以上" />`
               }
             </div>
+            ${
+              mode === 'register' && setupTokenRequired
+                ? `<div class="form-group">
+                    <label class="form-label">セットアップトークン *</label>
+                    <input class="form-control" name="setup_token" type="password" required autocomplete="off" />
+                  </div>`
+                : ''
+            }
             <button type="submit" class="btn btn-primary" style="width:100%;height:38px;font-size:14px;">
               ${mode === 'login' ? 'ログイン' : state.needsSetup ? '初期管理者アカウントを作成' : 'アカウントを作成'}
             </button>
@@ -116,7 +125,7 @@ async function renderAuthScreen(initialNotice = '') {
           ${
             state.needsSetup
               ? `<div class="auth-hint">
-                  初回セットアップ: 最初に作成されたアカウントに管理者権限が付与されます。
+                  初回セットアップ: 最初に作成されたアカウントに管理者権限が付与されます。${setupTokenRequired ? 'デプロイ時に設定した SETUP_TOKEN を入力してください。' : ''}
                 </div>`
               : ''
           }
@@ -1601,6 +1610,7 @@ async function bootstrap() {
     mfaSetupRequired = !!me.mfaSetupRequired;
     ssoEnforced = !!me.ssoEnforced;
     passwordResetByMail = !!me.passwordResetByMail;
+    setupTokenRequired = !!me.setupTokenRequired;
     if (state.user && !mfaSetupRequired) {
       const projRes = await api('/api/projects');
       state.projects = projRes.projects || [];

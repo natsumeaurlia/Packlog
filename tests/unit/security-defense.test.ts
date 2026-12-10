@@ -16,7 +16,7 @@ import * as shareCommentRoute from '../../routes/api/share/[token]/comments.ts';
 import * as shareGetRoute from '../../routes/api/share/[token]/index.ts';
 import * as issueRoute from '../../routes/api/issues/[key]/index.ts';
 import * as issuesRoute from '../../routes/api/projects/[key]/issues/index.ts';
-import { consumeRateLimit, isRateLimited, pruneExpiredRateLimits } from '../../server/rate-limit.ts';
+import { consumeRateLimit, isRateLimited, pruneExpiredRateLimits, refundRateLimits } from '../../server/rate-limit.ts';
 import { isBlockedEdgeProbe } from '../../server/security.ts';
 import type { Env } from '../../server/types.ts';
 import { createMemoryBucket, createMemoryDb, seededApiKey } from '../helpers/memory-db.ts';
@@ -304,6 +304,16 @@ describe('Layer 1 built-in D1 rate limiting', () => {
 
     const pruned = await pruneExpiredRateLimits(DB, baseMs + 130_000);
     assert.equal(pruned, 1);
+  });
+
+  it('gives a slot back only to the window it was taken in', async () => {
+    const { DB } = createMemoryDb();
+    const rule = { key: 'test:refund', limit: 5, windowSec: 60 };
+    const baseMs = Date.parse('2026-06-01T00:00:00Z');
+    const first = await consumeRateLimit(DB, rule, baseMs);
+    await consumeRateLimit(DB, rule, baseMs + 61_000);
+    await refundRateLimits(DB, [{ key: rule.key, resetAt: first.resetAt }]);
+    assert.equal((await isRateLimited(DB, rule.key, rule.limit, baseMs + 62_000)).count, 1);
   });
 
   it('locks password login after 10 failures for the same IP and account, and resets on success', async () => {

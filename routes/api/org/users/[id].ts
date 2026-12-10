@@ -7,16 +7,18 @@ import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
 import { describeMailResult } from '#server/email.ts';
 import { json, error, parseBody, nowSql } from '#server/http.ts';
 import type { AuthUser, UserRow } from '#server/types.ts';
-import { deleteUserRow } from '#server/users.ts';
+import { IS_PERSON, deleteUserRow } from '#server/users.ts';
 
 type TargetGuard = { denied: Response; user: null; targetId: null } | { denied: null; user: AuthUser; targetId: number };
 
-/** What both handlers check first: `:id` is a number, then the caller is an admin. */
-function requireAdminAndTarget(c: CloudContext): TargetGuard {
+/** What both handlers check first: `:id` is a number, the caller is an admin, and the target is not a share link's row. */
+async function requireAdminAndTarget(c: CloudContext): Promise<TargetGuard> {
   const id = digitsParam(c, 'id');
   if (id === null) return { denied: apiNotFound(c), user: null, targetId: null };
   const { denied, user } = requireAdmin(c.get('currentUser'));
   if (denied) return { denied, user: null, targetId: null };
+  const link = await apiContext(c).env.DB.prepare(`SELECT 1 FROM users WHERE id = ? AND NOT ${IS_PERSON}`).bind(Number(id)).first();
+  if (link) return { denied: error('ユーザーが見つかりません', 404, 'NOT_FOUND'), user: null, targetId: null };
   return { denied: null, user, targetId: Number(id) };
 }
 
@@ -26,7 +28,7 @@ function requireAdminAndTarget(c: CloudContext): TargetGuard {
  */
 export const PATCH = defineHandler(async (c) => {
   const { request, env, url } = apiContext(c);
-  const { denied, user, targetId } = requireAdminAndTarget(c);
+  const { denied, user, targetId } = await requireAdminAndTarget(c);
   if (denied) return denied;
   const body = await parseBody(request);
   let mail: ReturnType<typeof describeMailResult> | undefined;
@@ -71,7 +73,7 @@ export const PATCH = defineHandler(async (c) => {
 
 export const DELETE = defineHandler(async (c) => {
   const { request, env } = apiContext(c);
-  const { denied, user, targetId } = requireAdminAndTarget(c);
+  const { denied, user, targetId } = await requireAdminAndTarget(c);
   if (denied) return denied;
   if (targetId === user.id) return error('自分自身は削除できません', 400);
   const target = await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(targetId).first<Pick<UserRow, 'email'>>();

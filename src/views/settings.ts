@@ -20,6 +20,7 @@ import { decodeCsvBytes } from '../csv-encoding.ts';
 import { CUSTOM_FIELD_TYPE_LABELS } from './custom-fields.ts';
 import { renderRecurringIssuesPanel } from './recurring-issues.ts';
 import '../css/apikeys.css';
+import '../css/share.css';
 
 const PROJECT_FEATURES: [string, string][] = [
   ['chart_enabled', 'チャートを使用する（ガントチャート・バーンダウンチャート）'],
@@ -49,6 +50,7 @@ export async function renderProjectSettings(
     { id: 'recurring', label: '繰り返しタスク' },
     { id: 'custom', label: 'カスタム属性' },
     { id: 'integrations', label: 'インテグレーション / Webhook' },
+    { id: 'share', label: '共有リンク' },
     { id: 'migration', label: 'インポート・エクスポート' },
   ];
 
@@ -505,9 +507,10 @@ export async function renderProjectSettings(
       };
     });
 
-    if (tab === 'recurring') {
-      const pane = container.querySelector<HTMLElement>('.settings-content-pane');
-      if (pane) await renderRecurringIssuesPanel(pane, projectKey, meta);
+    if (tab === 'recurring' || tab === 'share') {
+      const pane = container.querySelector<HTMLElement>('.settings-content-pane')!;
+      if (tab === 'recurring') await renderRecurringIssuesPanel(pane, projectKey, meta);
+      else await renderProjectSharesPanel(pane, projectKey);
       return;
     }
 
@@ -739,6 +742,112 @@ export async function renderProjectSettings(
   }
 
   await load();
+}
+
+function showProjectShareUrl(url: string, label: string, withPassword: boolean): void {
+  // Keep every one-time URL in its own top-layer dialog so a slow response never replaces another URL or open modal.
+  let dlg = document.querySelector<HTMLDialogElement>('#pshare-result-dialog[open]');
+  if (!dlg) {
+    dlg = document.createElement('dialog');
+    dlg.id = 'pshare-result-dialog';
+    dlg.className = 'tasklog-dialog';
+    dlg.setAttribute('closedby', 'any');
+    dlg.innerHTML = `
+      <div class="modal-header">
+        <h1>共有リンクを作成しました</h1>
+        <button type="button" class="icon-btn" id="pshare-result-close" aria-label="閉じる">${ICONS.close}</button>
+      </div>
+      <div class="modal-body"><div class="share-modal-body" id="pshare-result-list"></div></div>
+    `;
+    dlg.addEventListener('close', () => dlg!.remove());
+    dlg.querySelector<HTMLElement>('#pshare-result-close')!.onclick = () => dlg!.close();
+    document.body.appendChild(dlg);
+    dlg.showModal();
+  }
+  const box = document.createElement('div');
+  box.className = 'share-url-box';
+  box.innerHTML = `
+    <strong style="font-size:12px;color:#334155;">共有URL（${esc(label)}）</strong>
+    <div class="share-url-row">
+      <input class="form-control" readonly value="${esc(url)}" aria-label="共有URL" />
+      <button type="button" class="btn btn-sm">${ICONS.copy} コピー</button>
+    </div>
+    <div class="text-xs text-muted">このURLは今だけ表示されます。閉じると再表示できません。${withPassword ? 'パスワードは別の方法で伝えてください。' : ''}</div>
+  `;
+  box.querySelector<HTMLElement>('button')!.onclick = () => void copyText(url, '共有URLをコピーしました');
+  dlg.querySelector<HTMLElement>('#pshare-result-list')!.appendChild(box);
+}
+
+async function renderProjectSharesPanel(pane: HTMLElement, projectKey: string): Promise<void> {
+  const sharesPath = `/api/projects/${encodeURIComponent(projectKey)}/shares`;
+  const { links }: { links: ApiData[] } = await api(sharesPath);
+  const rows = links
+    .map(
+      (l) => `<tr>
+        <td class="text-xs text-muted">#${l.id}</td>
+        <td class="text-sm">${l.can_edit ? '編集可' : '閲覧のみ'}</td>
+        <td class="text-sm">${l.has_password ? `${ICONS.lock} パスワード` : 'リンクを知っている全員'}</td>
+        <td class="text-xs text-muted">${esc(l.created_by_name || '')}<br>${esc(formatDateTime(l.created_at).slice(0, 16))}</td>
+        <td><button type="button" class="btn btn-xs share-btn-danger" data-unshare="${l.id}">${ICONS.trash} 削除</button></td>
+      </tr>`
+    )
+    .join('');
+  pane.innerHTML = `
+    <h2 style="margin:0 0 12px;font-size:17px;">共有リンク</h2>
+    <p class="text-xs text-muted" style="margin-top:0;">ログインせずにこのプロジェクトを開ける URL を作ります。URL は作成した直後にだけ表示されます。</p>
+    <form id="add-share-form" class="card card-body mb-3 share-toggle-list" style="max-width:820px;">
+      <div class="form-label">権限</div>
+      <label class="share-toggle-item"><input type="radio" name="can_edit" value="" checked /><span>閲覧のみ</span></label>
+      <label class="share-toggle-item"><input type="radio" name="can_edit" value="1" /><span>編集可</span></label>
+      <div class="text-xs" id="share-edit-note" style="color:#d9383a;" hidden>リンクを知っている人は誰でも課題・Wiki・ファイルを追加、変更、削除できます</div>
+      <div class="form-label">開ける人</div>
+      <label class="share-toggle-item"><input type="radio" name="access" value="open" checked /><span>リンクを知っている全員</span></label>
+      <label class="share-toggle-item"><input type="radio" name="access" value="password" /><span>パスワードを知っている人</span></label>
+      <input class="form-control" type="password" name="password" placeholder="パスワード（8〜128文字）" maxlength="128" autocomplete="new-password" style="max-width:320px;" hidden />
+      <div><button type="submit" class="btn btn-primary btn-sm">${ICONS.link} 共有リンクを作成</button></div>
+    </form>
+    ${
+      links.length
+        ? `<table class="data-table" style="max-width:820px;border:1px solid #e5e5e5;">
+            <thead><tr><th style="width:60px;">ID</th><th>権限</th><th>開ける人</th><th>作成者 / 作成日</th><th style="width:90px;"></th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>`
+        : '<div class="text-xs text-muted">共有リンクはまだありません。</div>'
+    }
+  `;
+  const form = pane.querySelector<HTMLFormElement>('#add-share-form')!;
+  const picked = (name: string) => (form.elements.namedItem(name) as RadioNodeList).value;
+  form.onchange = () => {
+    form.password.hidden = picked('access') !== 'password';
+    pane.querySelector<HTMLElement>('#share-edit-note')!.hidden = !picked('can_edit');
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const withPassword = picked('access') === 'password';
+    const button = form.querySelector('button')!;
+    button.disabled = true;
+    try {
+      const body = { can_edit: !!picked('can_edit'), ...(withPassword ? { password: form.password.value } : {}) };
+      const created = await api(sharesPath, { method: 'POST', body });
+      showProjectShareUrl(`${location.origin}/${created.share_path}`, body.can_edit ? '編集可' : '閲覧のみ', withPassword);
+      await renderProjectSharesPanel(pane, projectKey);
+    } catch (err) {
+      button.disabled = false;
+      toast((err as Error).message, 'error');
+    }
+  };
+  pane.querySelectorAll<HTMLElement>('[data-unshare]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (!confirm('この共有リンクを削除しますか？URLを知っている人も開けなくなります。')) return;
+      try {
+        await api(`${sharesPath}/${btn.dataset.unshare}`, { method: 'DELETE' });
+        toast('共有リンクを削除しました');
+        await renderProjectSharesPanel(pane, projectKey);
+      } catch (err) {
+        toast((err as Error).message, 'error');
+      }
+    };
+  });
 }
 
 /** A person an export file names, as the user-linking dialog lists them. */

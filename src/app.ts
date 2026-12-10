@@ -504,7 +504,7 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
   const sidebarItems = proj
     ? [
         { id: 'home', label: 'ホーム', icon: ICONS.home, href: `/projects/${proj.project_key}` },
-        { id: 'add', label: '課題の追加', icon: ICONS.plus, href: `/projects/${proj.project_key}/add` },
+        { id: 'add', label: '課題の追加', icon: ICONS.plus, href: `/projects/${proj.project_key}/add`, needs: 'edit' },
         { id: 'issues', label: '課題', icon: ICONS.issues, href: `/projects/${proj.project_key}/issues` },
         { id: 'board', label: 'ボード', icon: ICONS.board, href: `/projects/${proj.project_key}/board` },
         ...(proj.chart_enabled !== 0
@@ -535,7 +535,7 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
         </div>
         ${
           canManageProject(proj)
-            ? `<a href="/projects/${esc(proj.project_key)}/settings?tab=members" data-nav="/projects/${esc(proj.project_key)}/settings?tab=members" class="btn btn-dark btn-sm">ユーザーを招待する</a>`
+            ? `<a href="/projects/${esc(proj.project_key)}/settings?tab=members" data-nav="/projects/${esc(proj.project_key)}/settings?tab=members" class="btn btn-dark btn-sm" data-needs="member">ユーザーを招待する</a>`
             : ''
         }
       `
@@ -556,6 +556,7 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
         </div>
 
         <div class="topbar-right">
+          ${state.user?.link ? '<button type="button" class="btn btn-sm" id="link-exit-btn">共有を終了</button>' : ''}
           <button type="button" class="cmd-palette-trigger" id="nav-cmd-palette-btn" title="クイック検索 (${esc(commandShortcutLabel())})" aria-label="クイック検索">
             ${ICONS.search}
             <kbd class="cmd-palette-kbd">${esc(commandShortcutLabel())}</kbd>
@@ -606,7 +607,7 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
               ${sidebarItems
                 .map(
                   (it) => `
-                <a href="${esc(it.href)}" data-nav="${esc(it.href)}" class="sidebar-item ${activeSidebar === it.id ? 'active' : ''}" title="${esc(it.label)}">
+                <a href="${esc(it.href)}" data-nav="${esc(it.href)}" class="sidebar-item ${activeSidebar === it.id ? 'active' : ''}" ${'needs' in it ? `data-needs="${it.needs}"` : ''} title="${esc(it.label)}">
                   ${it.icon}
                   <span class="sidebar-label">${esc(it.label)}</span>
                 </a>
@@ -1299,6 +1300,8 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
     await fetchTab('active');
   };
 
+  appEl.querySelector<HTMLElement>('#link-exit-btn')?.addEventListener('click', () => signOut());
+
   // Dropdown: User Menu
   appEl.querySelector<HTMLElement>('#nav-user-btn')!.onclick = (e: MouseEvent) => {
     e.stopPropagation();
@@ -1371,13 +1374,13 @@ const PROJECT_LOADERS: Record<string, (content: HTMLElement, projKey: string, ex
 
 const SHARE_TOKEN_RE = /^[a-zA-Z0-9_-]{16,128}$/;
 
-function parsePublicShareToken(): string | null {
+function parsePublicShareToken(): { token: string; kind: 'issue' | 'project' } | null {
   const hash = location.hash || '';
-  const match = hash.match(/^#\/share\/([^/?#]+)/);
+  const match = hash.match(/^#\/share\/(?:(project)\/)?([^/?#]+)/);
   if (!match) return null;
   try {
-    const token = decodeURIComponent(match[1]).trim();
-    return SHARE_TOKEN_RE.test(token) ? token : null;
+    const token = decodeURIComponent(match[2]).trim();
+    return SHARE_TOKEN_RE.test(token) ? { token, kind: (match[1] as 'project' | undefined) ?? 'issue' } : null;
   } catch {
     return null;
   }
@@ -1392,11 +1395,23 @@ async function renderPublicRoute(seq: number): Promise<boolean> {
     renderResetPasswordScreen();
     return true;
   }
-  const shareToken = parsePublicShareToken();
-  if (shareToken) {
-    const { renderPublicShare } = await import('./views/public-share.ts');
-    if (seq !== navSeq) return true;
-    await renderPublicShare(appEl, shareToken);
+  const share = parsePublicShareToken();
+  if (share) {
+    const render =
+      share.kind === 'project'
+        ? (await import('./views/public-project-share.ts')).renderProjectShareEntry
+        : (await import('./views/public-share.ts')).renderPublicShare;
+    if (seq === navSeq) {
+      // Each visit draws into its own element, so a late answer for an earlier link lands outside the page.
+      const page = document.createElement('div');
+      appEl.replaceChildren(page);
+      await render(page, share.token, async (projectKey) => {
+        if (seq !== navSeq) return;
+        // The session now lives in a cookie, so the token leaves the address bar and the history.
+        history.replaceState(null, '', `/projects/${encodeURIComponent(projectKey)}`);
+        await bootstrap();
+      });
+    }
     return true;
   }
   return false;
@@ -1418,6 +1433,11 @@ async function route() {
     return;
   }
 
+  const linkKey = state.user.link?.project_key;
+  const linkSections = `home|issues|board|gantt|docs|wiki|files${state.user.link?.can_edit ? '|add|edit' : ''}`;
+  if (linkKey && !new RegExp(`^(/projects/${linkKey}(/(${linkSections})(/|$)|/?$)|/view/${linkKey}-\\d+$)`).test(location.pathname)) {
+    history.replaceState(null, '', `/projects/${linkKey}`);
+  }
   const path = location.pathname;
   const sp = new URLSearchParams(location.search);
 
@@ -1587,12 +1607,14 @@ async function bootstrap() {
     state.ssoProviderName = me.ssoProviderName || 'SSO';
     state.unreadNotifications = me.unreadNotifications || 0;
     state.pendingUsers = me.pendingUsers || 0;
-    document.body.dataset.ai = me.aiAvailable ? 'on' : 'off';
+    document.body.dataset.ai = me.aiAvailable && !me.user?.link ? 'on' : 'off';
     passwordMinLength = me.passwordMinLength || 8;
     mfaSetupRequired = !!me.mfaSetupRequired;
     ssoEnforced = !!me.ssoEnforced;
     passwordResetByMail = !!me.passwordResetByMail;
-    if (state.user && !mfaSetupRequired) {
+    if (state.user?.link) document.body.dataset.shareLink = state.user.link.can_edit ? 'edit' : 'view';
+    else delete document.body.dataset.shareLink;
+    if (state.user && !state.user.link && !mfaSetupRequired) {
       const projRes = await api('/api/projects');
       state.projects = projRes.projects || [];
     }
@@ -1644,7 +1666,7 @@ attachImeGuard(document);
 
 // Keyboard Shortcuts (Cmd/Ctrl+K, /, p, c, ?)
 document.addEventListener('keydown', (e: KeyboardEvent) => {
-  if (!state.user || parsePublicShareToken() || isImeComposing(e)) return;
+  if (!state.user || state.user.link || parsePublicShareToken() || isImeComposing(e)) return;
   if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     openCommandPalette();

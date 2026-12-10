@@ -16,6 +16,9 @@ export function validEmail(email: string | undefined): email is string {
   return !!email && EMAIL.test(email);
 }
 
+/** SQL over `users` that leaves out the rows recording what a share link did. */
+export const IS_PERSON = 'is_share_link = 0';
+
 export const AVATAR_COLORS = ['#4263EB', '#1C7ED6', '#7048E8', '#AE3EC9', '#D6336C', '#E03131', '#E8590C', '#495057'];
 
 type BootstrapSpace = Pick<SpaceSettingsRow, 'id' | 'space_name' | 'theme' | 'allow_signup'>;

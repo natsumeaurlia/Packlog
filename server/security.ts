@@ -80,7 +80,7 @@ function isCsrfExemptPath(pathname: string): boolean {
  * The session cookie cancels them, since resolveRequestGate signs in with it when the key or token does not work.
  * It is matched on the raw header because parseCookies throws on a value it cannot decode.
  */
-function hasAuthHeaderWithoutSession(request: Request): boolean {
+export function hasAuthHeaderWithoutSession(request: Request): boolean {
   const header = request.headers.get('X-API-Key') || request.headers.get('Authorization');
   return Boolean(header) && !/(?:^|;)\s*tasklog_session\s*=/.test(request.headers.get('Cookie') ?? '');
 }
@@ -93,6 +93,14 @@ const honoCsrf = csrf({
   origin: (origin, c) => isTrustedOrigin(origin, c.req.url),
   secFetchSite: (site) => site === 'same-origin' || site === 'none',
 });
+
+function hasEncodedUnreservedAscii(rawPathname: string): boolean {
+  for (const [, hex] of rawPathname.matchAll(/%([0-9a-f]{2})/gi)) {
+    const ch = String.fromCharCode(Number.parseInt(hex, 16));
+    if (/^[A-Za-z0-9._~-]$/.test(ch)) return true;
+  }
+  return false;
+}
 
 /** Detects automated vulnerability scanner probes and raw path traversal / null-byte payloads before touching D1. */
 export function isBlockedEdgeProbe(rawUrl: string): boolean {
@@ -118,12 +126,11 @@ async function invokeNext(next: () => Promise<unknown>): Promise<Response | unde
   return res instanceof Response ? res : undefined;
 }
 
-async function enforceCsrf(c: Context, next: () => Promise<unknown>): Promise<Response | undefined> {
+async function enforceCsrf(c: Context, pathname: string, next: () => Promise<unknown>): Promise<Response | undefined> {
   const request = c.req.raw;
   if (SAFE_METHODS.has(request.method)) return invokeNext(next);
 
-  const url = new URL(request.url);
-  if (!url.pathname.startsWith('/api/') || isCsrfExemptPath(url.pathname) || hasAuthHeaderWithoutSession(request)) {
+  if (!pathname.startsWith('/api/') || isCsrfExemptPath(pathname) || hasAuthHeaderWithoutSession(request)) {
     return invokeNext(next);
   }
 
@@ -212,18 +219,19 @@ export async function applyEdgeSecurity(c: Context, next: () => Promise<unknown>
 
   const request = c.req.raw;
   const url = new URL(request.url);
-  const headersMiddleware = ATTACHMENT_DOWNLOAD_RE.test(url.pathname) ? honoAttachmentHeaders : honoSecureHeaders;
+  const pathname = c.req.path;
+  const headersMiddleware = ATTACHMENT_DOWNLOAD_RE.test(pathname) ? honoAttachmentHeaders : honoSecureHeaders;
   const outcome = { shortCircuited: false };
 
   const runProtected = async () => {
-    if (isBlockedEdgeProbe(request.url)) {
+    if (isBlockedEdgeProbe(request.url) || hasEncodedUnreservedAscii(url.pathname)) {
       c.res = error('Not Found', 404, 'NOT_FOUND');
       outcome.shortCircuited = true;
       return;
     }
-    const res = await enforceCsrf(c, async () => {
-      if (!SAFE_METHODS.has(request.method) && url.pathname.startsWith('/api/')) {
-        return enforceBodyLimit(c, url.pathname, next);
+    const res = await enforceCsrf(c, pathname, async () => {
+      if (!SAFE_METHODS.has(request.method) && pathname.startsWith('/api/')) {
+        return enforceBodyLimit(c, pathname, next);
       }
       return invokeNext(next);
     });

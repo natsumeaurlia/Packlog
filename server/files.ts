@@ -3,7 +3,12 @@ import { requireAuth } from './auth.ts';
 import { apiContext, apiNotFound, digitsParam } from './context.ts';
 import { error } from './http.ts';
 import { featureDisabled, isGuestRole, projectRole } from './projects.ts';
-import type { AttachmentRow, Env, ProjectRow } from './types.ts';
+import type { AttachmentRow, AuthUser, Env, ProjectRow, UserRole } from './types.ts';
+
+/** Whether the reader is kept from the files of others that are still internal (`attachments.is_internal = 1`). */
+export function hidesInternalFiles(user: AuthUser, role: UserRole | null): boolean {
+  return isGuestRole(user, role);
+}
 
 /** The attachment named by `:id`, when the signed-in user belongs to its project and, for a shared file, the project shares files. */
 export async function requireAttachment(c: CloudContext): Promise<{ denied: Response; att: null } | { denied: null; att: AttachmentRow }> {
@@ -18,6 +23,9 @@ export async function requireAttachment(c: CloudContext): Promise<{ denied: Resp
   if (att.wiki_id && isGuestRole(user, role)) {
     const wiki = await env.DB.prepare('SELECT is_internal FROM wikis WHERE id = ?').bind(att.wiki_id).first<{ is_internal: number }>();
     if (wiki?.is_internal === 1) return { denied: error('ファイルが見つかりません', 404), att: null };
+  }
+  if (att.is_internal && att.uploaded_by !== user.id && hidesInternalFiles(user, role)) {
+    return { denied: error('ファイルが見つかりません', 404), att: null };
   }
   if (att.is_shared_file) {
     const project = await env.DB.prepare('SELECT * FROM projects WHERE id = ?').bind(att.project_id).first<ProjectRow>();
@@ -39,6 +47,18 @@ export function normalizeFolder(p: unknown): string {
   return s.replace(/\/+/g, '/');
 }
 
+const attachmentIds = (text: string) => [...new Set([...text.matchAll(/\/api\/attachments\/(\d+)\/download/g)].map((m) => Number(m[1])))];
+
+/** Makes the files of the issue that `userId` uploaded and has now put in public `text` visible to every reader. */
+export async function publishAttachments(db: D1Database, issueId: number, userId: number, text: string): Promise<void> {
+  const ids = attachmentIds(text);
+  if (ids.length === 0) return;
+  await db
+    .prepare('UPDATE attachments SET is_internal = 0 WHERE issue_id = ? AND uploaded_by = ? AND id IN (SELECT value FROM json_each(?))')
+    .bind(issueId, userId, JSON.stringify(ids))
+    .run();
+}
+
 /**
  * Attaches the images and files pasted into a new issue or wiki page before it existed: those the same user
  * uploaded to the project as inline attachments, belonging to nothing yet, and linked from `text`.
@@ -53,7 +73,7 @@ export async function claimInlineAttachments(
     wikiId = null,
   }: { projectId: number; userId: number; text: string; issueId?: number | null; wikiId?: number | null }
 ): Promise<void> {
-  const ids = [...new Set([...text.matchAll(/\/api\/attachments\/(\d+)\/download/g)].map((m) => Number(m[1])))];
+  const ids = attachmentIds(text);
   if (ids.length === 0) return;
   await db
     .prepare(

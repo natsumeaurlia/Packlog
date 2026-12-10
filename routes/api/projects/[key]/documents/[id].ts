@@ -2,7 +2,7 @@ import { defineHandler } from 'void';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
 import { conflict, error, json, nextUpdatedAt, parseBody } from '#server/http.ts';
 import { pruneProjectDocumentSearchIndex, upsertSearchIndex } from '#server/jp-search.ts';
-import { projectFallback, requireProject } from '#server/projects.ts';
+import { isGuestRole, projectFallback, requireProject } from '#server/projects.ts';
 import type { DocumentRow } from '#server/types.ts';
 
 // One document with its content. Sign-in and the project are checked before the document id.
@@ -47,6 +47,10 @@ export const PATCH = defineHandler(async (c) => {
     .bind(docId, project.id)
     .first<DocumentRow>();
   if (!existing) return error('ドキュメントが見つかりません', 404);
+  const parentId = body.parent_id ? Number(body.parent_id) : null;
+  if (parentId && !(await env.DB.prepare('SELECT 1 FROM documents WHERE id = ? AND project_id = ?').bind(parentId, project.id).first())) {
+    return error('親ドキュメントが見つかりません', 400, 'INVALID_INPUT');
+  }
   const expectedUpdatedAt =
     typeof body.expected_updated_at === 'string' && body.expected_updated_at.length > 0 ? body.expected_updated_at : null;
   if (expectedUpdatedAt !== null && existing.updated_at !== expectedUpdatedAt) {
@@ -59,7 +63,7 @@ export const PATCH = defineHandler(async (c) => {
     body.title !== undefined ? String(body.title).trim() || existing.title : existing.title,
     body.content !== undefined ? String(body.content) : existing.content,
     body.icon !== undefined ? String(body.icon) : existing.icon,
-    body.parent_id !== undefined ? (body.parent_id ? Number(body.parent_id) : null) : existing.parent_id,
+    body.parent_id !== undefined ? parentId : existing.parent_id,
     user.id,
     now,
     docId,
@@ -89,20 +93,24 @@ export const DELETE = defineHandler(async (c) => {
   const id = digitsParam(c, 'id');
   if (id === null) return projectFallback(c);
   const { env } = apiContext(c);
-  const { denied, user, project } = await requireProject(c);
+  const { denied, user, project, role } = await requireProject(c);
   if (denied) return denied;
   const docId = Number(id);
   if (!docId) return apiNotFound(c);
 
-  const existing = await env.DB.prepare('SELECT id, created_by FROM documents WHERE id = ? AND project_id = ?')
-    .bind(docId, project.id)
-    .first<Pick<DocumentRow, 'id' | 'created_by'>>();
+  const existing = await env.DB.prepare('SELECT 1 FROM documents WHERE id = ? AND project_id = ?').bind(docId, project.id).first();
   if (!existing) return error('ドキュメントが見つかりません', 404);
-  if (user.role === 'guest' && existing.created_by !== user.id) {
-    return error('ゲストは他のメンバーが作成したドキュメントを削除できません', 403);
-  }
+  // Child pages go with their parent (ON DELETE CASCADE), so a guest may delete only when every page below is its own.
+  // The check is part of the DELETE, so a page moved below in the meantime cannot slip through.
+  const guest = isGuestRole(user, role);
+  const onlyOwnPages = `AND NOT EXISTS (
+    WITH RECURSIVE tree(id) AS (SELECT ? UNION SELECT d.id FROM documents d JOIN tree t ON d.parent_id = t.id)
+    SELECT 1 FROM documents WHERE id IN (SELECT id FROM tree) AND created_by IS NOT ?)`;
+  const { meta } = await env.DB.prepare(`DELETE FROM documents WHERE id = ? AND project_id = ? ${guest ? onlyOwnPages : ''}`)
+    .bind(docId, project.id, ...(guest ? [docId, user.id] : []))
+    .run();
+  if (guest && !meta.changes) return error('ゲストは他のメンバーが作成したドキュメントを削除できません', 403);
 
-  await env.DB.prepare('DELETE FROM documents WHERE id = ? AND project_id = ?').bind(docId, project.id).run();
   await pruneProjectDocumentSearchIndex(env.DB, project.id);
   return json({ ok: true });
 });

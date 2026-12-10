@@ -82,7 +82,8 @@ export const GET = defineHandler(async (c) => {
       created_by_name: creator?.name || '',
       updated_by_name: updater?.name || '',
     },
-    revisions: revs,
+    // A version saved without its internal flag (an older install, a save cut short) reads as public, so a link gets no history.
+    revisions: user.link ? [] : revs,
     attachments,
   });
 });

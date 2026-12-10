@@ -2,11 +2,11 @@ import { defineHandler } from 'void';
 import { hydrateIssuesWithPeople } from '#server/assignees.ts';
 import { apiContext } from '#server/context.ts';
 import { recordActivity } from '#server/db.ts';
-import { deleteStoredFiles } from '#server/files.ts';
+import { deleteStoredFiles, hidesInternalFiles } from '#server/files.ts';
 import { json, nowSql, safeJsonParse } from '#server/http.ts';
-import { requireIssue, updateIssue } from '#server/issues.ts';
+import { requireIssue, updateIssue, visibleCommentsSql } from '#server/issues.ts';
 import { deleteSearchIndex } from '#server/jp-search.ts';
-import { isGuestRole, visibleProjects } from '#server/projects.ts';
+import { visibleProjects } from '#server/projects.ts';
 import type { AttachmentRow, GithubEventRow, IssueCommentRow, IssueRow, IssueWatcherRow, UserRow } from '#server/types.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
 
@@ -59,8 +59,7 @@ export const GET = defineHandler(async (c) => {
   const { env } = apiContext(c);
   const { denied, user, issue, role } = await requireIssue(c);
   if (denied) return denied;
-  const guest = isGuestRole(user, role);
-  const commentVisibilitySql = guest ? 'AND cm.is_internal = 0' : '';
+  const hidesFiles = hidesInternalFiles(user, role);
 
   // An issue can point at one of another project; its key and summary are shown only to a reader who can open that project.
   const visible = visibleProjects(user, 'i.project_id');
@@ -94,7 +93,7 @@ export const GET = defineHandler(async (c) => {
          WHERE target_type = 'comment' AND target_id IN (SELECT id FROM issue_comments WHERE issue_id = ?)
          GROUP BY target_id
        ) sc ON sc.target_id = cm.id
-       WHERE cm.issue_id = ? ${commentVisibilitySql}
+       WHERE cm.issue_id = ? ${visibleCommentsSql(user, role)}
        ORDER BY cm.created_at ASC`
     ).bind(issue.id, issue.id),
     env.DB.prepare(
@@ -115,8 +114,8 @@ export const GET = defineHandler(async (c) => {
     env.DB.prepare(
       `SELECT a.*, u.name as uploader_name
        FROM attachments a LEFT JOIN users u ON u.id = a.uploaded_by
-       WHERE a.issue_id = ? ORDER BY a.created_at DESC`
-    ).bind(issue.id),
+       WHERE a.issue_id = ? ${hidesFiles ? 'AND (a.is_internal = 0 OR a.uploaded_by = ?)' : ''} ORDER BY a.created_at DESC`
+    ).bind(issue.id, ...(hidesFiles ? [user.id] : [])),
     env.DB.prepare(
       `SELECT w.user_id, u.name, u.avatar_color FROM issue_watchers w JOIN users u ON u.id = w.user_id WHERE w.issue_id = ?`
     ).bind(issue.id),
@@ -198,7 +197,7 @@ export const GET = defineHandler(async (c) => {
     parent,
     attachments,
     watchers: watcherList,
-    githubEvents: ghEvents,
+    githubEvents: user.link ? [] : ghEvents,
     relations,
   });
 });

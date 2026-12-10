@@ -3,6 +3,7 @@ import { captureAuditBody, recordApiAudit } from '#server/audit-registry.ts';
 import { resolveRequestGate } from '#server/auth.ts';
 import { apiNotFound } from '#server/context.ts';
 import { error } from '#server/http.ts';
+import { linkGuest } from '#server/project-share.ts';
 import { applyEdgeSecurity } from '#server/security.ts';
 
 /** Over https every cookie the API sets is Secure, so a browser never sends a session or sign-in state over plain http. */
@@ -26,24 +27,27 @@ export default defineMiddleware(async (c, next) => {
   return applyEdgeSecurity(c, async () => {
     const request = c.req.raw;
     const url = new URL(request.url);
-    if (!url.pathname.startsWith('/api/')) return next();
+    const pathname = c.req.path;
+    if (!pathname.startsWith('/api/')) return next();
     const auditBody = captureAuditBody(c);
 
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204 });
     }
 
-    if (url.pathname !== '/api/health') {
+    if (pathname !== '/api/health') {
       try {
         // Enforce Organization IP Access Restriction (exempting GitHub inbound webhooks), auth, and forced-MFA gate in 1 D1 call.
-        const gate = await resolveRequestGate(request, c.env, { checkIp: url.pathname !== '/api/webhooks/github' });
+        const gate = await resolveRequestGate(request, c.env, { checkIp: pathname !== '/api/webhooks/github' });
         if (!gate.ipCheck.allowed) {
           return error(`接続元IPアドレス (${gate.ipCheck.clientIp}) は組織のアクセス制限により許可されていません`, 403, 'IP_NOT_ALLOWED');
         }
-        c.set('currentUser', gate.user);
+        const user = gate.user ?? (await linkGuest(c));
+        if (user instanceof Response) return user;
+        c.set('currentUser', user);
         c.set('mfaSetupRequired', gate.mfaSetupRequired);
         // A password session without the two-step verification the organization requires reaches only sign-in and enrolment.
-        if (gate.user && !MFA_SETUP_ALLOWED.test(url.pathname) && gate.mfaSetupRequired) {
+        if (gate.user && !MFA_SETUP_ALLOWED.test(pathname) && gate.mfaSetupRequired) {
           return error('組織の設定により、2段階認証の設定が必要です。', 403, 'MFA_SETUP_REQUIRED');
         }
       } catch (err) {
@@ -52,7 +56,7 @@ export default defineMiddleware(async (c, next) => {
 
       // The router answers HEAD from GET handlers and serves the SPA for a bare `/api/`;
       // the API itself defines neither, so both get the same 404 as any unknown endpoint.
-      if (request.method === 'HEAD' || url.pathname === '/api/') {
+      if (request.method === 'HEAD' || pathname === '/api/') {
         return apiNotFound(c);
       }
     }

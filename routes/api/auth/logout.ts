@@ -3,6 +3,7 @@ import { recordAuditLog } from '#server/audit.ts';
 import { sessionCookieHeader, sha256Hex } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, parseCookies } from '#server/http.ts';
+import { CLEAR_LINK_COOKIE } from '#server/project-share.ts';
 
 export const POST = defineHandler(async (c) => {
   const { request, env, user } = apiContext(c);
@@ -14,5 +15,7 @@ export const POST = defineHandler(async (c) => {
       await recordAuditLog(env.DB, { user, action: 'ログアウト', category: 'auth', target: user.email, request });
     }
   }
-  return json({ ok: true }, 200, { 'Set-Cookie': sessionCookieHeader('', 0) });
+  const done = json({ ok: true }, 200, { 'Set-Cookie': sessionCookieHeader('', 0) });
+  done.headers.append('Set-Cookie', CLEAR_LINK_COOKIE);
+  return done;
 });

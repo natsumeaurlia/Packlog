@@ -116,6 +116,11 @@ export const AUDIT_ROUTES: Readonly<Partial<Record<string, AuditEntry>>> = {
     ])
   ),
 
+  'POST /api/projects/:key/shares': proj('プロジェクト共有リンクを作成', (s) =>
+    inProject(s, `${numbered('共有リンク', s.result?.link?.id)} (${s.result?.link?.can_edit ? '編集可' : '閲覧のみ'})`)
+  ),
+  'DELETE /api/projects/:key/shares/:id': proj('プロジェクト共有リンクを削除', (s) => inProject(s, numbered('共有リンク', s.params.id))),
+
   'POST /api/projects/:key/issues': issueEntry('課題を追加'),
   'PATCH /api/issues/:key': issueEntry('課題を更新'),
   'PATCH /api/issues/:key/ball': issueEntry('ボール持ちを変更'),

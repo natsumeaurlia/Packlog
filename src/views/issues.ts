@@ -128,7 +128,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           </div>
           <h3 style="margin:6px 0 10px;font-size:15px;line-height:1.4;">${esc(i.summary)}</h3>
           <div class="flex items-center gap-2 mb-2" style="flex-wrap:wrap;">
-            <select class="form-control" id="slide-status-sel" style="width:auto;height:28px;padding:2px 28px 2px 8px;font-size:12px;">
+            <select class="form-control" id="slide-status-sel" data-needs="edit" style="width:auto;height:28px;padding:2px 28px 2px 8px;font-size:12px;">
               ${optionsHtml(meta.statuses, i.status_id)}
             </select>
             ${i.due_date ? `<span class="text-xs ${isOverdue(i.due_date, i.is_closed) ? 'due-overdue' : 'text-muted'}">期限: ${esc(formatDateShort(i.due_date))}${isOverdue(i.due_date, i.is_closed) ? flameIconHtml() : ''}</span>` : ''}
@@ -152,7 +152,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
                 ${renderBallPillHtml(i)}
               </div>
               <div class="ball-pass-wrap">
-                <button type="button" class="ball-pass-btn" id="slide-pass-ball-btn" style="height:24px;font-size:11px;">${ICONS.arrowRight} ボールを渡す</button>
+                <button type="button" class="ball-pass-btn" id="slide-pass-ball-btn" data-needs="member" style="height:24px;font-size:11px;">${ICONS.arrowRight} ボールを渡す</button>
               </div>
             </div>
           </div>
@@ -185,7 +185,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
                 : '<div class="text-xs text-muted">コメントはまだありません</div>'
             }
           </div>
-          <form id="slide-comment-form">
+          <form id="slide-comment-form" data-needs="edit">
             <textarea class="form-control" name="content" style="min-height:64px;" placeholder="コメントを入力..."></textarea>
             <div class="flex justify-between items-center mt-2">
               <span class="text-xs text-muted">Markdown対応</span>
@@ -390,15 +390,15 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           <div class="pagination-bar">${pageButtons.join('')}</div>
           ${
             bulkMode && selectedIds.size > 0
-              ? `<button type="button" class="btn btn-primary btn-xs" data-issues-action="bulk-edit">${ICONS.edit} 選択中 (${selectedIds.size}件) を編集</button>`
+              ? `<button type="button" class="btn btn-primary btn-xs" data-issues-action="bulk-edit" data-needs="member">${ICONS.edit} 選択中 (${selectedIds.size}件) を編集</button>`
               : ''
           }
         </div>
         <div class="flex items-center gap-2" style="position:relative;">
-          <button type="button" class="btn-pill ${bulkMode ? 'active' : ''}" data-issues-action="toggle-bulk">${ICONS.bulk} まとめて操作</button>
-          <button type="button" class="btn-pill" data-issues-action="batch-create">${ICONS.upload} 一括登録</button>
+          <button type="button" class="btn-pill ${bulkMode ? 'active' : ''}" data-issues-action="toggle-bulk" data-needs="member">${ICONS.bulk} まとめて操作</button>
+          <button type="button" class="btn-pill" data-issues-action="batch-create" data-needs="member">${ICONS.upload} 一括登録</button>
           <button type="button" class="btn-pill" data-issues-action="columns">${ICONS.sliders} 表示設定</button>
-          <button type="button" class="btn-circle" data-issues-action="more" title="エクスポート・その他">${ICONS.dots}</button>
+          <button type="button" class="btn-circle" data-issues-action="more" data-needs="member" title="エクスポート・その他">${ICONS.dots}</button>
         </div>
       </div>
     `;
@@ -493,7 +493,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           </div>
           <div class="flex gap-2">
             <button type="button" class="btn-pill" id="copy-short-url">${ICONS.link} URLをコピー</button>
-            <button type="button" class="btn-pill" id="save-filter-btn">${ICONS.filterPlus} 検索条件を保存</button>
+            <button type="button" class="btn-pill" id="save-filter-btn" data-needs="member">${ICONS.filterPlus} 検索条件を保存</button>
           </div>
         </div>
 

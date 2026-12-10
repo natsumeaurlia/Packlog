@@ -11,6 +11,7 @@ import type { AuthUser, ProjectRow, RequestBody, UserRole } from './types.ts';
  * everyone else holds the role of their `project_members` row, and null means no access.
  */
 export async function projectRole(db: D1Database, user: AuthUser, projectId: number): Promise<UserRole | null> {
+  if (user.link) return user.link.project_id === projectId ? 'guest' : null;
   if (user.role === 'admin') return 'admin';
   const row = await db
     .prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ?')
@@ -62,6 +63,7 @@ export function visibleInternalSql(user: AuthUser, projectCol: string, internalC
  * `column` names the project id column of the query, such as `p.id` or `i.project_id`.
  */
 export function visibleProjects(user: AuthUser, column: string): { sql: string; params: number[] } {
+  if (user.link) return { sql: `${column} = ?`, params: [user.link.project_id] };
   if (user.role === 'admin') return { sql: '1 = 1', params: [] };
   return { sql: `${column} IN (SELECT project_id FROM project_members WHERE user_id = ?)`, params: [user.id] };
 }
@@ -161,11 +163,11 @@ export async function deleteProjectResource(
   c: CloudContext,
   guard: ProjectGuard,
   table: string,
-  { idCol = 'id', checkZeroId = false }: { idCol?: string; checkZeroId?: boolean } = {}
+  { idCol = 'id', checkZeroId = false, notFoundMessage }: { idCol?: string; checkZeroId?: boolean; notFoundMessage?: string } = {}
 ): Promise<Response> {
   if (guard.denied) return guard.denied;
   const id = digitsParam(c, 'id');
-  if (id === null || (checkZeroId && !Number(id))) return apiNotFound(c);
-  await c.env.DB.prepare(`DELETE FROM ${table} WHERE ${idCol} = ? AND project_id = ?`).bind(Number(id), guard.project.id).run();
-  return json({ ok: true });
+  if (id === null || (checkZeroId && !Number(id))) return notFoundMessage ? error(notFoundMessage, 404) : apiNotFound(c);
+  const res = await c.env.DB.prepare(`DELETE FROM ${table} WHERE ${idCol} = ? AND project_id = ?`).bind(Number(id), guard.project.id).run();
+  return notFoundMessage && !res.meta.changes ? error(notFoundMessage, 404) : json({ ok: true });
 }

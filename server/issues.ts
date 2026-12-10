@@ -15,7 +15,7 @@ import { apiContext, rawParam } from './context.ts';
 import { CONFLICT_MESSAGE, conflict, error, extractMentions, json, nextUpdatedAt, nowSql, parseBody, safeJsonParse } from './http.ts';
 import { recordActivity, notifyUsersAndEmail, PRIORITIES, RESOLUTIONS } from './db.ts';
 import type { BackgroundContext } from './db.ts';
-import { claimInlineAttachments } from './files.ts';
+import { claimInlineAttachments, publishAttachments } from './files.ts';
 import { reindexIssue, touchIssueSearchUpdatedAt, upsertSearchIndex } from './jp-search.ts';
 import { gatherIssueParticipants } from './notification-prefs.ts';
 import { isGuestRole, isProjectGuest, parseBoolFlag, projectRole } from './projects.ts';
@@ -44,6 +44,12 @@ export interface ChangeLogEntry {
 }
 
 type NameRow = { name: string };
+
+/** SQL over `issue_comments` aliased `cm` that keeps the comments the reader is shown. */
+export function visibleCommentsSql(user: AuthUser, role: UserRole | null): string {
+  if (!isGuestRole(user, role)) return '';
+  return `AND cm.is_internal = 0 ${user.link ? "AND NOT (cm.created_by IS NULL AND cm.content LIKE '**GitHub %')" : ''}`;
+}
 
 /** Custom field values of one issue, keyed by the custom field id as a string. */
 export type CustomFieldValues = Partial<Record<string, string | number>>;
@@ -563,6 +569,7 @@ export async function applyIssueUpdate(
       issueId: issue.id,
     });
   }
+  await publishAttachments(env.DB, issue.id, user.id, [body.description, isInternal ? '' : commentText].join('\n'));
 
   let commentId: number | null = null;
   if (changeLog.length > 0 || commentText) {

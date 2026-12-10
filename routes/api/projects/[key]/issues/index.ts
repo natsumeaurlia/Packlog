@@ -2,9 +2,10 @@ import { defineHandler } from 'void';
 import { hydrateIssuesWithPeople } from '#server/assignees.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody, csvEscape, safeJsonParse } from '#server/http.ts';
-import { PRIORITY_MAP, checkIssueInput, createIssue, mergeCustomFields } from '#server/issues.ts';
+import { PRIORITY_MAP, checkIssueInput, createIssue, mergeCustomFields, visibleCommentsSql } from '#server/issues.ts';
+import { hidesInternalFiles } from '#server/files.ts';
 import { buildFtsQuery, containsLikePattern, ensureSearchIndexBackfilled } from '#server/jp-search.ts';
-import { isGuestRole, requireProject } from '#server/projects.ts';
+import { requireProject } from '#server/projects.ts';
 import type { CustomFieldRow, IssueRow } from '#server/types.ts';
 
 type IssueListItem = IssueRow & {
@@ -32,7 +33,7 @@ export const GET = defineHandler(async (c) => {
   const { env, url } = apiContext(c);
   const { denied, user, project, role } = await requireProject(c);
   if (denied) return denied;
-  const commentFilter = isGuestRole(user, role) ? 'AND is_internal = 0' : '';
+  const hidesFiles = hidesInternalFiles(user, role);
 
   const sp = url.searchParams;
   const where = ['i.project_id = ?'];
@@ -131,7 +132,8 @@ export const GET = defineHandler(async (c) => {
   const keyword = (sp.get('keyword') || sp.get('q') || '').trim();
   if (keyword) {
     const ftsQuery = buildFtsQuery(keyword, { prefix: true, prefixPhrase: false });
-    if (ftsQuery !== null) {
+    // The index holds every comment, so a link searches only what the fallback below reads.
+    if (ftsQuery !== null && !user.link) {
       await ensureSearchIndexBackfilled(env.DB);
       where.push(
         `i.id IN (
@@ -166,6 +168,7 @@ export const GET = defineHandler(async (c) => {
   const orderDir = sp.get('order') === 'asc' ? 'ASC' : 'DESC';
 
   const isCsv = sp.get('format') === 'csv';
+  if (isCsv && user.link) return error('共有リンクからは出力できません', 403, 'FORBIDDEN');
   // A CSV export holds every matching issue; a page of the list holds at most 500.
   const limit = isCsv ? -1 : Math.min(Math.max(Number(sp.get('limit')) || 100, 1), 500);
   const offset = Math.max(Number(sp.get('offset')) || 0, 0);
@@ -299,14 +302,14 @@ export const GET = defineHandler(async (c) => {
          ) chc ON chc.parent_issue_id = i.id
          LEFT JOIN (
            SELECT issue_id, COUNT(*) as comment_count
-             FROM issue_comments
-             WHERE issue_id IN (SELECT id FROM page) ${commentFilter}
+             FROM issue_comments cm
+             WHERE issue_id IN (SELECT id FROM page) ${visibleCommentsSql(user, role)}
              GROUP BY issue_id
          ) cmc ON cmc.issue_id = i.id
          LEFT JOIN (
            SELECT issue_id, COUNT(*) as attachment_count
              FROM attachments
-             WHERE issue_id IN (SELECT id FROM page)
+             WHERE issue_id IN (SELECT id FROM page) ${hidesFiles ? 'AND (is_internal = 0 OR uploaded_by = ?)' : ''}
              GROUP BY issue_id
          ) atc ON atc.issue_id = i.id
          LEFT JOIN (
@@ -316,7 +319,7 @@ export const GET = defineHandler(async (c) => {
              GROUP BY target_id
          ) src ON src.target_id = i.id
          ORDER BY ${sortCol} ${orderDir}, i.key_id DESC`
-    ).bind(...params, limit, offset),
+    ).bind(...params, limit, offset, ...(hidesFiles ? [user.id] : [])),
   ]);
 
   const countRow = countRes.results[0] as { total: number } | undefined;

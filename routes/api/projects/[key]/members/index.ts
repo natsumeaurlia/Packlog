@@ -2,6 +2,7 @@ import { defineHandler } from 'void';
 import { error, json } from '#server/http.ts';
 import { requireProjectAdmin, withProjectBody } from '#server/projects.ts';
 import type { TeamRow, UserRow } from '#server/types.ts';
+import { IS_PERSON } from '#server/users.ts';
 
 /**
  * Adds one user to the project with `{ user_id, role? }`, or with `{ team_id }` every active member a team has
@@ -32,13 +33,15 @@ export const POST = defineHandler(async (c) =>
     // One statement checks the guest rule and writes, so a user who is made a guest at the same moment is never stored as an administrator.
     const res = await env.DB.prepare(
       `INSERT INTO project_members (project_id, user_id, role)
-         SELECT ?, id, ? FROM users WHERE id = ? AND (role != 'guest' OR ? = 'member')
+         SELECT ?, id, ? FROM users WHERE id = ? AND ${IS_PERSON} AND (role != 'guest' OR ? = 'member')
          ON CONFLICT(project_id, user_id) DO UPDATE SET role = excluded.role`
     )
       .bind(project.id, role, targetUserId, role)
       .run();
     if (!res.meta.changes) {
-      const target = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(targetUserId).first<Pick<UserRow, 'id'>>();
+      const target = await env.DB.prepare(`SELECT id FROM users WHERE id = ? AND ${IS_PERSON}`)
+        .bind(targetUserId)
+        .first<Pick<UserRow, 'id'>>();
       return target ? error('ゲストはプロジェクト管理者にできません', 400) : error('ユーザーが見つかりません', 404, 'NOT_FOUND');
     }
     return json({ ok: true }, 201);

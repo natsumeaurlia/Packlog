@@ -34,7 +34,6 @@ const HELP = [
 
 /** The wrangler release this command was checked against. */
 const WRANGLER = 'wrangler@4.142.0';
-/** How wrangler prints Cloudflare's answer for a Worker that does not exist. */
 const NO_SUCH_WORKER = '[code: 10007]';
 /** Bindings a deploy leaves as they are: secrets stay with the Worker, and `keep_vars` keeps the variables. */
 const KEPT_TYPES = ['secret_text', 'plain_text', 'json'];
@@ -55,11 +54,9 @@ const TABLES = "SELECT name FROM sqlite_master WHERE type = 'table'";
 const MIGRATE = ['d1', 'migrations', 'apply', 'DB', '--remote'];
 /** wrangler names the bucket it creates `<name>-storage`, and R2 takes 63 characters. */
 const LONGEST_NEW_NAME = 55;
-/** How to update a Worker this command stops at: Void deploys what the clone is set up with. */
 const BY_CLONE =
   'Tasklog リポジトリの作業コピーの void.config.ts にこの Worker 名・使っている D1・R2・残したいバインディングを設定し、README の「Cloudflare Workers へのデプロイ」を見て bun run deploy で更新してください';
 
-/** A reason to stop that the person can act on, shown without a stack trace. */
 class Stop extends Error {}
 
 /**
@@ -67,7 +64,6 @@ class Stop extends Error {}
  * and its schedule, so it runs again: an update would leave them unset.
  */
 type Plan = 'install' | 'resume' | 'update';
-/** The wrangler config Void built the Worker with. */
 type Shipped = Record<string, unknown> & { main: string };
 
 interface Binding {
@@ -78,7 +74,6 @@ interface Binding {
   jurisdiction?: string | null;
 }
 
-/** The version that takes traffic. */
 interface Live {
   versionId: string;
   tag: unknown;
@@ -88,7 +83,6 @@ interface Live {
 interface Resources {
   databaseId: string;
   bucketName: string;
-  /** Set on a bucket kept in one jurisdiction. Its name alone would point at another bucket. */
   jurisdiction: string | undefined;
 }
 
@@ -158,7 +152,7 @@ function step(job: Job, args: readonly string[], failed = '上の wrangler の�
   if (wrangler(job, false, args).status !== 0) throw new Stop(`デプロイを中止しました。${failed}`);
 }
 
-/** The last thing a step reported under one type. wrangler appends one JSON object per line. */
+/** wrangler appends one JSON object per line. */
 function reported({ report }: Job, type: string): unknown {
   const lines = existsSync(report) ? readFileSync(report, 'utf8').split('\n') : [];
   return lines.map(parse).findLast((entry) => dig(entry, 'type') === type);
@@ -183,7 +177,7 @@ function fetchLive(job: Job): Live | null {
   return { versionId, tag: dig(version, 'annotations', 'workers/tag'), bindings };
 }
 
-/** The wrangler config of this deploy. JSON drops the undefined keys: without ids, wrangler creates the database and the bucket. */
+/** JSON drops the undefined keys: without ids, wrangler creates the database and the bucket. */
 function configFor({ name, server, shipped }: Job, resources: Resources | null): Record<string, unknown> {
   return {
     ...shipped,
@@ -198,10 +192,7 @@ function configFor({ name, server, shipped }: Job, resources: Resources | null):
   };
 }
 
-/**
- * The type Cloudflare reports for each name the config binds. It reads the kinds that name their binding under
- * `binding`, as every kind in the build does: `send_email` and `durable_objects` name theirs another way.
- */
+/** Reads the kinds that name their binding under `binding`, as every kind in the build does. `send_email` uses `name`. */
 function boundBy({ vars, ...kinds }: Record<string, unknown>): Map<string, string | undefined> {
   const bindings = Object.entries(kinds).flatMap(([kind, entries]) =>
     [entries]
@@ -227,10 +218,7 @@ function resourcesOf({ name }: Job, { bindings }: Live): Resources {
   return { databaseId: database.database_id, bucketName: storage.bucket_name, jurisdiction: storage.jurisdiction || undefined };
 }
 
-/**
- * A name the deploy binds stays only as the same kind of thing: a secret of that name would be replaced. Any other name
- * stays as a secret or a variable. Void's own binding goes, and nothing misses it.
- */
+/** A name the deploy binds stays only as the same kind of thing: a secret of that name would be replaced. */
 function refuseLostBindings(job: Job, { bindings }: Live): void {
   const ours = boundBy(configFor(job, null));
   const stays = ({ name, type }: Binding) => (ours.has(name) ? ours.get(name) === type : KEPT_TYPES.includes(type));

@@ -42,7 +42,6 @@ const NO_WORKER: Ran = {
 };
 const STATUS: Ran = { ...OK, stdout: JSON.stringify({ id: 'deployment-1', versions: [{ version_id: 'version-1', percentage: 100 }] }) };
 
-/** What a Worker deployed by Void binds, with a secret and two variables set on it afterwards. */
 const TASKLOG_BINDINGS = [
   { name: 'AI', type: 'ai' },
   { name: 'ASSETS', type: 'assets' },
@@ -55,7 +54,6 @@ const TASKLOG_BINDINGS = [
   { name: '__VOID_VERSION_METADATA', type: 'version_metadata' },
 ];
 
-/** What this command tags the version of a first deploy with. */
 const TAG = 'tasklog-cli';
 const view = (bindings: unknown[], tag?: string): Ran => ({
   ...OK,
@@ -67,13 +65,10 @@ const view = (bindings: unknown[], tag?: string): Ran => ({
 });
 
 interface Call {
-  /** The wrangler arguments, without the config path. */
   command: string;
   /** The config wrangler was pointed at, read while the command still had it on disk. */
   config: Record<string, unknown>;
-  /** The folder wrangler ran in. */
   dir: string;
-  /** Whether the output was kept from the person, as it is for a lookup. */
   captured: boolean;
 }
 
@@ -85,20 +80,18 @@ interface Deploy {
   asked: string[];
 }
 
-/** What wrangler writes to its report file after each command that changes the Worker. */
 const REPORTS: Record<string, unknown> = {
   'deploy --tag tasklog-cli': { type: 'deploy', targets: ['https://tasklog.example.workers.dev', 'schedule: 0 * * * *'] },
   'versions upload': { type: 'version-upload', version_id: 'version-2' },
 };
 
 interface Options {
-  /** What wrangler answers, by the command it was given. A list answers one call after another. Unlisted commands succeed. */
+  /** By command. A list answers one call after another. Unlisted commands succeed. */
   wrangler?: Record<string, Ran | Ran[]>;
-  /** What wrangler writes to its report file, by command, in place of REPORTS. A list is written entry by entry. */
+  /** By command, in place of REPORTS. A list is written entry by entry. */
   reports?: Record<string, unknown>;
   interactive?: boolean;
   answer?: string;
-  /** The packaged build to deploy, in place of the one above. */
   server?: string;
   /** Thrown in place of running wrangler, as when npx cannot be started. */
   broken?: Error;
@@ -166,17 +159,13 @@ const statusOf = (name: string) => `deployments status --name ${name} --json`;
 const viewOf = (name: string) => `versions view version-1 --name ${name} --json`;
 const STATUS_COMMAND = statusOf('tasklog');
 const VIEW_COMMAND = viewOf('tasklog');
-/** The question that tells a Tasklog install from a first deploy that stopped after its upload, and from another app. */
 const TABLES_COMMAND = `d1 execute DB --remote --json --command "SELECT name FROM sqlite_master WHERE type = 'table'"`;
 const tables = (...names: unknown[]): Ran => ({
   ...OK,
   stdout: JSON.stringify([{ results: names.map((name) => ({ name })), success: true }]),
 });
-/** What D1 lists for a database nothing was written to. */
 const EMPTY = tables('_cf_KV');
-/** The tables that mark a database as Tasklog's. */
 const SCHEMA = ['issues', 'space_settings', 'wiki_revisions'];
-/** Where wrangler and Void record the migrations they applied. */
 const RECORD = 'd1_migrations';
 const MIGRATED = tables('_cf_KV', RECORD, 'sqlite_sequence', 'projects', ...SCHEMA);
 const DEPLOY = 'deploy --tag tasklog-cli';
@@ -188,10 +177,8 @@ const existing = (bindings: unknown[] = TASKLOG_BINDINGS, name = 'tasklog') => (
   [viewOf(name)]: view(bindings),
   [TABLES_COMMAND]: MIGRATED,
 });
-/** The message for a Worker only a clone of the repository can update. */
 const BY_CLONE =
   /void\.config\.ts にこの Worker 名・使っている D1・R2・残したいバインディングを設定し、README の「Cloudflare Workers へのデプロイ」を見て bun run deploy で更新してください$/;
-/** A Worker this command uploaded, whose database it has not migrated yet. */
 const stopped = (found: Ran = EMPTY) => ({ ...existing(), [VIEW_COMMAND]: view(TASKLOG_BINDINGS, TAG), [TABLES_COMMAND]: found });
 
 describe('tasklog deploy', () => {

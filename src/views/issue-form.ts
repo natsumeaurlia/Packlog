@@ -7,36 +7,17 @@ import {
   draftBannerHtml,
   draftStatusHtml,
   draftStore,
+  issueEditDescPatchScope,
+  issueEditDraftScope,
+  loadIssueEditDraft,
   setDraftStatus,
   type DraftRecord,
   type DraftSession,
+  type IssueEditDraft,
 } from '../drafts.ts';
 import { bindMarkdownToolbar, bindNotifyChips, renderMarkdownToolbarHtml, renderNotifyChipsHtml } from '../markdown.ts';
 import { mountPeoplePicker, resolveIssueAssignees, resolveIssueReviewers } from './assignee-ui.ts';
 import { customFieldRowsHtml, takeCustomFieldValues } from './custom-fields.ts';
-
-interface IssueFormDraft {
-  summary?: string;
-  description?: string;
-  issue_type_id?: string;
-  status_id?: string;
-  priority_id?: string;
-  assignee_id?: string;
-  assignee_ids?: number[];
-  reviewer_ids?: number[];
-  ball_holder_id?: string;
-  category_id?: string;
-  milestone_id?: string;
-  start_date?: string;
-  due_date?: string;
-  estimated_hours?: string;
-  actual_hours?: string;
-  parent_issue_id?: string;
-  parent_label?: string;
-  related_issue_keys?: string[];
-  notify_user_ids?: number[];
-  custom_fields?: Record<string, string>;
-}
 
 function normalizeCustomFields(raw: Record<string, unknown> | null | undefined): Record<string, string> {
   const out: Record<string, string> = {};
@@ -57,7 +38,7 @@ function sameNumberList(a: readonly number[], b: readonly number[]): boolean {
   return sa.length === sb.length && sa.every((item, idx) => item === sb[idx]);
 }
 
-function isIssueDraftDirty(current: Required<IssueFormDraft>, base: Required<IssueFormDraft>): boolean {
+function isIssueDraftDirty(current: Required<IssueEditDraft>, base: Required<IssueEditDraft>): boolean {
   return (
     current.summary !== base.summary ||
     current.description !== base.description ||
@@ -72,6 +53,8 @@ function isIssueDraftDirty(current: Required<IssueFormDraft>, base: Required<Iss
     current.milestone_id !== base.milestone_id ||
     current.start_date !== base.start_date ||
     current.due_date !== base.due_date ||
+    current.start_time !== base.start_time ||
+    current.due_time !== base.due_time ||
     current.estimated_hours !== base.estimated_hours ||
     current.actual_hours !== base.actual_hours ||
     current.parent_issue_id !== base.parent_issue_id ||
@@ -90,7 +73,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
   const pendingFiles: File[] = [];
   const templates = meta.templates || [];
   let draftSession: DraftSession | null = null;
-  let restoredDraft: DraftRecord<IssueFormDraft> | null = null;
+  let restoredDraft: DraftRecord<IssueEditDraft> | null = null;
   let serverChangedSinceDraft = false;
   let lockUpdatedAt: string | undefined;
 
@@ -103,9 +86,9 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
 
   await fetchExisting();
 
-  const draftScope = existing ? `issue-edit:${existing.issue_key}` : `issue-new:${projectKey}`;
+  const draftScope = existing ? issueEditDraftScope(existing.issue_key) : `issue-new:${projectKey}`;
 
-  function buildBaseValues(): Required<IssueFormDraft> {
+  function buildBaseValues(): Required<IssueEditDraft> {
     const parentId = String(sp.get('parentId') || existing?.parent_issue_id || '');
     const parentLabel = existingParent ? `${existingParent.issue_key} ${existingParent.summary}` : parentId ? `#${parentId}` : '';
     const statusId = String(sp.get('statusId') || existing?.status_id || meta.statuses[0]?.id || '');
@@ -124,8 +107,10 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
       ball_holder_id: existing?.ball_holder_id != null ? String(existing.ball_holder_id) : '',
       category_id: existing?.category_id != null ? String(existing.category_id) : '',
       milestone_id: existing?.milestone_id != null ? String(existing.milestone_id) : '',
-      start_date: String(existing?.start_date || ''),
-      due_date: String(existing?.due_date || ''),
+      start_date: String(existing?.start_date || '').trim(),
+      due_date: String(existing?.due_date || '').trim(),
+      start_time: String(existing?.start_time || ''),
+      due_time: String(existing?.due_time || ''),
       estimated_hours: existing?.estimated_hours != null ? String(existing.estimated_hours) : '',
       actual_hours: existing?.actual_hours != null ? String(existing.actual_hours) : '',
       parent_issue_id: parentId,
@@ -137,12 +122,14 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
   }
 
   let baseValues = buildBaseValues();
-  let initialValues: Required<IssueFormDraft> = { ...baseValues };
+  let initialValues: Required<IssueEditDraft> = { ...baseValues };
   lockUpdatedAt = existing?.updated_at;
 
-  const savedDraft = await draftStore.load<IssueFormDraft>(userId, draftScope);
+  const savedDraft = existing
+    ? await loadIssueEditDraft(userId, existing.issue_key)
+    : await draftStore.load<IssueEditDraft>(userId, draftScope);
   if (savedDraft) {
-    const merged: Required<IssueFormDraft> = {
+    const merged: Required<IssueEditDraft> = {
       ...baseValues,
       ...savedDraft.data,
       assignee_ids: Array.isArray(savedDraft.data.assignee_ids) ? savedDraft.data.assignee_ids : baseValues.assignee_ids,
@@ -210,15 +197,22 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
         serverValue: findName(meta.milestones, current.milestone_id),
       },
       { label: '開始日', localValue: String(payload.start_date || ''), serverValue: String(current.start_date || '') },
+      { label: '開始時刻', localValue: String(payload.start_time || ''), serverValue: String(current.start_time || '') },
       { label: '期限日', localValue: String(payload.due_date || ''), serverValue: String(current.due_date || '') },
+      { label: '期限時刻', localValue: String(payload.due_time || ''), serverValue: String(current.due_time || '') },
       { label: '予定時間 (h)', localValue: String(payload.estimated_hours ?? ''), serverValue: String(current.estimated_hours ?? '') },
       { label: '実績時間 (h)', localValue: String(payload.actual_hours ?? ''), serverValue: String(current.actual_hours ?? '') },
     ];
   }
 
+  const clearFormDraft = async () => {
+    await draftStore.clear(userId, draftScope);
+    if (existing) await draftStore.clear(userId, issueEditDescPatchScope(existing.issue_key));
+  };
+
   async function resetToLatestServer(): Promise<void> {
     draftSession?.dispose();
-    await draftStore.clear(userId, draftScope);
+    await clearFormDraft();
     await fetchExisting();
     restoredDraft = null;
     serverChangedSinceDraft = false;
@@ -236,6 +230,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
 
   function draw() {
     draftSession?.dispose();
+    const timesShown = Boolean(initialValues.start_time || initialValues.due_time);
     const currentStatusObj = meta.statuses.find((s: ApiData) => String(s.id) === String(initialValues.status_id)) || meta.statuses[0];
 
     container.innerHTML = `
@@ -379,12 +374,15 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
                   </div>
                 </div>
 
-                <div class="issue-meta-row">
+                <div class="issue-meta-row${timesShown ? ' has-times' : ''}" id="form-dates-row">
                   <span class="issue-meta-label">開始日 / 期限日</span>
                   <div class="issue-meta-val">
                     <input class="form-control" type="date" name="start_date" value="${esc(initialValues.start_date)}" aria-label="開始日" />
+                    <input class="form-control issue-time-input" type="time" name="start_time" value="${esc(initialValues.start_time)}" aria-label="開始時刻" ${timesShown ? '' : 'hidden'} />
                     <span class="text-muted">〜</span>
                     <input class="form-control" type="date" name="due_date" value="${esc(initialValues.due_date)}" aria-label="期限日" />
+                    <input class="form-control issue-time-input" type="time" name="due_time" value="${esc(initialValues.due_time)}" aria-label="期限時刻" ${timesShown ? '' : 'hidden'} />
+                    <button type="button" class="btn btn-xs" id="form-time-toggle" style="flex-shrink:0;">${timesShown ? '時刻を外す' : '時刻を設定'}</button>
                   </div>
                 </div>
 
@@ -450,7 +448,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
     });
     bindNotifyChips(notifyHost, notifyUserIds);
 
-    const readFormDraft = (): Required<IssueFormDraft> => {
+    const readFormDraft = (): Required<IssueEditDraft> => {
       const raw: Record<string, unknown> = Object.fromEntries(new FormData(form).entries());
       const customFields = normalizeCustomFields(takeCustomFieldValues(raw));
       return {
@@ -467,6 +465,8 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
         milestone_id: String(raw.milestone_id || ''),
         start_date: String(raw.start_date || ''),
         due_date: String(raw.due_date || ''),
+        start_time: String(raw.start_time || ''),
+        due_time: String(raw.due_time || ''),
         estimated_hours: String(raw.estimated_hours || ''),
         actual_hours: String(raw.actual_hours || ''),
         parent_issue_id: selectedParentId,
@@ -477,7 +477,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
       };
     };
 
-    const session = createDraftSession<Required<IssueFormDraft>>({
+    const session = createDraftSession<Required<IssueEditDraft>>({
       userId,
       scope: draftScope,
       getData: readFormDraft,
@@ -703,6 +703,28 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
       session.schedule();
       toast(`マイルストーン「${name}」を追加しました`);
     };
+    const timeInputs = [...form.querySelectorAll<HTMLInputElement>('input[type="time"]')];
+    const timeToggle = container.querySelector<HTMLButtonElement>('#form-time-toggle')!;
+    timeToggle.onclick = () => {
+      const show = timeInputs.every((input) => input.hidden);
+      for (const input of timeInputs) {
+        input.hidden = !show;
+        if (!show) input.value = '';
+      }
+      container.querySelector('#form-dates-row')!.classList.toggle('has-times', show);
+      timeToggle.textContent = show ? '時刻を外す' : '時刻を設定';
+      session.schedule();
+    };
+    for (const [dateName, timeName] of [
+      ['start_date', 'start_time'],
+      ['due_date', 'due_time'],
+    ]) {
+      const date = form.querySelector<HTMLInputElement>(`input[name="${dateName}"]`)!;
+      const time = form.querySelector<HTMLInputElement>(`input[name="${timeName}"]`)!;
+      date.addEventListener('change', () => {
+        if (!date.value) time.value = '';
+      });
+    }
     container.querySelector<HTMLElement>('#quick-add-cat')!.onclick = async () => {
       const name = prompt('新しいカテゴリー名');
       if (!name) return;
@@ -743,7 +765,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
         try {
           const res = await api(`/api/issues/${encodeURIComponent(existing.issue_key)}`, { method: 'PATCH', body });
           session.dispose();
-          await draftStore.clear(userId, draftScope);
+          await clearFormDraft();
           await addRelations(existing.issue_key);
           toast(res.commentId ? `${existing.issue_key} を更新しました` : '変更はありません');
           navigate(`/view/${existing.issue_key}`);

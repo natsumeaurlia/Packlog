@@ -15,7 +15,7 @@ import {
   priorityLabel,
   avatarHtml,
   formatDateTime,
-  formatDateShort,
+  formatDateWithTime,
   isOverdue,
   flameIconHtml,
   canManageProject,
@@ -30,9 +30,16 @@ import {
   draftBannerHtml,
   draftStatusHtml,
   draftStore,
+  issueEditDescPatchScope,
+  issueEditDraftScope,
+  loadIssueEditDraft,
+  mergeIssueDescIntoDraft,
   setDraftStatus,
   type DraftRecord,
   type DraftSession,
+  type DraftSessionStore,
+  type DraftUpdateResult,
+  type IssueEditDraft,
 } from '../drafts.ts';
 import { bindMarkdownToolbar, bindNotifyChips, renderMarkdown, renderMarkdownToolbarHtml, renderNotifyChipsHtml } from '../markdown.ts';
 import {
@@ -81,14 +88,10 @@ interface CommentDraftData {
   ball_holder_id: string;
   resolution_id: string;
   milestone_id: string;
-  due_date: string;
+  due_date?: string;
+  due_date_edited?: boolean;
   actual_hours: string;
   notify_user_ids: number[];
-}
-
-interface InlineIssueDraftData {
-  description?: string;
-  [key: string]: unknown;
 }
 
 function sameNumberList(a: readonly number[], b: readonly number[]): boolean {
@@ -104,7 +107,7 @@ function isCommentDraftDirty(cur: CommentDraftData, base: CommentDraftData): boo
     cur.ball_holder_id !== base.ball_holder_id ||
     cur.resolution_id !== base.resolution_id ||
     cur.milestone_id !== base.milestone_id ||
-    cur.due_date !== base.due_date ||
+    (cur.due_date_edited === true && cur.due_date !== undefined && cur.due_date !== base.due_date) ||
     cur.actual_hours !== base.actual_hours ||
     !sameNumberList(cur.notify_user_ids, base.notify_user_ids)
   );
@@ -175,10 +178,12 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
       notify_user_ids: [],
     };
     let commentInitial: CommentDraftData = { ...commentBase };
+    let dueDateEdited = false;
     let restoredCommentDraft: DraftRecord<CommentDraftData> | null = null;
 
     const savedCommentDraft = await draftStore.load<CommentDraftData>(userId, commentScope);
     if (savedCommentDraft) {
+      const hasDraftDue = savedCommentDraft.data.due_date_edited === true && typeof savedCommentDraft.data.due_date === 'string';
       const merged: CommentDraftData = {
         content: typeof savedCommentDraft.data.content === 'string' ? savedCommentDraft.data.content : commentBase.content,
         status_id: typeof savedCommentDraft.data.status_id === 'string' ? savedCommentDraft.data.status_id : commentBase.status_id,
@@ -188,14 +193,15 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
           typeof savedCommentDraft.data.resolution_id === 'string' ? savedCommentDraft.data.resolution_id : commentBase.resolution_id,
         milestone_id:
           typeof savedCommentDraft.data.milestone_id === 'string' ? savedCommentDraft.data.milestone_id : commentBase.milestone_id,
-        due_date: typeof savedCommentDraft.data.due_date === 'string' ? savedCommentDraft.data.due_date : commentBase.due_date,
+        ...(hasDraftDue ? { due_date: savedCommentDraft.data.due_date, due_date_edited: true } : {}),
         actual_hours:
           typeof savedCommentDraft.data.actual_hours === 'string' ? savedCommentDraft.data.actual_hours : commentBase.actual_hours,
         notify_user_ids: Array.isArray(savedCommentDraft.data.notify_user_ids) ? savedCommentDraft.data.notify_user_ids : [],
       };
       if (isCommentDraftDirty(merged, commentBase)) {
         restoredCommentDraft = savedCommentDraft;
-        commentInitial = merged;
+        commentInitial = { ...commentBase, ...merged };
+        dueDateEdited = hasDraftDue && merged.due_date !== commentBase.due_date;
         if (!commentDraftAutoOpened) {
           dockExpanded = true;
           commentDraftAutoOpened = true;
@@ -205,15 +211,16 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
       }
     }
 
-    const issueEditScope = `issue-edit:${i.issue_key}`;
+    const issueEditScope = issueEditDraftScope(i.issue_key);
+    const descPatchScope = issueEditDescPatchScope(i.issue_key);
     const descBase = String(i.description || '');
     let descInitial = descBase;
     let descLockUpdatedAt: string | undefined = i.updated_at;
-    let restoredDescDraft: DraftRecord<InlineIssueDraftData> | null = null;
+    let restoredDescDraft: DraftRecord<IssueEditDraft> | null = null;
     let descServerChanged = false;
-    let existingIssueEditPayload: InlineIssueDraftData = {};
+    let existingIssueEditPayload: IssueEditDraft = {};
 
-    const savedIssueEditDraft = await draftStore.load<InlineIssueDraftData>(userId, issueEditScope);
+    const savedIssueEditDraft = await loadIssueEditDraft(userId, i.issue_key);
     if (savedIssueEditDraft && typeof savedIssueEditDraft.data.description === 'string') {
       existingIssueEditPayload = savedIssueEditDraft.data;
       if (savedIssueEditDraft.data.description !== descBase) {
@@ -409,8 +416,8 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
             <button type="button" class="btn-circle" id="copy-issue-key" title="課題キーと件名をコピー">${ICONS.copy}</button>
           </div>
           <div class="flex items-center gap-3" style="position:relative;">
-            <span class="text-xs text-muted">開始日 <strong style="color:#333;">${esc(formatDateShort(i.start_date) || '-')}</strong></span>
-            <span class="text-xs ${overdue ? 'due-overdue' : 'text-muted'}">期限日 <strong>${esc(formatDateShort(i.due_date) || '-')}</strong>${overdue ? flameIconHtml() : ''}</span>
+            <span class="text-xs text-muted">開始日 <strong style="color:#333;">${esc(formatDateWithTime(i.start_date, i.start_time) || '-')}</strong></span>
+            <span class="text-xs ${overdue ? 'due-overdue' : 'text-muted'}">期限日 <strong>${esc(formatDateWithTime(i.due_date, i.due_time) || '-')}</strong>${overdue ? flameIconHtml() : ''}</span>
             <button type="button" class="pill pill-status-lg" id="inline-status-btn" style="border:none;cursor:pointer;--pill:${safeColor(i.status_color, '#E5484D')}" title="クリックして状態を変更">
               ${esc(i.status_name || '未対応')}
             </button>
@@ -696,7 +703,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
         if (passed) {
           subLeft.innerHTML = `<strong style="font-size:13px;color:#333;">${esc(i.issue_key)}</strong> <span style="font-weight:700;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(i.summary)}</span>`;
           subRight.innerHTML = `
-            ${i.due_date ? `<span class="text-xs ${overdue ? 'due-overdue' : 'text-muted'}">期限日 ${esc(formatDateShort(i.due_date))}${overdue ? flameIconHtml() : ''}</span>` : ''}
+            ${i.due_date ? `<span class="text-xs ${overdue ? 'due-overdue' : 'text-muted'}">期限日 ${esc(formatDateWithTime(i.due_date, i.due_time))}${overdue ? flameIconHtml() : ''}</span>` : ''}
             <span class="pill pill-status" style="--pill:${safeColor(i.status_color, '#E5484D')}">${esc(i.status_name || '')}</span>
             <a href="/projects/${esc(i.project_key)}/edit/${esc(i.issue_key)}" data-nav="/projects/${esc(i.project_key)}/edit/${esc(i.issue_key)}" class="btn-circle" title="編集">${ICONS.edit}</a>
           `;
@@ -737,6 +744,13 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
       compact: true,
     });
 
+    const cmDueInput = cmForm.querySelector<HTMLInputElement>('input[name="due_date"]')!;
+    const syncDueEdited = () => {
+      dueDateEdited = cmDueInput.value !== commentBase.due_date;
+    };
+    cmDueInput.addEventListener('input', syncDueEdited);
+    cmDueInput.addEventListener('change', syncDueEdited);
+
     const readCommentDraft = (): CommentDraftData => {
       const raw = Object.fromEntries(new FormData(cmForm).entries());
       return {
@@ -745,7 +759,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
         ball_holder_id: String(raw.ball_holder_id || ''),
         resolution_id: String(raw.resolution_id || ''),
         milestone_id: String(raw.milestone_id || ''),
-        due_date: String(raw.due_date || ''),
+        ...(dueDateEdited ? { due_date: String(raw.due_date || ''), due_date_edited: true } : {}),
         actual_hours: String(raw.actual_hours || ''),
         notify_user_ids: [...cmNotifyIds],
       };
@@ -783,6 +797,94 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
       await reloadPreservingDrafts();
     };
 
+    let inlineDescEditedInSession = false;
+    let descEditSeq = 0;
+    let lastFlushedSeq = 0;
+    let supersededSeq = 0;
+    const ownSavedDescs = new Set<string>(restoredDescDraft ? [descInitial] : []);
+    const clearInlineDescDraft = async (nextDescription = descBase, onlyOwn = false): Promise<void> => {
+      const seqAtStart = descEditSeq;
+      const [updated] = await draftStore.updatePair<IssueEditDraft, { description?: unknown }>(
+        userId,
+        issueEditScope,
+        descPatchScope,
+        (current, curPatch) => {
+          if (onlyOwn && descEditSeq > seqAtStart) return [{ action: 'noop' }, { action: 'noop' }];
+          const targetAct: DraftUpdateResult<IssueEditDraft> = (() => {
+            if (!current) return { action: 'noop' };
+            if (onlyOwn && !ownSavedDescs.has(String(current.data.description ?? ''))) return { action: 'noop' };
+            const hasOtherKeys = Object.keys(current.data).some((k) => k !== 'description');
+            if (!hasOtherKeys) return { action: 'clear' };
+            if (current.data.description === nextDescription) return { action: 'noop' };
+            const { data, meta } = mergeIssueDescIntoDraft(current, nextDescription);
+            return { action: 'save', data, meta };
+          })();
+          const patchAct: DraftUpdateResult<{ description?: unknown }> =
+            !curPatch || (onlyOwn && !ownSavedDescs.has(String(curPatch.data.description ?? '')))
+              ? { action: 'noop' }
+              : { action: 'clear' };
+          return [targetAct, patchAct];
+        }
+      );
+      if (descEditSeq === seqAtStart) {
+        existingIssueEditPayload = updated?.data ?? {};
+        ownSavedDescs.clear();
+        inlineDescEditedInSession = false;
+        lastFlushedSeq = seqAtStart;
+        supersededSeq = Math.max(supersededSeq, seqAtStart);
+      }
+    };
+    const inlineDescStore: DraftSessionStore<IssueEditDraft> = {
+      save: async (uid, scope, data, metaArg) => {
+        if (!inlineDescEditedInSession || descEditSeq <= Math.max(lastFlushedSeq, supersededSeq)) return null;
+        const seq = descEditSeq;
+        const startedAt = Date.now();
+        const nextDesc = String(data.description ?? '');
+        const [rec] = await draftStore.updatePair<IssueEditDraft, { description?: unknown }>(
+          uid,
+          scope,
+          descPatchScope,
+          (current, patch) => {
+            if (descEditSeq > seq) return [{ action: 'noop' }, { action: 'noop' }];
+            if (patch && patch.savedAt > startedAt) return [{ action: 'noop' }, { action: 'noop' }];
+            if (current && current.savedAt > startedAt) return [{ action: 'noop' }, { action: 'noop' }];
+            const { data: nextData, meta: nextMeta } = mergeIssueDescIntoDraft(current, nextDesc, metaArg);
+            const clearStalePatch: DraftUpdateResult<{ description?: unknown }> =
+              patch && patch.savedAt <= startedAt && patch.data.description === nextDesc ? { action: 'clear' } : { action: 'noop' };
+            return [{ action: 'save', data: nextData, meta: nextMeta, savedAt: startedAt }, clearStalePatch];
+          }
+        );
+        if (descEditSeq === seq) {
+          if (rec && rec.savedAt === startedAt) {
+            lastFlushedSeq = Math.max(lastFlushedSeq, seq);
+            ownSavedDescs.add(nextDesc);
+            existingIssueEditPayload = rec.data;
+            return rec;
+          }
+          // Superseded by a newer concurrent draft/patch; keep navigation from flushing stale text again.
+          supersededSeq = Math.max(supersededSeq, seq);
+        }
+        return null;
+      },
+      saveSyncFallback: (uid, _scope, data, metaArg) => {
+        if (!inlineDescEditedInSession || descEditSeq <= Math.max(lastFlushedSeq, supersededSeq)) return null;
+        const seq = descEditSeq;
+        const nextDesc = String(data.description ?? '');
+        // Write only a description patch synchronously so another tab's IndexedDB fields/version stay untouched.
+        const rec = draftStore.saveSyncFallback<IssueEditDraft>(uid, descPatchScope, { description: nextDesc }, metaArg);
+        if (rec) {
+          lastFlushedSeq = Math.max(lastFlushedSeq, seq);
+          ownSavedDescs.add(nextDesc);
+        }
+        return rec;
+      },
+      clear: async () => {
+        if (!inlineDescEditedInSession) return;
+        await clearInlineDescDraft(descBase, true);
+      },
+      pruneExpired: () => draftStore.pruneExpired(),
+    };
+
     const inlineDescForm = container.querySelector<HTMLFormElement>('#inline-desc-form');
     if (inlineDescForm) {
       const descTa = container.querySelector<HTMLTextAreaElement>('#inline-desc-ta')!;
@@ -800,9 +902,10 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
         }
       );
 
-      descDraftSession = createDraftSession<InlineIssueDraftData>({
+      descDraftSession = createDraftSession<IssueEditDraft>({
         userId,
         scope: issueEditScope,
+        store: inlineDescStore,
         getData: () => ({ ...existingIssueEditPayload, description: descTa.value }),
         isDirty: (draft) => String(draft.description ?? '') !== descBase,
         getMeta: () => (descLockUpdatedAt ? { baseUpdatedAt: descLockUpdatedAt } : {}),
@@ -811,14 +914,18 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
       });
       if (restoredDescDraft) setDraftStatus(descStatusEl, 'saved');
 
-      descTa.addEventListener('input', () => descDraftSession?.schedule());
+      descTa.addEventListener('input', () => {
+        inlineDescEditedInSession = true;
+        descEditSeq++;
+        descDraftSession?.schedule();
+      });
 
       const descDiscardBtn = container.querySelector<HTMLElement>('#inline-desc-discard-btn');
       if (descDiscardBtn) {
         descDiscardBtn.onclick = async () => {
           descDraftSession?.dispose();
           descDraftSession = null;
-          await draftStore.clear(userId, issueEditScope);
+          await clearInlineDescDraft(descBase);
           toast('下書きを破棄して最新の内容に戻しました');
           await load();
         };
@@ -838,7 +945,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
           await api(`/api/issues/${encodeURIComponent(i.issue_key)}`, { method: 'PATCH', body });
           descDraftSession?.dispose();
           descDraftSession = null;
-          await draftStore.clear(userId, issueEditScope);
+          await clearInlineDescDraft(nextDescription);
           descEditMode = false;
           toast('詳細を保存しました');
           await load();
@@ -857,7 +964,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
               onReloadLatest: async () => {
                 descDraftSession?.dispose();
                 descDraftSession = null;
-                await draftStore.clear(userId, issueEditScope);
+                await clearInlineDescDraft(String(err.current.description || ''));
                 descEditMode = false;
                 toast('最新の内容を読み込みました');
                 await load();
@@ -1299,6 +1406,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
     cmForm.onsubmit = async (e: SubmitEvent) => {
       e.preventDefault();
       const payload: Record<string, unknown> = Object.fromEntries(new FormData(e.target as HTMLFormElement).entries());
+      if (!dueDateEdited) delete payload.due_date;
       payload.assignee_ids = dockAssigneePicker.getSelected();
       payload.reviewer_ids = dockReviewerPicker.getSelected();
       payload.ball_holder_id = payload.ball_holder_id ? Number(payload.ball_holder_id) : null;

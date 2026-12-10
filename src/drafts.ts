@@ -49,10 +49,17 @@ export interface IndexedDbObjectStoreLike {
   getAll(): IndexedDbRequestLike<unknown[]>;
 }
 
+export interface IndexedDbTransactionLike {
+  objectStore(name: string): IndexedDbObjectStoreLike;
+  oncomplete?: ((ev: unknown) => unknown) | null;
+  onabort?: ((ev: unknown) => unknown) | null;
+  onerror?: ((ev: unknown) => unknown) | null;
+}
+
 export interface IndexedDbDatabaseLike {
   readonly objectStoreNames: { contains(name: string): boolean };
   createObjectStore(name: string, options?: { keyPath?: string }): unknown;
-  transaction(storeName: string, mode: 'readonly' | 'readwrite'): { objectStore(name: string): IndexedDbObjectStoreLike };
+  transaction(storeName: string, mode: 'readonly' | 'readwrite'): IndexedDbTransactionLike;
   close(): void;
   onversionchange: ((ev: unknown) => unknown) | null;
 }
@@ -85,10 +92,49 @@ export interface DraftStoreOptions {
   onError?: (context: string, err: unknown) => void;
 }
 
+export type DraftUpdateResult<T> =
+  { action: 'noop' } | { action: 'clear' } | { action: 'save'; data: T; meta?: DraftMeta; savedAt?: number };
+
+export interface IssueEditDraft {
+  summary?: string;
+  description?: string;
+  issue_type_id?: string;
+  status_id?: string;
+  priority_id?: string;
+  assignee_id?: string;
+  assignee_ids?: number[];
+  reviewer_ids?: number[];
+  ball_holder_id?: string;
+  category_id?: string;
+  milestone_id?: string;
+  start_date?: string;
+  due_date?: string;
+  start_time?: string;
+  due_time?: string;
+  estimated_hours?: string;
+  actual_hours?: string;
+  parent_issue_id?: string;
+  parent_label?: string;
+  related_issue_keys?: string[];
+  notify_user_ids?: number[];
+  custom_fields?: Record<string, string>;
+}
+
 export interface DraftStore {
   save<T>(userId: string | number | null | undefined, scope: string, data: T, meta?: DraftMeta): Promise<DraftRecord<T> | null>;
   saveSyncFallback<T>(userId: string | number | null | undefined, scope: string, data: T, meta?: DraftMeta): DraftRecord<T> | null;
   load<T>(userId: string | number | null | undefined, scope: string): Promise<DraftRecord<T> | null>;
+  update<T>(
+    userId: string | number | null | undefined,
+    scope: string,
+    mutate: (current: DraftRecord<T> | null) => DraftUpdateResult<T>
+  ): Promise<DraftRecord<T> | null>;
+  updatePair<A, B>(
+    userId: string | number | null | undefined,
+    scopeA: string,
+    scopeB: string,
+    mutate: (currentA: DraftRecord<A> | null, currentB: DraftRecord<B> | null) => [DraftUpdateResult<A>, DraftUpdateResult<B>]
+  ): Promise<[DraftRecord<A> | null, DraftRecord<B> | null]>;
   clear(userId: string | number | null | undefined, scope: string): Promise<void>;
   pruneExpired(): Promise<number>;
 }
@@ -168,6 +214,44 @@ function makeRecord<T>(
   return record;
 }
 
+interface LockManagerLike {
+  request<T>(name: string, callback: () => Promise<T>): Promise<T>;
+}
+
+const sharedStorageLocks = new WeakMap<object, Map<string, Promise<void>>>();
+const fallbackLocks = new Map<string, Promise<void>>();
+
+function lockMapFor(storage: StorageLike | null): Map<string, Promise<void>> {
+  if (!storage) return fallbackLocks;
+  let map = sharedStorageLocks.get(storage);
+  if (!map) {
+    map = new Map<string, Promise<void>>();
+    sharedStorageLocks.set(storage, map);
+  }
+  return map;
+}
+
+function waitForIdbTx(tx: IndexedDbTransactionLike): Promise<void> {
+  if (!('oncomplete' in tx)) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const prevComplete = tx.oncomplete;
+    const prevAbort = tx.onabort;
+    const prevError = tx.onerror;
+    tx.oncomplete = (ev) => {
+      prevComplete?.(ev);
+      resolve();
+    };
+    tx.onabort = (ev) => {
+      prevAbort?.(ev);
+      reject(new Error('IndexedDB transaction aborted'));
+    };
+    tx.onerror = (ev) => {
+      prevError?.(ev);
+      reject(new Error('IndexedDB transaction failed'));
+    };
+  });
+}
+
 export function createDraftStore(options: DraftStoreOptions = {}): DraftStore {
   const onError = options.onError ?? defaultOnError;
   const now = options.now ?? (() => Date.now());
@@ -176,6 +260,7 @@ export function createDraftStore(options: DraftStoreOptions = {}): DraftStore {
   const storeName = options.storeName ?? DEFAULT_STORE_NAME;
   const idbFactory = options.indexedDB !== undefined ? options.indexedDB : resolveBrowserIndexedDB(onError);
   const storage = options.localStorage !== undefined ? options.localStorage : resolveBrowserLocalStorage(onError);
+  const updateLocks = lockMapFor(storage);
 
   let dbPromise: Promise<IndexedDbDatabaseLike | null> | null = null;
   let idbUnavailable = !idbFactory;
@@ -272,8 +357,11 @@ export function createDraftStore(options: DraftStoreOptions = {}): DraftStore {
     if (!db) return false;
     try {
       const tx = db.transaction(storeName, 'readwrite');
+      const txDone = waitForIdbTx(tx);
+      void txDone.catch(() => undefined);
       const store = tx.objectStore(storeName);
       await idbRequest(store.put(record));
+      await txDone;
       return true;
     } catch (err) {
       onError('idb-write', err);
@@ -306,8 +394,11 @@ export function createDraftStore(options: DraftStoreOptions = {}): DraftStore {
     if (!db) return;
     try {
       const tx = db.transaction(storeName, 'readwrite');
+      const txDone = waitForIdbTx(tx);
+      void txDone.catch(() => undefined);
       const store = tx.objectStore(storeName);
       await idbRequest(store.delete(key));
+      await txDone;
     } catch (err) {
       onError('idb-delete', err);
     }
@@ -324,15 +415,20 @@ export function createDraftStore(options: DraftStoreOptions = {}): DraftStore {
     meta?: DraftMeta
   ): Promise<DraftRecord<T> | null> {
     const record = makeRecord(userId, scope, data, now(), meta);
-    const savedToIdb = await writeIdb(record);
-    if (savedToIdb) {
-      // Clear any older localStorage mirror so IndexedDB stays authoritative.
-      removeLocal(record.key);
-      return record;
-    }
-    const savedToLocal = writeLocal(record);
-    return savedToLocal ? record : null;
+    return serializeKeysUpdate([record.key], async () => {
+      const savedToIdb = await writeIdb(record);
+      if (savedToIdb) {
+        const liveLocal = readLocal(record.key);
+        if (liveLocal && liveLocal.savedAt <= record.savedAt) removeLocal(record.key);
+        return record;
+      }
+      const savedToLocal = writeLocal(record);
+      return savedToLocal ? record : null;
+    });
   }
+
+  let syncSeq = 0;
+  const syncTokens = new Map<string, number>();
 
   function saveSyncFallback<T>(
     userId: string | number | null | undefined,
@@ -342,8 +438,16 @@ export function createDraftStore(options: DraftStoreOptions = {}): DraftStore {
   ): DraftRecord<T> | null {
     const record = makeRecord(userId, scope, data, now(), meta);
     const saved = writeLocal(record);
-    // Also fire an IndexedDB write opportunistically; localStorage covers abrupt tab unload synchronously.
-    void writeIdb(record);
+    const snapshot = saved && storage ? storage.getItem(record.key) : null;
+    const token = ++syncSeq;
+    syncTokens.set(record.key, token);
+    // Flush opportunistically only while this exact unload snapshot remains unconsumed and unreplaced.
+    void serializeKeysUpdate([record.key], async () => {
+      if (syncTokens.get(record.key) !== token) return;
+      if (snapshot === null || storage?.getItem(record.key) !== snapshot) return;
+      const savedToIdb = await writeIdb(record);
+      if (savedToIdb && storage.getItem(record.key) === snapshot) removeLocal(record.key);
+    });
     return saved ? record : null;
   }
 
@@ -363,10 +467,172 @@ export function createDraftStore(options: DraftStoreOptions = {}): DraftStore {
     return chosen as DraftRecord<T>;
   }
 
+  function serializeKeysUpdate<R>(keys: readonly string[], run: () => Promise<R>): Promise<R> {
+    const ordered = [...new Set(keys)].sort();
+    const locks = (globalThis as { navigator?: { locks?: LockManagerLike } }).navigator?.locks;
+    const step = (idx: number): Promise<R> => {
+      if (idx >= ordered.length) return run();
+      const k = ordered[idx];
+      const enter = (): Promise<R> => (locks ? locks.request(k, () => step(idx + 1)) : step(idx + 1));
+      const prev = updateLocks.get(k) ?? Promise.resolve();
+      const res = prev.then(enter, enter);
+      const tail = res.then(
+        () => undefined,
+        () => undefined
+      );
+      updateLocks.set(k, tail);
+      void tail.finally(() => {
+        if (updateLocks.get(k) === tail) updateLocks.delete(k);
+      });
+      return res;
+    };
+    return step(0);
+  }
+
+  function readValidLocal(key: string, currentMs: number): DraftRecord | null {
+    const localRec = readLocal(key);
+    if (!localRec) return null;
+    if (isExpired(localRec, currentMs)) {
+      removeLocal(key);
+      return null;
+    }
+    return localRec;
+  }
+
+  function applyLocalActions(
+    userId: string | number | null | undefined,
+    entries: { key: string; scope: string; chosen: DraftRecord<unknown> | null; action: DraftUpdateResult<unknown> }[],
+    allowPartialFallback: boolean
+  ): (DraftRecord<unknown> | null)[] {
+    const built = entries.map((e) =>
+      e.action.action === 'save' ? makeRecord(userId, e.scope, e.action.data, e.action.savedAt ?? now(), e.action.meta) : null
+    );
+    for (let i = 0; i < entries.length; i++) {
+      if (entries[i].action.action === 'save' && !writeLocal(built[i]!)) {
+        if (!allowPartialFallback) return entries.map(() => null);
+        built[i] = null;
+      }
+    }
+    return entries.map((e, i) => {
+      if (e.action.action === 'noop') return e.chosen;
+      if (e.action.action === 'clear') {
+        removeLocal(e.key);
+        return null;
+      }
+      return built[i];
+    });
+  }
+
+  async function mutateScopes(
+    userId: string | number | null | undefined,
+    targetScopes: readonly string[],
+    mutate: (currents: (DraftRecord<unknown> | null)[]) => DraftUpdateResult<unknown>[],
+    opts: { fallbackToLocalOnIdbError: boolean }
+  ): Promise<(DraftRecord<unknown> | null)[]> {
+    const keys = targetScopes.map((s) => buildDraftKey(userId, s));
+    return serializeKeysUpdate(keys, async () => {
+      const db = await openDb();
+      const currentMs = now();
+      if (db) {
+        try {
+          const tx = db.transaction(storeName, 'readwrite');
+          const txDone = waitForIdbTx(tx);
+          void txDone.catch(() => undefined);
+          const store = tx.objectStore(storeName);
+          const raws = await Promise.all(keys.map((k) => idbRequest(store.get(k))));
+          const validLocals = keys.map((k) => readValidLocal(k, currentMs));
+          const idbEntries = raws.map((raw, idx) => {
+            const idbRec = raw !== undefined && raw !== null && isValidDraftRecord(raw) ? raw : null;
+            if (raw !== undefined && raw !== null && !idbRec) {
+              onError('idb-invalid-record', new Error(`Invalid draft record in IndexedDB at ${keys[idx]}`));
+            }
+            const validIdb = idbRec && !isExpired(idbRec, currentMs) ? idbRec : null;
+            const localRec = validLocals[idx];
+            const chosen = validIdb && localRec ? (localRec.savedAt >= validIdb.savedAt ? localRec : validIdb) : (validIdb ?? localRec);
+            return { raw, validIdb, chosen };
+          });
+          const actions = mutate(idbEntries.map((e) => e.chosen));
+          const ops: Promise<unknown>[] = [];
+          const records: (DraftRecord<unknown> | null)[] = [];
+          let mutated = false;
+          for (let i = 0; i < keys.length; i++) {
+            const act = actions[i];
+            if (act.action === 'noop') {
+              if (idbEntries[i].raw !== undefined && idbEntries[i].raw !== null && !idbEntries[i].validIdb) {
+                mutated = true;
+                ops.push(idbRequest(store.delete(keys[i])));
+              }
+              records.push(idbEntries[i].chosen);
+            } else if (act.action === 'clear') {
+              mutated = true;
+              records.push(null);
+              ops.push(idbRequest(store.delete(keys[i])));
+            } else {
+              mutated = true;
+              const rec = makeRecord(userId, targetScopes[i], act.data, act.savedAt ?? now(), act.meta);
+              records.push(rec);
+              ops.push(idbRequest(store.put(rec)));
+            }
+          }
+          await Promise.all(ops);
+          if (mutated) await txDone;
+          // Clear localStorage mirrors only after IDB commits, and keep any newer concurrent local write.
+          for (let i = 0; i < keys.length; i++) {
+            const act = actions[i];
+            if (act.action === 'noop') continue;
+            const cutoff = act.action === 'save' ? records[i]!.savedAt : (idbEntries[i].chosen?.savedAt ?? 0);
+            const liveLocal = readLocal(keys[i]);
+            if (liveLocal && liveLocal.savedAt <= cutoff) removeLocal(keys[i]);
+          }
+          return records;
+        } catch (err) {
+          onError('idb-update', err);
+          if (!opts.fallbackToLocalOnIdbError) return keys.map(() => null);
+        }
+      }
+
+      const freshLocals = keys.map((k) => readValidLocal(k, currentMs));
+      const actions = mutate(freshLocals);
+      return applyLocalActions(
+        userId,
+        targetScopes.map((scope, i) => ({ key: keys[i], scope, chosen: freshLocals[i], action: actions[i] })),
+        opts.fallbackToLocalOnIdbError
+      );
+    });
+  }
+
+  async function update<T>(
+    userId: string | number | null | undefined,
+    scope: string,
+    mutate: (current: DraftRecord<T> | null) => DraftUpdateResult<T>
+  ): Promise<DraftRecord<T> | null> {
+    const [res] = await mutateScopes(userId, [scope], ([cur]) => [mutate((cur as DraftRecord<T> | null) ?? null)], {
+      fallbackToLocalOnIdbError: true,
+    });
+    return (res as DraftRecord<T> | null) ?? null;
+  }
+
+  async function updatePair<A, B>(
+    userId: string | number | null | undefined,
+    scopeA: string,
+    scopeB: string,
+    mutate: (currentA: DraftRecord<A> | null, currentB: DraftRecord<B> | null) => [DraftUpdateResult<A>, DraftUpdateResult<B>]
+  ): Promise<[DraftRecord<A> | null, DraftRecord<B> | null]> {
+    const [resA, resB] = await mutateScopes(
+      userId,
+      [scopeA, scopeB],
+      ([curA, curB]) => mutate((curA as DraftRecord<A> | null) ?? null, (curB as DraftRecord<B> | null) ?? null),
+      { fallbackToLocalOnIdbError: false }
+    );
+    return [(resA as DraftRecord<A> | null) ?? null, (resB as DraftRecord<B> | null) ?? null];
+  }
+
   async function clear(userId: string | number | null | undefined, scope: string): Promise<void> {
     const key = buildDraftKey(userId, scope);
-    removeLocal(key);
-    await deleteIdb(key);
+    await serializeKeysUpdate([key], async () => {
+      removeLocal(key);
+      await deleteIdb(key);
+    });
   }
 
   async function pruneExpired(): Promise<number> {
@@ -415,17 +681,68 @@ export function createDraftStore(options: DraftStoreOptions = {}): DraftStore {
     return pruned;
   }
 
-  return { save, saveSyncFallback, load, clear, pruneExpired };
+  return { save, saveSyncFallback, load, update, updatePair, clear, pruneExpired };
 }
 
 export const draftStore = createDraftStore();
 
+export const issueEditDraftScope = (issueKey: string): string => `issue-edit:${issueKey}`;
+export const issueEditDescPatchScope = (issueKey: string): string => `issue-edit-desc:${issueKey}`;
+
+export function mergeIssueDescIntoDraft(
+  existing: DraftRecord<IssueEditDraft> | null,
+  description: string,
+  fallbackMeta?: DraftMeta
+): { data: IssueEditDraft; meta: DraftMeta } {
+  const metaSource = existing ?? fallbackMeta;
+  return {
+    data: { ...existing?.data, description },
+    meta: {
+      ...(metaSource?.baseUpdatedAt ? { baseUpdatedAt: metaSource.baseUpdatedAt } : {}),
+      ...(metaSource?.baseVersion !== undefined ? { baseVersion: metaSource.baseVersion } : {}),
+    },
+  };
+}
+
+/** Loads `issue-edit:<key>` and folds in any newer unload description patch atomically. */
+export async function loadIssueEditDraft(
+  userId: string | number | null | undefined,
+  issueKey: string,
+  store: DraftStore = draftStore
+): Promise<DraftRecord<IssueEditDraft> | null> {
+  const [merged] = await store.updatePair<IssueEditDraft, { description?: unknown }>(
+    userId,
+    issueEditDraftScope(issueKey),
+    issueEditDescPatchScope(issueKey),
+    (current, patch) => {
+      if (!patch || typeof patch.data.description !== 'string') {
+        return [{ action: 'noop' }, { action: 'noop' }];
+      }
+      if (current && current.savedAt > patch.savedAt) {
+        return [{ action: 'noop' }, { action: 'clear' }];
+      }
+      const { data, meta } = mergeIssueDescIntoDraft(current, patch.data.description, {
+        baseUpdatedAt: patch.baseUpdatedAt,
+        baseVersion: patch.baseVersion,
+      });
+      // Preserve the patch timestamp so a concurrently written newer patch stays strictly newer.
+      return [{ action: 'save', data, meta, savedAt: patch.savedAt }, { action: 'clear' }];
+    }
+  );
+  return merged;
+}
+
 let pruneScheduled = false;
-function scheduleInitialPrune(store: DraftStore): void {
+function scheduleInitialPrune(store: Pick<DraftStore, 'pruneExpired'>): void {
   if (pruneScheduled || store !== draftStore) return;
   pruneScheduled = true;
   void store.pruneExpired();
 }
+
+export type DraftSessionStore<T> = Pick<DraftStore, 'clear' | 'pruneExpired'> & {
+  save(userId: string | number | null | undefined, scope: string, data: T, meta?: DraftMeta): Promise<DraftRecord<T> | null>;
+  saveSyncFallback(userId: string | number | null | undefined, scope: string, data: T, meta?: DraftMeta): DraftRecord<T> | null;
+};
 
 export interface DraftSessionOptions<T> {
   userId: string | number | null | undefined;
@@ -433,7 +750,7 @@ export interface DraftSessionOptions<T> {
   getData: () => T;
   isDirty: (data: T) => boolean;
   getMeta?: () => DraftMeta;
-  store?: DraftStore;
+  store?: DraftSessionStore<T>;
   debounceMs?: number;
   onSaved?: (record: DraftRecord<T>) => void;
   onCleared?: () => void;

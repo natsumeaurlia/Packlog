@@ -48,66 +48,110 @@ function createMemoryStorage(opts: { failSet?: boolean; failGet?: boolean } = {}
   };
 }
 
-function createFakeIndexedDB(opts: { failOpen?: boolean; failPut?: boolean } = {}) {
+function createFakeIndexedDB(opts: { failOpen?: boolean; failPut?: boolean; abortTx?: () => boolean; onGet?: (key: string) => void } = {}) {
   const records = new Map<string, unknown>();
+  let txQueue = Promise.resolve();
 
-  function makeRequest<T>(executor: () => T): FakeIdbRequest<T> {
-    const req: FakeIdbRequest<T> = {
-      result: undefined as T,
-      error: null,
-      onsuccess: null,
-      onerror: null,
-    };
-    queueMicrotask(() => {
-      try {
-        req.result = executor();
-        req.onsuccess?.({});
-      } catch (err) {
-        req.error = err;
-        req.onerror?.({});
-      }
+  function makeTx() {
+    let pending = 0;
+    let hadError = false;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    let release!: () => void;
+    const prev = txQueue;
+    const gate = new Promise<void>((r) => {
+      release = r;
     });
-    return req;
-  }
-
-  const fakeStore = {
-    put(value: unknown) {
-      return makeRequest(() => {
-        if (opts.failPut) {
-          const err = new Error('QuotaExceededError');
-          err.name = 'QuotaExceededError';
-          throw err;
+    txQueue = prev.then(() => gate);
+    const snapshot = new Map(records);
+    const tx = {
+      oncomplete: null as ((ev: unknown) => unknown) | null,
+      onabort: null as ((ev: unknown) => unknown) | null,
+      onerror: null as ((ev: unknown) => unknown) | null,
+      objectStore: () => store,
+    };
+    const settle = () => {
+      if (settleTimer) clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => {
+        settleTimer = null;
+        if (pending > 0) return;
+        if (hadError || opts.abortTx?.()) {
+          records.clear();
+          for (const [k, v] of snapshot) records.set(k, v);
+          tx.onabort?.({});
+        } else {
+          tx.oncomplete?.({});
         }
-        const entry = value as { key: string };
-        records.set(entry.key, structuredClone(value));
-        return entry.key;
+        release();
+      }, 0);
+    };
+    function makeRequest<T>(executor: () => T): FakeIdbRequest<T> {
+      pending++;
+      if (settleTimer) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+      const req: FakeIdbRequest<T> = {
+        result: undefined as T,
+        error: null,
+        onsuccess: null,
+        onerror: null,
+      };
+      void prev.then(() => {
+        queueMicrotask(() => {
+          try {
+            req.result = executor();
+            req.onsuccess?.({});
+          } catch (err) {
+            hadError = true;
+            req.error = err;
+            req.onerror?.({});
+          } finally {
+            pending--;
+            settle();
+          }
+        });
       });
-    },
-    get(key: string) {
-      return makeRequest(() => {
-        const found = records.get(key);
-        return found === undefined ? undefined : structuredClone(found);
-      });
-    },
-    delete(key: string) {
-      return makeRequest(() => {
-        records.delete(key);
-        return undefined;
-      });
-    },
-    getAll() {
-      return makeRequest(() => [...records.values()].map((item) => structuredClone(item)));
-    },
-  };
+      return req;
+    }
+    const store = {
+      put(value: unknown) {
+        return makeRequest(() => {
+          if (opts.failPut) {
+            const err = new Error('QuotaExceededError');
+            err.name = 'QuotaExceededError';
+            throw err;
+          }
+          const entry = value as { key: string };
+          records.set(entry.key, structuredClone(value));
+          return entry.key;
+        });
+      },
+      get(key: string) {
+        return makeRequest(() => {
+          opts.onGet?.(key);
+          const found = records.get(key);
+          return found === undefined ? undefined : structuredClone(found);
+        });
+      },
+      delete(key: string) {
+        return makeRequest(() => {
+          records.delete(key);
+          return undefined;
+        });
+      },
+      getAll() {
+        return makeRequest(() => [...records.values()].map((item) => structuredClone(item)));
+      },
+    };
+    return tx;
+  }
 
   const fakeDb = {
     objectStoreNames: {
       contains: () => true,
     },
-    createObjectStore: () => fakeStore,
-    transaction: () => ({
-      objectStore: () => fakeStore,
-    }),
+    createObjectStore: () => makeTx().objectStore(),
+    transaction: () => makeTx(),
     close: () => {},
     onversionchange: null,
   };
@@ -416,6 +460,129 @@ describe('draft auto-save session', () => {
     session.dispose();
     assert.equal(win.count('beforeunload'), 0);
     assert.equal(doc.count('visibilitychange'), 0);
+  });
+
+  it('serializes localStorage updates and merges unload description patches without dropping newer or unpersisted edits', async () => {
+    const { createDraftStore, loadIssueEditDraft } = await import(draftsModulePath);
+    const sharedMem = createMemoryStorage();
+    const tabA = createDraftStore({ indexedDB: null, localStorage: sharedMem });
+    const tabB = createDraftStore({ indexedDB: null, localStorage: sharedMem });
+    await Promise.all([
+      tabA.update(1, 'issue-edit:TASK-1', (cur: { data?: Record<string, unknown> } | null) => ({
+        action: 'save',
+        data: { ...cur?.data, summary: '並行A' },
+      })),
+      tabB.update(1, 'issue-edit:TASK-1', (cur: { data?: Record<string, unknown> } | null) => ({
+        action: 'save',
+        data: { ...cur?.data, due_time: '18:00' },
+      })),
+    ]);
+    const localMerged = await tabA.load(1, 'issue-edit:TASK-1');
+    assert.deepEqual([localMerged?.data.summary, localMerged?.data.due_time], ['並行A', '18:00']);
+
+    let tick = 1000;
+    let injectOnGet = true;
+    const midReadStorage = createMemoryStorage();
+    const idbWithHook = createFakeIndexedDB({
+      onGet(key) {
+        if (injectOnGet && key.endsWith(':issue-edit-desc:TASK-1')) {
+          injectOnGet = false;
+          tick = 2000;
+          baseStore.saveSyncFallback(1, 'issue-edit-desc:TASK-1', { description: 'patch-B' });
+        }
+      },
+    });
+    const baseStore = createDraftStore({ indexedDB: idbWithHook.factory, localStorage: midReadStorage, now: () => tick });
+    await baseStore.save(1, 'issue-edit-desc:TASK-1', { description: 'patch-A' });
+    const folded = await loadIssueEditDraft(1, 'TASK-1', baseStore);
+    assert.equal(folded?.data.description, 'patch-B');
+    // Allow queued opportunistic IDB sync from saveSyncFallback to drain and verify it did not resurrect the consumed patch.
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(await baseStore.load(1, 'issue-edit-desc:TASK-1'), null);
+
+    // Same-millisecond saveSyncFallback A then B before async sync drains must persist B, never overwrite with A.
+    const sameMsIdb = createFakeIndexedDB();
+    const sameMsMem = createMemoryStorage();
+    const sameMsStore = createDraftStore({
+      indexedDB: sameMsIdb.factory,
+      localStorage: sameMsMem,
+      now: () => 1000,
+    });
+    sameMsStore.saveSyncFallback(1, 'issue-edit-desc:TASK-1', { description: 'patch-A' });
+    sameMsStore.saveSyncFallback(1, 'issue-edit-desc:TASK-1', { description: 'patch-B' });
+    await new Promise((r) => setTimeout(r, 20));
+    const finalPatch = await sameMsStore.load(1, 'issue-edit-desc:TASK-1');
+    assert.equal(finalPatch?.data.description, 'patch-B');
+    assert.equal(sameMsMem.raw.size, 0);
+
+    // On a fixed clock, two parallel restores with an intervening patch still preserve the latest edit.
+    const fixedStore = createDraftStore({
+      indexedDB: createFakeIndexedDB().factory,
+      localStorage: createMemoryStorage(),
+      now: () => 1000,
+    });
+    await fixedStore.save(1, 'issue-edit-desc:TASK-1', { description: 'patch-1' });
+    await Promise.all([
+      loadIssueEditDraft(1, 'TASK-1', fixedStore),
+      fixedStore.save(1, 'issue-edit-desc:TASK-1', { description: 'patch-2' }),
+      loadIssueEditDraft(1, 'TASK-1', fixedStore),
+    ]);
+    assert.equal((await loadIssueEditDraft(1, 'TASK-1', fixedStore))?.data.description, 'patch-2');
+
+    // Transaction abort or dual quota failure keeps both the localStorage draft and the unload patch intact.
+    let shouldAbort = false;
+    const abortIdb = createFakeIndexedDB({ abortTx: () => shouldAbort });
+    const abortStorage = createMemoryStorage();
+    const abortStore = createDraftStore({
+      indexedDB: abortIdb.factory,
+      localStorage: abortStorage,
+      now: () => tick,
+      onError: () => {},
+    });
+    tick = 1000;
+    await createDraftStore({ indexedDB: null, localStorage: abortStorage, now: () => tick }).save(1, 'issue-edit:TASK-1', {
+      summary: 'ローカル件名',
+      due_time: '17:30',
+    });
+    tick = 2000;
+    abortStore.saveSyncFallback(1, 'issue-edit-desc:TASK-1', { description: 'keep-me' });
+    shouldAbort = true;
+    assert.equal(await loadIssueEditDraft(1, 'TASK-1', abortStore), null);
+    shouldAbort = false;
+    const recovered = await loadIssueEditDraft(1, 'TASK-1', abortStore);
+    assert.deepEqual(
+      [recovered?.data.summary, recovered?.data.due_time, recovered?.data.description],
+      ['ローカル件名', '17:30', 'keep-me']
+    );
+
+    const failMem = createMemoryStorage();
+    const failIdb = createFakeIndexedDB({ failPut: true });
+    let quotaFail = false;
+    const quotaStorage = {
+      ...failMem,
+      setItem: (k: string, v: string) => {
+        if (quotaFail) throw new Error('QuotaExceededError');
+        failMem.setItem(k, v);
+      },
+    };
+    const quotaStore = createDraftStore({ indexedDB: failIdb.factory, localStorage: quotaStorage, onError: () => {} });
+    quotaStore.saveSyncFallback(1, 'issue-edit-desc:TASK-1', { description: 'keep-me' });
+    await new Promise((r) => setTimeout(r, 20));
+    quotaFail = true;
+    let unhandled = 0;
+    const trackUnhandled = () => {
+      unhandled++;
+    };
+    process.on('unhandledRejection', trackUnhandled);
+    try {
+      assert.equal(await loadIssueEditDraft(1, 'TASK-1', quotaStore), null);
+      await new Promise((r) => setTimeout(r, 20));
+    } finally {
+      process.off('unhandledRejection', trackUnhandled);
+    }
+    assert.equal(unhandled, 0);
+    quotaFail = false;
+    assert.equal((await quotaStore.load(1, 'issue-edit-desc:TASK-1'))?.data.description, 'keep-me');
   });
 });
 

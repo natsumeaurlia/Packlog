@@ -6,6 +6,7 @@ import { csvEscape, error, json } from '#server/http.ts';
 import { PRIORITY_MAP, RESOLUTION_MAP } from '#server/issues.ts';
 import { buildFtsQuery, containsLikePattern, ensureSearchIndexBackfilled } from '#server/jp-search.ts';
 import { visibleInternalSql, visibleProjects } from '#server/projects.ts';
+import { CSV_TIME_COLUMNS } from '#server/time-of-day.ts';
 import type { AuthUser, IssueRow } from '#server/types.ts';
 
 type SqlValue = string | number;
@@ -28,6 +29,8 @@ type SearchHit = Pick<
   | 'milestone_id'
   | 'start_date'
   | 'due_date'
+  | 'start_time'
+  | 'due_time'
   | 'estimated_hours'
   | 'actual_hours'
   | 'created_by'
@@ -111,8 +114,14 @@ const SORTS: Record<string, { expr: string; nullable: boolean }[]> = {
   priority: [{ expr: '-i.priority_id', nullable: false }],
   milestone: [{ expr: 'm.name', nullable: true }],
   created: [{ expr: 'i.created_at', nullable: false }],
-  startDate: [{ expr: "NULLIF(i.start_date, '')", nullable: true }],
-  dueDate: [{ expr: "NULLIF(i.due_date, '')", nullable: true }],
+  startDate: [
+    { expr: "NULLIF(i.start_date, '')", nullable: true },
+    { expr: 'i.start_time', nullable: false },
+  ],
+  dueDate: [
+    { expr: "NULLIF(i.due_date, '')", nullable: true },
+    { expr: "NULLIF(i.due_time, '')", nullable: true },
+  ],
   estimatedHours: [{ expr: 'i.estimated_hours', nullable: true }],
   actualHours: [{ expr: 'i.actual_hours', nullable: true }],
   updated: [{ expr: 'i.updated_at', nullable: false }],
@@ -135,7 +144,7 @@ const DETAIL_JOINS = `LEFT JOIN issue_types it ON it.id = i.issue_type_id
   LEFT JOIN issues pi ON pi.id = i.parent_issue_id`;
 
 const HIT_BASE_COLUMNS = `i.id, i.project_id, i.key_id, i.issue_key, i.parent_issue_id, i.summary, i.status_id, i.priority_id,
-  i.resolution_id, i.assignee_id, i.category_id, i.milestone_id, i.start_date, i.due_date, i.estimated_hours,
+  i.resolution_id, i.assignee_id, i.category_id, i.milestone_id, i.start_date, i.due_date, i.start_time, i.due_time, i.estimated_hours,
   i.actual_hours, i.created_by, i.created_at, i.updated_at,
   p.project_key, p.name AS project_name,
   st.name AS status_name, st.color AS status_color, st.is_closed,
@@ -369,7 +378,7 @@ function pageSortJoins(filter: SearchFilter, sort: string): string {
 }
 
 function csvDate(value: string | null): string {
-  return (value || '').slice(0, 10).replace(/-/g, '/');
+  return (value || '').trim().slice(0, 10).replace(/-/g, '/');
 }
 
 /** Every matching issue as CSV, with one column per comment when `withComments` is set. */
@@ -409,8 +418,16 @@ async function csvResponse(
         .bind(...filter.params, ...commentVis.params)
     );
   }
+  stmts.push(
+    db
+      .prepare(`SELECT DISTINCT name FROM custom_fields WHERE project_id IN (SELECT i.project_id ${FROM} WHERE ${filter.where})`)
+      .bind(...filter.params)
+  );
   const batchRes = await db.batch(stmts);
   const issues = batchRes[0].results as (SearchHit & Pick<IssueRow, 'description'>)[];
+  // Avoid colliding with project custom field names on re-import.
+  const fieldNames = new Set((batchRes.at(-1)!.results as { name: string }[]).map((f) => f.name));
+  const [startTime, dueTime] = Object.values(CSV_TIME_COLUMNS).map((names) => names.filter((name) => !fieldNames.has(name)).slice(0, 1));
 
   const commentsByIssue = new Map<number, string[]>();
   if (withComments) {
@@ -443,6 +460,8 @@ async function csvResponse(
     '更新日',
     '親課題',
     ...Array.from({ length: commentColumns }, (_, n) => `コメント${n + 1}`),
+    ...startTime,
+    ...dueTime,
   ];
   const rows = issues.map((r) => {
     const comments = commentsByIssue.get(r.id) ?? [];
@@ -467,6 +486,8 @@ async function csvResponse(
       csvDate(r.updated_at),
       r.parent_issue_key ?? '',
       ...Array.from({ length: commentColumns }, (_, n) => comments[n] ?? ''),
+      ...startTime.map(() => r.start_time),
+      ...dueTime.map(() => r.due_time),
     ];
   });
   const body = [header, ...rows].map((cells) => cells.map(csvEscape).join(',')).join('\r\n');

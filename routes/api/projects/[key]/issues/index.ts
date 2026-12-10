@@ -161,8 +161,9 @@ export const GET = defineHandler(async (c) => {
     due_date: 'i.due_date',
     issue_type: 'it.display_order',
   };
-  const sortKey = sp.get('sort') || 'key';
-  const sortCol = sortMap[sortKey] || 'i.key_id';
+  const sort = sp.get('sort') ?? '';
+  const sortKey = Object.hasOwn(sortMap, sort) ? sort : 'key';
+  const sortCol = sortMap[sortKey];
   const orderDir = sp.get('order') === 'asc' ? 'ASC' : 'DESC';
 
   const isCsv = sp.get('format') === 'csv';

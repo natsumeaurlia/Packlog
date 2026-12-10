@@ -38,10 +38,15 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
       total = page.issues.length === 0 ? data.issues.length : page.total;
     }
 
+    const columns: ApiData[] = meta.statuses.filter((s: ApiData) => !s.hidden_on_board);
+    const hiddenStatusIds = new Set(meta.statuses.filter((s: ApiData) => s.hidden_on_board).map((s: ApiData) => String(s.id)));
     const byStatus: Partial<Record<string, ApiData[]>> = {};
-    for (const s of meta.statuses) byStatus[s.id] = [];
+    for (const s of columns) byStatus[s.id] = [];
     // An issue whose status has no column goes to the first one.
-    for (const i of data.issues) (byStatus[i.status_id] || byStatus[meta.statuses[0]?.id])?.push(i);
+    for (const i of data.issues) {
+      if (hiddenStatusIds.has(String(i.status_id))) continue;
+      (byStatus[i.status_id] || byStatus[columns[0]?.id])?.push(i);
+    }
 
     container.innerHTML = `
       <div class="bl-section-head">
@@ -74,7 +79,7 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
       </div>
 
       <div class="board-columns">
-        ${meta.statuses
+        ${columns
           .map((s: ApiData) => {
             const cards = byStatus[s.id] || [];
             return `
@@ -107,6 +112,7 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
                             </div>
                           </div>
                           <div style="font-size:13px;color:#222;margin-bottom:8px;line-height:1.45;">${esc(i.summary)}</div>
+                          ${i.category_name ? `<div style="margin-bottom:6px;"><span class="pill pill-cat-board" style="--pill:${safeColor(i.category_color, '#687076')}">${esc(i.category_name)}</span></div>` : ''}
                           <div class="flex justify-between items-center">
                             <div class="flex items-center gap-2">
                               ${renderAvatarStackHtml(i, { maxVisible: 3, showName: false })}

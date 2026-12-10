@@ -19,6 +19,7 @@ type IssueListItem = IssueRow & {
   assignee_color: string | null;
   creator_name: string | null;
   category_name: string | null;
+  category_color: string | null;
   milestone_name: string | null;
   child_count: number;
   child_closed_count: number;
@@ -182,6 +183,7 @@ export const GET = defineHandler(async (c) => {
                 u.name as assignee_name, u.user_id as assignee_handle, u.avatar_color as assignee_color,
                 cu.name as creator_name,
                 c.name as category_name,
+                c.color as category_color,
                 m.name as milestone_name,
                 0 as child_count, 0 as child_closed_count, 0 as comment_count, 0 as attachment_count, 0 as star_count
            FROM issues i
@@ -273,6 +275,7 @@ export const GET = defineHandler(async (c) => {
               u.name as assignee_name, u.user_id as assignee_handle, u.avatar_color as assignee_color,
               cu.name as creator_name,
               c.name as category_name,
+              c.color as category_color,
               m.name as milestone_name,
               COALESCE(chc.child_count, 0) as child_count,
               COALESCE(chc.child_closed_count, 0) as child_closed_count,

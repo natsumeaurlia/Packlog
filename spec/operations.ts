@@ -440,9 +440,20 @@ const SECTIONS = [
       cli: 'member remove',
     }),
     pj('POST', 'categories.create', '/categories', 'カテゴリーを追加する', {
-      body: { name: reqStr('カテゴリー名') },
+      body: { name: reqStr('カテゴリー名'), color: str('色（#RRGGBB）。省略時は色なし') },
       cli: 'category add',
       tool: 'add_category',
+    }),
+    pj('PATCH', 'categories.update', '/categories/{category}', 'カテゴリーを編集する', {
+      description: '送った項目だけを変える。',
+      params: { project, category: id('カテゴリー', 'category') },
+      body: { name: str('カテゴリー名'), color: str('色（#RRGGBB）。空文字で色なし') },
+      cli: 'category edit',
+    }),
+    pj('PUT', 'categories.reorder', '/categories/order', 'カテゴリーを並べ替える', {
+      description: 'プロジェクトの全部のカテゴリーを、上から順に 1 回で並べ替える。一覧と合わなければ 409 で、何も変えない。',
+      body: { ids: lk('integer[]', '上から順に並べた、全部のカテゴリー', 'category', 'ids', { required: true }) },
+      cli: 'category reorder',
     }),
     pj('DELETE', 'categories.delete', '/categories/{category}', 'カテゴリーを削除する', {
       params: { project, category: id('カテゴリー', 'category') },
@@ -463,8 +474,29 @@ const SECTIONS = [
       cli: 'milestone remove',
     }),
     pj('POST', 'statuses.create', '/statuses', '状態を追加する', {
-      body: { name: reqStr('状態名'), color: str('色（#RRGGBB）'), is_closed: bool('完了として扱う') },
+      body: {
+        name: reqStr('状態名'),
+        color: str('色（#RRGGBB）'),
+        is_closed: bool('完了として扱う'),
+        hidden_on_board: bool('ボードに列を出さない'),
+      },
       cli: 'status add',
+    }),
+    pj('PATCH', 'statuses.update', '/statuses/{status}', '状態を編集する', {
+      description: '送った項目だけを変える。完了扱いを変えると、期限切れの表示と未完了の件数が変わる。',
+      params: { project, status: id('状態', 'status') },
+      body: {
+        name: str('状態名'),
+        color: str('色（#RRGGBB）'),
+        is_closed: bool('完了として扱う'),
+        hidden_on_board: bool('ボードに列を出さない'),
+      },
+      cli: 'status edit',
+    }),
+    pj('PUT', 'statuses.reorder', '/statuses/order', '状態を並べ替える', {
+      description: 'プロジェクトの全部の状態を、上から順に 1 回で並べ替える。一覧と合わなければ 409 で、何も変えない。',
+      body: { ids: lk('integer[]', '上から順に並べた、全部の状態', 'status', 'ids', { required: true }) },
+      cli: 'status reorder',
     }),
     pj('DELETE', 'statuses.delete', '/statuses/{status}', '状態を削除する', {
       params: { project, status: id('状態', 'status') },

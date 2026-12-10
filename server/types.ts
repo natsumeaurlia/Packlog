@@ -136,12 +136,16 @@ export interface StatusRow {
   color: string;
   display_order: number;
   is_closed: number;
+  hidden_on_board: number;
 }
 
 export interface CategoryRow {
   id: number;
   project_id: number;
   name: string;
+  /** `#RRGGBB`, or empty for no colour. */
+  color: string;
+  display_order: number;
 }
 
 export interface MilestoneRow {

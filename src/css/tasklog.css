@@ -1341,6 +1341,7 @@ textarea:focus-visible {
 }
 .pill-type,
 .pill-type-board,
+.pill-cat-board,
 .pill-status,
 .pill-status-lg,
 .status-stat-pill {
@@ -1365,6 +1366,22 @@ textarea:focus-visible {
   border-radius: 3px;
   font-size: 10px;
   line-height: 16px;
+}
+.pill-cat-board {
+  gap: 4px;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 18px;
+}
+.pill-cat-board::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pill);
 }
 .pill-status,
 .pill-status-lg {

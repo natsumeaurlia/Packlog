@@ -64,6 +64,10 @@ function settingAdded(action: string, label: string, field: string): AuditEntry 
   return { category: 'project', action, target: (s) => inProject(s, named(label, s.result?.[field]?.name, s.result?.[field]?.id)) };
 }
 
+function settingUpdated(action: string, label: string, field: string): AuditEntry {
+  return { category: 'project', action, target: (s) => inProject(s, named(label, s.result?.[field]?.name, s.params.id)) };
+}
+
 function settingRemoved(action: string, label: string): AuditEntry {
   return { category: 'project', action, target: (s) => inProject(s, numbered(label, s.params.id)) };
 }
@@ -115,6 +119,11 @@ export const AUDIT_ROUTES: Readonly<Partial<Record<string, AuditEntry>>> = {
       [`DELETE /api/projects/:key/${slug}/:id`, settingRemoved(delAction, label)],
     ])
   ),
+
+  'PATCH /api/projects/:key/statuses/:id': settingUpdated('状態を更新', '状態', 'status'),
+  'PATCH /api/projects/:key/categories/:id': settingUpdated('カテゴリーを更新', 'カテゴリー', 'category'),
+  'PUT /api/projects/:key/statuses/order': proj('状態を並べ替え'),
+  'PUT /api/projects/:key/categories/order': proj('カテゴリーを並べ替え'),
 
   'POST /api/projects/:key/issues': issueEntry('課題を追加'),
   'PATCH /api/issues/:key': issueEntry('課題を更新'),

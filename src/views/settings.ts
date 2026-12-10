@@ -19,6 +19,7 @@ import type { ApiData } from '../api.ts';
 import { decodeCsvBytes } from '../csv-encoding.ts';
 import { CUSTOM_FIELD_TYPE_LABELS } from './custom-fields.ts';
 import { renderRecurringIssuesPanel } from './recurring-issues.ts';
+import { bindSettingsLists, categorySettingsHtml, statusTableHtml } from './settings-lists.ts';
 import '../css/apikeys.css';
 
 const PROJECT_FEATURES: [string, string][] = [
@@ -201,32 +202,19 @@ export async function renderProjectSettings(
     } else if (tab === 'statuses') {
       bodyHtml = `
         <h2 style="margin:0 0 14px;font-size:17px;">状態の設定</h2>
-        <form id="add-status-form" class="flex gap-2 mb-3 items-center" style="flex-wrap:wrap;max-width:600px;">
+        <form id="add-status-form" class="flex gap-2 mb-3 items-center" style="flex-wrap:wrap;max-width:740px;">
           <input class="form-control" name="name" required placeholder="新しい状態名（例: ICEBOX / レビュー中）" style="flex:1;min-width:200px;" />
           <input type="color" name="color" value="#687076" style="width:46px;height:34px;border:1px solid #ccc;border-radius:4px;" />
           <label class="text-xs flex items-center gap-1" style="cursor:pointer;"><input type="checkbox" name="is_closed" /> 完了扱い</label>
+          <label class="text-xs flex items-center gap-1" style="cursor:pointer;"><input type="checkbox" name="hidden_on_board" /> ボードに表示しない</label>
           <button type="submit" class="btn btn-primary">追加</button>
         </form>
-        <table class="data-table" style="max-width:580px;border:1px solid #e5e5e5;">
-          <thead><tr><th>状態</th><th>完了扱い</th><th style="width:86px;">操作</th></tr></thead>
-          <tbody>
-            ${meta.statuses.map((s: ApiData) => `<tr><td><span class="pill pill-status" style="--pill:${safeColor(s.color, '#3E63DD')}">${esc(s.name)}</span></td><td>${s.is_closed ? 'はい' : '-'}</td><td><button type="button" class="btn btn-xs" data-del-status="${s.id}">削除</button></td></tr>`).join('')}
-          </tbody>
-        </table>
+        ${statusTableHtml(meta.statuses)}
       `;
     } else if (tab === 'categories') {
       bodyHtml = `
         <h2 style="margin:0 0 14px;font-size:17px;">カテゴリーの設定</h2>
-        <form id="add-cat-form" class="flex gap-2 mb-3" style="max-width:420px;">
-          <input class="form-control" name="name" required placeholder="カテゴリー名（例: フロントエンド / API）" />
-          <button type="submit" class="btn btn-primary">追加</button>
-        </form>
-        <table class="data-table" style="max-width:520px;border:1px solid #e5e5e5;">
-          <thead><tr><th>カテゴリー名</th><th style="width:86px;">操作</th></tr></thead>
-          <tbody>
-            ${meta.categories.map((c: ApiData) => `<tr><td>${esc(c.name)}</td><td><button type="button" class="btn btn-xs" data-del-cat="${c.id}">削除</button></td></tr>`).join('') || '<tr><td colspan="2" class="text-muted">未登録</td></tr>'}
-          </tbody>
-        </table>
+        ${categorySettingsHtml(meta.categories)}
       `;
     } else if (tab === 'milestones') {
       bodyHtml = `
@@ -554,6 +542,7 @@ export async function renderProjectSettings(
         e.preventDefault();
         const body: Record<string, unknown> = Object.fromEntries(new FormData(f).entries());
         if (f.is_closed) body.is_closed = f.is_closed.checked;
+        if (f.hidden_on_board) body.hidden_on_board = f.hidden_on_board.checked;
         try {
           await api(path, { method: 'POST', body });
           toast('追加しました');
@@ -585,7 +574,6 @@ export async function renderProjectSettings(
     }
     bindPost('#add-type-form', `/api/projects/${encodeURIComponent(projectKey)}/issue-types`);
     bindPost('#add-status-form', `/api/projects/${encodeURIComponent(projectKey)}/statuses`);
-    bindPost('#add-cat-form', `/api/projects/${encodeURIComponent(projectKey)}/categories`);
     bindPost('#add-ms-form', `/api/projects/${encodeURIComponent(projectKey)}/milestones`);
     bindPost('#add-cf-form', `/api/projects/${encodeURIComponent(projectKey)}/custom-fields`);
     const cfTypeSel = container.querySelector<HTMLSelectElement>('#cf-type-sel');
@@ -677,6 +665,10 @@ export async function renderProjectSettings(
     bindDel('del-type', `/api/projects/${encodeURIComponent(projectKey)}/issue-types`);
     bindDel('del-status', `/api/projects/${encodeURIComponent(projectKey)}/statuses`);
     bindDel('del-cat', `/api/projects/${encodeURIComponent(projectKey)}/categories`);
+    bindSettingsLists(container, projectKey, meta, async () => {
+      if (reloadMeta) await reloadMeta();
+      await load();
+    });
     bindDel('del-ms', `/api/projects/${encodeURIComponent(projectKey)}/milestones`);
     bindDel('del-cf', `/api/projects/${encodeURIComponent(projectKey)}/custom-fields`);
     bindDel('del-tpl', `/api/projects/${encodeURIComponent(projectKey)}/templates`);

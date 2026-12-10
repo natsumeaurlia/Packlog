@@ -1,5 +1,6 @@
 import { defineHandler } from 'void';
 import type { CloudContext } from 'void';
+import * as v from 'valibot';
 import { requireAuth } from './auth.ts';
 import { apiContext, apiNotFound, digitsParam, rawParam } from './context.ts';
 import { getProjectByKeyOrId } from './db.ts';
@@ -126,6 +127,66 @@ export async function withProjectBody(
   return fn({ env: c.env, project: guard.project, user: guard.user, body: await parseBody(c.req.raw) });
 }
 
+const COLOR_ERROR = '色は #RRGGBB 形式で指定してください';
+const ORDER_ERROR = 'ids に並べる順の ID を重複なく指定してください';
+
+const trimmedNameSchema = (emptyError: string) => v.pipe(v.string(emptyError), v.trim(), v.minLength(1, emptyError));
+
+const hexColorSchema = (allowEmpty: boolean) =>
+  v.pipe(
+    v.string(COLOR_ERROR),
+    v.trim(),
+    v.check((s) => (allowEmpty && s === '') || isValidHexColor(s), COLOR_ERROR)
+  );
+
+const boolFlagSchema = v.pipe(
+  v.union(
+    [
+      v.boolean(),
+      v.picklist([0, 1]),
+      v.pipe(
+        v.string(),
+        v.transform((s) => s.trim().toLowerCase()),
+        v.picklist(['0', '1', 'true', 'false'])
+      ),
+    ],
+    '真偽値が正しくありません'
+  ),
+  v.transform((val) => (parseBoolFlag(val) ? 1 : 0))
+);
+
+const definedFields = (body: RequestBody): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(body).filter(([, val]) => val !== undefined));
+
+const patchSchemas = {
+  statuses: (emptyNameError: string) =>
+    v.pipe(
+      v.object({
+        name: v.optional(trimmedNameSchema(emptyNameError)),
+        color: v.optional(hexColorSchema(false)),
+        is_closed: v.optional(boolFlagSchema),
+        hidden_on_board: v.optional(boolFlagSchema),
+      }),
+      v.check((o) => Object.keys(o).length > 0, '変更する項目を指定してください')
+    ),
+  categories: (emptyNameError: string) =>
+    v.pipe(
+      v.object({
+        name: v.optional(trimmedNameSchema(emptyNameError)),
+        color: v.optional(hexColorSchema(true)),
+      }),
+      v.check((o) => Object.keys(o).length > 0, '変更する項目を指定してください')
+    ),
+} as const;
+
+const OrderIdsSchema = v.object({
+  ids: v.pipe(
+    v.array(v.pipe(v.number(ORDER_ERROR), v.safeInteger(ORDER_ERROR), v.minValue(1, ORDER_ERROR)), ORDER_ERROR),
+    v.minLength(1, ORDER_ERROR),
+    v.check((ids) => new Set(ids).size === ids.length, ORDER_ERROR)
+  ),
+});
+
 export async function createColorOrderedResource(
   c: CloudContext,
   guard: ProjectGuard,
@@ -135,25 +196,103 @@ export async function createColorOrderedResource(
     emptyNameError,
     defaultColor,
     withClosed = false,
-  }: { table: 'issue_types' | 'statuses'; key: string; emptyNameError: string; defaultColor: string; withClosed?: boolean }
+  }: { table: 'issue_types' | 'statuses' | 'categories'; key: string; emptyNameError: string; defaultColor: string; withClosed?: boolean }
 ): Promise<Response> {
   return withProjectBody(c, guard, async ({ env, project, body }) => {
-    if (!body.name) return error(emptyNameError, 400);
-    const color = body.color === undefined || body.color === '' ? defaultColor : String(body.color).trim();
-    if (!isValidHexColor(color)) return error('色は #RRGGBB 形式で指定してください', 400);
-    const orderSubquery = `(SELECT COALESCE(MAX(display_order), 0) + 1 FROM ${table} WHERE project_id = ?)`;
-    const isClosed = body.is_closed ? 1 : 0;
+    const allowEmpty = table === 'categories';
+    const parsed = v.safeParse(
+      v.object({
+        name: trimmedNameSchema(emptyNameError),
+        color: v.optional(
+          v.pipe(
+            v.string(COLOR_ERROR),
+            v.transform((s) => (s === '' ? defaultColor : s.trim())),
+            v.check((s) => (allowEmpty && s === '') || isValidHexColor(s), COLOR_ERROR)
+          ),
+          defaultColor
+        ),
+        is_closed: v.optional(boolFlagSchema, 0),
+        hidden_on_board: v.optional(boolFlagSchema, 0),
+      }),
+      definedFields(body),
+      { abortEarly: true }
+    );
+    if (!parsed.success) return error(parsed.issues[0].message, 400);
+
+    // Categories list by name until someone orders them by hand, so a new one joins the end only of a hand-made order.
+    const orderSubquery =
+      table === 'categories'
+        ? `(SELECT CASE WHEN MAX(display_order) > 0 THEN MAX(display_order) + 1 ELSE 0 END FROM ${table} WHERE project_id = ?)`
+        : `(SELECT COALESCE(MAX(display_order), 0) + 1 FROM ${table} WHERE project_id = ?)`;
+    const { name, color, is_closed: isClosed, hidden_on_board: hiddenOnBoard } = parsed.output;
     const sql = withClosed
-      ? `INSERT INTO ${table} (project_id, name, color, display_order, is_closed) VALUES (?, ?, ?, ${orderSubquery}, ?)`
+      ? `INSERT INTO ${table} (project_id, name, color, display_order, is_closed, hidden_on_board) VALUES (?, ?, ?, ${orderSubquery}, ?, ?)`
       : `INSERT INTO ${table} (project_id, name, color, display_order) VALUES (?, ?, ?, ${orderSubquery})`;
-    const binds: (string | number)[] = [project.id, String(body.name).trim(), color, project.id];
-    if (withClosed) binds.push(isClosed);
+    const binds: (string | number)[] = [project.id, name, color, project.id];
+    if (withClosed) binds.push(isClosed, hiddenOnBoard);
     const res = await env.DB.prepare(sql)
       .bind(...binds)
       .run();
-    const item: Record<string, unknown> = { id: res.meta.last_row_id, project_id: project.id, name: body.name, color };
-    if (withClosed) item.is_closed = isClosed;
+    const item: Record<string, unknown> = { id: res.meta.last_row_id, project_id: project.id, name, color };
+    if (withClosed) Object.assign(item, { is_closed: isClosed, hidden_on_board: hiddenOnBoard });
     return json({ [key]: item }, 201);
+  });
+}
+
+export async function updateProjectResource(
+  c: CloudContext,
+  guard: ProjectGuard,
+  { table, key, emptyNameError }: { table: 'statuses' | 'categories'; key: string; emptyNameError: string }
+): Promise<Response> {
+  if (guard.denied) return guard.denied;
+  const id = digitsParam(c, 'id');
+  if (id === null) return apiNotFound(c);
+  return withProjectBody(c, guard, async ({ env, project, body }) => {
+    const parsed = v.safeParse(patchSchemas[table](emptyNameError), definedFields(body), { abortEarly: true });
+    if (!parsed.success) return error(parsed.issues[0].message, 400);
+
+    const entries = Object.entries(parsed.output);
+    const cols = entries.map(([col]) => col);
+    const vals = entries.map(([, val]) => val);
+    const [updated, read] = await env.DB.batch([
+      env.DB.prepare(`UPDATE ${table} SET ${cols.map((col) => `${col} = ?`).join(', ')} WHERE id = ? AND project_id = ?`).bind(
+        ...vals,
+        Number(id),
+        project.id
+      ),
+      env.DB.prepare(`SELECT * FROM ${table} WHERE id = ? AND project_id = ?`).bind(Number(id), project.id),
+    ]);
+    if (updated.meta.changes === 0) return apiNotFound(c);
+    return json({ [key]: read.results[0] });
+  });
+}
+
+/**
+ * Sets the order of a project's statuses or categories in one statement: `ids` names every one of them, first to last.
+ * A list that leaves one out or names another project's changes nothing and answers 409, as the list changed meanwhile.
+ */
+export async function reorderProjectResource(
+  c: CloudContext,
+  guard: ProjectGuard,
+  { table, key }: { table: 'statuses' | 'categories'; key: string }
+): Promise<Response> {
+  return withProjectBody(c, guard, async ({ env, project, body }) => {
+    const parsed = v.safeParse(OrderIdsSchema, body, { abortEarly: true });
+    if (!parsed.success) return error(parsed.issues[0].message, 400);
+
+    const { ids } = parsed.output;
+    const orderBy = table === 'categories' ? 'display_order ASC, name ASC, id ASC' : 'display_order ASC, id ASC';
+    const [updated, read] = await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE ${table} SET display_order = (SELECT j.key + 1 FROM json_each(?1) j WHERE j.value = ${table}.id)
+          WHERE project_id = ?2
+            AND (SELECT COUNT(*) FROM ${table} WHERE project_id = ?2) = ?3
+            AND (SELECT COUNT(*) FROM ${table} WHERE project_id = ?2 AND id IN (SELECT value FROM json_each(?1))) = ?3`
+      ).bind(JSON.stringify(ids), project.id, ids.length),
+      env.DB.prepare(`SELECT * FROM ${table} WHERE project_id = ? ORDER BY ${orderBy}`).bind(project.id),
+    ]);
+    if (updated.meta.changes !== ids.length) return error('一覧が変わっています。読み込み直してから並べ替えてください', 409, 'CONFLICT');
+    return json({ [key]: read.results });
   });
 }
 

@@ -45,10 +45,12 @@ export const GET = defineHandler(async (c) => {
 
   const [issueTypes, statuses, categories, milestones, issues, comments, wikis, memberIds, customFields, relations] = await env.DB.batch([
     env.DB.prepare('SELECT name, color, display_order FROM issue_types WHERE project_id = ? ORDER BY display_order').bind(project.id),
-    env.DB.prepare('SELECT name, color, display_order, is_closed FROM statuses WHERE project_id = ? ORDER BY display_order').bind(
+    env.DB.prepare(
+      'SELECT name, color, display_order, is_closed, hidden_on_board FROM statuses WHERE project_id = ? ORDER BY display_order'
+    ).bind(project.id),
+    env.DB.prepare('SELECT name, color, display_order FROM categories WHERE project_id = ? ORDER BY display_order, name, id').bind(
       project.id
     ),
-    env.DB.prepare('SELECT name FROM categories WHERE project_id = ?').bind(project.id),
     env.DB.prepare('SELECT name, description, start_date, release_due_date FROM milestones WHERE project_id = ?').bind(project.id),
     env.DB.prepare(
       `SELECT i.key_id, i.issue_key, i.summary, i.description, i.priority_id, i.start_date, i.due_date,

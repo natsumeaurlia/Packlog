@@ -268,15 +268,23 @@ export async function importTasklogBundle(
   );
   const getStatusMap = stageGroup(
     statusesToCreate,
-    (s: { name: string; color?: string; is_closed?: unknown }, i) =>
+    (s: { name: string; color?: string; is_closed?: unknown; hidden_on_board?: unknown }, i) =>
       db
-        .prepare('INSERT INTO statuses (project_id, name, color, display_order, is_closed) VALUES (?, ?, ?, ?, ?)')
-        .bind(projectId, s.name, isValidHexColor(s.color) ? s.color : '#3E63DD', i + 1, s.is_closed ? 1 : 0),
+        .prepare('INSERT INTO statuses (project_id, name, color, display_order, is_closed, hidden_on_board) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(projectId, s.name, isValidHexColor(s.color) ? s.color : '#3E63DD', i + 1, s.is_closed ? 1 : 0, s.hidden_on_board ? 1 : 0),
     (s) => s.name
   );
   const getCategoryMap = stageGroup(
     categoriesToCreate,
-    (c: { name: string }) => db.prepare('INSERT INTO categories (project_id, name) VALUES (?, ?)').bind(projectId, c.name),
+    (c: { name: string; color?: string; display_order?: unknown }) =>
+      db
+        .prepare('INSERT INTO categories (project_id, name, color, display_order) VALUES (?, ?, ?, ?)')
+        .bind(
+          projectId,
+          c.name,
+          isValidHexColor(c.color) ? c.color : '',
+          typeof c.display_order === 'number' && Number.isInteger(c.display_order) && c.display_order >= 0 ? c.display_order : 0
+        ),
     (c) => c.name
   );
   const getMilestoneMap = stageGroup(

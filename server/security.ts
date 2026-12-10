@@ -103,14 +103,6 @@ const honoCsrf = csrf({
   secFetchSite: (site) => site === 'same-origin' || site === 'none',
 });
 
-function hasEncodedUnreservedAscii(rawPathname: string): boolean {
-  for (const [, hex] of rawPathname.matchAll(/%([0-9a-f]{2})/gi)) {
-    const ch = String.fromCharCode(Number.parseInt(hex, 16));
-    if (/^[A-Za-z0-9._~-]$/.test(ch)) return true;
-  }
-  return false;
-}
-
 /** Detects automated vulnerability scanner probes and raw path traversal / null-byte payloads before touching D1. */
 export function isBlockedEdgeProbe(rawUrl: string): boolean {
   if (/(?:%00|\0)/i.test(rawUrl)) return true;
@@ -233,11 +225,7 @@ export async function applyEdgeSecurity(c: Context, next: () => Promise<unknown>
   const outcome = { shortCircuited: false };
 
   const runProtected = async () => {
-    if (
-      isBlockedEdgeProbe(request.url) ||
-      hasEncodedUnreservedAscii(url.pathname) ||
-      (pathname.startsWith('/api/share/files/') && !url.pathname.startsWith('/api/share/files/'))
-    ) {
+    if (isBlockedEdgeProbe(request.url) || (pathname.startsWith('/api/share/files/') && !url.pathname.startsWith('/api/share/files/'))) {
       c.res = error('Not Found', 404, 'NOT_FOUND');
       outcome.shortCircuited = true;
       return;

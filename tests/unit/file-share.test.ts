@@ -12,6 +12,7 @@ import * as publicItemRoute from '../../routes/api/share/files/[token]/items/[id
 import * as unlockRoute from '../../routes/api/share/files/[token]/unlock.ts';
 import type { Env } from '../../server/types.ts';
 import { createMemoryBucket, createMemoryDb, seededApiKey } from '../helpers/memory-db.ts';
+import { sessionCookieFor, userIdOf } from '../helpers/org.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
 
 const BYTES = '0123456789';
@@ -315,7 +316,7 @@ describe('file share links', () => {
     );
   });
 
-  it('keeps every public answer out of caches, search results and the Referer, and rejects encoded paths', async () => {
+  it('keeps public answers out of caches and the Referer, refuses other spellings of a share path, and guards an encoded API path', async () => {
     const w = await setup();
     const a = await w.upload('a.pdf');
     const link = await w.shared({ attachment_ids: [a] });
@@ -334,7 +335,16 @@ describe('file share links', () => {
         badPath
       );
     }
-    assert.equal((await w.app.request('/%61pi/projects/TASK/files/shares', { headers: w.sato })).status, 404);
+    const alias = '/%61pi/projects/TASK/files/shares';
+    const viaAlias = await w.app.request(alias, { headers: w.sato });
+    assert.deepEqual([viaAlias.status, viaAlias.data], [200, (await w.shares()).data]);
+    assert.equal((await w.app.request(alias)).status, 401);
+    const crossSite = await w.app.request(alias, {
+      method: 'POST',
+      headers: { Cookie: sessionCookieFor(w.sqlite, userIdOf(w.sqlite, 'sato')), Origin: 'https://other.example' },
+      body: { attachment_ids: [a] },
+    });
+    assert.deepEqual([crossSite.status, crossSite.data.error?.code, w.linkCount()], [403, 'CSRF_REJECTED', 1]);
   });
 
   it('ignores stale share responses and keeps concurrent one-time URLs until closed', async () => {

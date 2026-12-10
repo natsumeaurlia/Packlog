@@ -1,5 +1,6 @@
 import { describe, it, setSystemTime } from 'bun:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { JSDOM } from 'jsdom';
 import { seedDemoDataIfEmpty } from '../../db/seed.ts';
 import * as attachmentRoute from '../../routes/api/attachments/[id]/index.ts';
@@ -17,6 +18,7 @@ import { createRouteApp } from '../helpers/route-app.ts';
 
 const BYTES = '0123456789';
 const PASSWORD = 'correct horse';
+const NEVER_ISSUED = `/api/share/files/${'0'.repeat(48)}`;
 
 async function setup() {
   const { DB, sqlite } = createMemoryDb();
@@ -73,6 +75,15 @@ describe('file share links', () => {
     const b = await w.upload('図面.png', 'TASK', 'image/png');
     const link = await w.shared({ attachment_ids: [b, a, a] });
     assert.match(link.token, /^[0-9a-f]{48}$/);
+    const tables = (w.sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name);
+    assert.deepEqual(
+      [
+        { ...w.sqlite.prepare('SELECT token_hash FROM file_share_links WHERE id = ?').get(link.link.id) },
+        tables.filter((name) => JSON.stringify(w.sqlite.prepare(`SELECT * FROM "${name}"`).all()).includes(link.token)),
+      ],
+      [{ token_hash: createHash('sha256').update(link.token).digest('hex') }, []],
+      'only the SHA-256 of the token is stored'
+    );
     assert.equal(link.share_path, `#/share/files/${link.token}`);
     assert.equal(link.share_url, `http://localhost:8787/#/share/files/${link.token}`);
     assert.deepEqual(
@@ -151,14 +162,16 @@ describe('file share links', () => {
     }
   });
 
-  it('refuses folders, files of another project, missing ids, bad input, guests and projects without files', async () => {
+  it('refuses folders, issue attachments, files of another project, missing ids, bad input, guests, outsiders and projects without files', async () => {
     const w = await setup();
     const a = await w.upload('a.pdf');
     const folder = (await w.app.request('/api/projects/TASK/files/folder', { method: 'POST', headers: w.sato, body: { name: '納品' } }))
       .data.folder.id;
     const other = await w.upload('other.pdf', 'WEB');
+    const issueFile = await w.upload('issue.pdf');
+    w.sqlite.prepare('UPDATE attachments SET is_shared_file = 0 WHERE id = ?').run(issueFile);
 
-    for (const ids of [[a, folder], [a, other], [a, 999999], [], ['1'], Array.from({ length: 51 }, (_, i) => i + 1)]) {
+    for (const ids of [[a, folder], [a, other], [issueFile], [a, 999999], [], ['1'], Array.from({ length: 51 }, (_, i) => i + 1)]) {
       assert.equal((await w.shares('POST', '', { attachment_ids: ids })).status, 400, JSON.stringify(ids));
     }
     for (const password of ['short', 'x'.repeat(129), 12345678, null]) {
@@ -169,6 +182,15 @@ describe('file share links', () => {
     assert.equal((await w.shares('POST', '', null)).status, 400, 'a JSON null body creates nothing');
 
     const link = await w.shares('POST', '', { attachment_ids: [a] }, w.admin);
+    const keyOf = (login: string) => ({ 'X-API-Key': seededApiKey(w.sqlite, login) });
+    w.sqlite.prepare("UPDATE users SET role = 'guest' WHERE user_id = 'tanaka'").run();
+    assert.equal((await w.shares('POST', '', { attachment_ids: [a] }, keyOf('tanaka'))).status, 403, 'a space guest');
+    assert.equal((await w.shares('POST', '', { attachment_ids: [a] }, {})).status, 401, 'no one signed in');
+    assert.equal(
+      (await w.shares('POST', '', { attachment_ids: [other] }, keyOf('suzuki'), 'WEB')).status,
+      404,
+      'a member of another project'
+    );
     w.sqlite.prepare("UPDATE project_members SET role = 'guest' WHERE user_id = (SELECT id FROM users WHERE user_id = 'sato')").run();
     assert.equal((await w.shares('POST', '', { attachment_ids: [a] })).status, 403);
     assert.equal((await w.shares()).status, 403);
@@ -196,10 +218,12 @@ describe('file share links', () => {
     assert.equal(w.linkCount(), 0);
   });
 
-  it('shows nothing of a password link until the right password sets its cookie', async () => {
+  it('shows nothing of a password link until the right password sets its cookie, which opens no other link', async () => {
     const w = await setup();
     const a = await w.upload('a.pdf');
+    const b = await w.upload('b.pdf');
     const link = await w.shared({ attachment_ids: [a], password: PASSWORD });
+    const other = await w.shared({ attachment_ids: [b], password: PASSWORD });
     assert.equal(link.link.has_password, true);
 
     assert.deepEqual((await link.get()).data, { locked: true });
@@ -217,11 +241,21 @@ describe('file share links', () => {
     const cookie = right.headers.get('Set-Cookie')!;
     assert.match(cookie, new RegExp(`^tasklog_fshare=\\d+\\.[0-9a-f]{64}; HttpOnly; SameSite=Strict; Path=${link.base}; Max-Age=43200$`));
     const sent = { Cookie: cookie.split(';')[0] };
-    assert.deepEqual(
-      (await link.get('', sent)).data.files.map((f: { id: number }) => f.id),
-      [a]
-    );
-    assert.equal((await link.get(`/items/${a}`, sent)).data, BYTES);
+    assert.deepEqual((await other.get('', sent)).data, { locked: true }, 'the cookie of one link opens no other');
+    const otherSent = { Cookie: (await other.unlock(PASSWORD)).headers.get('Set-Cookie')!.split(';')[0] };
+    for (const [opened, headers, own, foreign] of [
+      [link, sent, a, b],
+      [other, otherSent, b, a],
+    ] as const) {
+      assert.deepEqual(
+        [
+          (await opened.get('', headers)).data.files.map((f: { id: number }) => f.id),
+          (await opened.get(`/items/${own}`, headers)).data,
+          (await opened.get(`/items/${foreign}`, headers)).status,
+        ],
+        [[own], BYTES, 404]
+      );
+    }
     const issued = sent.Cookie.split('=')[1].split('.')[0];
     assert.deepEqual((await link.get('', { Cookie: `tasklog_fshare=${issued}.${'0'.repeat(64)}` })).data, { locked: true });
 
@@ -235,7 +269,7 @@ describe('file share links', () => {
     }
   });
 
-  it('answers 429 from the eleventh wrong guess of one address, however the guesses arrive', async () => {
+  it('answers 429 from the eleventh wrong guess of one address, however the guesses arrive, and from the 31st unknown token', async () => {
     const w = await setup();
     const link = await w.shared({ attachment_ids: [await w.upload('a.pdf')], password: PASSWORD });
     let refusedAt = 0;
@@ -251,6 +285,10 @@ describe('file share links', () => {
     const parallel = await Promise.all(Array.from({ length: 14 }, () => link.unlock('wrong password', '198.51.100.7')));
     assert.deepEqual(countBy(parallel.map((res) => res.status)), { 401: 10, 429: 4 });
     assert.equal(w.bucket(`fshare:pw:${link.link.id}`), 20, 'only attempts the address limit let through reach the link budget');
+
+    const misses: number[] = [];
+    for (let i = 0; i < 31; i++) misses.push((await w.app.request(NEVER_ISSUED, { headers: { 'CF-Connecting-IP': '192.0.2.31' } })).status);
+    assert.deepEqual(misses, [...Array(30).fill(404), 429]);
   });
 
   it('gives back the slot a right password took, never charges rejected attempts, and keeps every wrong one', async () => {
@@ -316,11 +354,13 @@ describe('file share links', () => {
     );
   });
 
-  it('keeps public answers out of caches and the Referer, refuses other spellings of a share path, and guards an encoded API path', async () => {
+  it('keeps public answers out of caches and the Referer, 404s unknown tokens and other spellings of a share path, and guards an encoded API path', async () => {
     const w = await setup();
     const a = await w.upload('a.pdf');
     const link = await w.shared({ attachment_ids: [a] });
-    for (const res of [await link.get(), await link.get(`/items/${a}`), await w.app.request('/api/share/files/0123456789abcdef0123')]) {
+    const missed = [await w.app.request(NEVER_ISSUED), await w.app.request(`${NEVER_ISSUED}/items/${a}`)];
+    for (const res of missed) assert.deepEqual([res.status, res.data.error?.code], [404, 'SHARE_NOT_FOUND']);
+    for (const res of [await link.get(), await link.get(`/items/${a}`), ...missed]) {
       assert.deepEqual(
         ['Cache-Control', 'Referrer-Policy', 'X-Robots-Tag'].map((name) => res.headers.get(name)),
         ['private, no-store', 'no-referrer', 'noindex, nofollow']

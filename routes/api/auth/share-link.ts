@@ -23,11 +23,11 @@ export const POST = defineHandler(async (c) => {
   const token = decodeShareToken(String(rawToken ?? ''));
   const link = token
     ? await env.DB.prepare(
-        `SELECT l.id, l.project_id, l.password_hash, l.can_edit, p.project_key FROM project_share_links l
+        `SELECT l.id, l.project_id, l.password_hash, p.project_key FROM project_share_links l
            JOIN projects p ON p.id = l.project_id WHERE l.token_hash = ?`
       )
         .bind(await sha256Hex(token))
-        .first<Pick<ProjectShareLinkRow, 'id' | 'project_id' | 'password_hash' | 'can_edit'> & { project_key: string }>()
+        .first<Pick<ProjectShareLinkRow, 'id' | 'project_id' | 'password_hash'> & { project_key: string }>()
     : null;
   if (!token || !link) {
     const miss = await consumeRateLimit(env.DB, { key: missKey, limit: MISS_LIMIT, windowSec: 900 });
@@ -46,7 +46,5 @@ export const POST = defineHandler(async (c) => {
     const refused = await sharePasswordRefusal(env.DB, request, `pshare:pw:${link.id}`, link.password_hash, password);
     if (refused) return refused;
   }
-  return json({ project_key: link.project_key, can_edit: link.can_edit === 1 }, 200, {
-    'Set-Cookie': await linkCookie(token, link.password_hash),
-  });
+  return json({ project_key: link.project_key }, 200, { 'Set-Cookie': await linkCookie(token, link.password_hash) });
 });

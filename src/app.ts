@@ -504,7 +504,7 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
   const sidebarItems = proj
     ? [
         { id: 'home', label: 'ホーム', icon: ICONS.home, href: `/projects/${proj.project_key}` },
-        { id: 'add', label: '課題の追加', icon: ICONS.plus, href: `/projects/${proj.project_key}/add`, needs: 'edit' },
+        { id: 'add', label: '課題の追加', icon: ICONS.plus, href: `/projects/${proj.project_key}/add`, needs: 'member' },
         { id: 'issues', label: '課題', icon: ICONS.issues, href: `/projects/${proj.project_key}/issues` },
         { id: 'board', label: 'ボード', icon: ICONS.board, href: `/projects/${proj.project_key}/board` },
         ...(proj.chart_enabled !== 0
@@ -1434,7 +1434,7 @@ async function route() {
   }
 
   const linkKey = state.user.link?.project_key;
-  const linkSections = `home|issues|board|gantt|docs|wiki|files${state.user.link?.can_edit ? '|add|edit' : ''}`;
+  const linkSections = 'home|issues|board|gantt|docs|wiki|files';
   if (linkKey && !new RegExp(`^(/projects/${linkKey}(/(${linkSections})(/|$)|/?$)|/view/${linkKey}-\\d+$)`).test(location.pathname)) {
     history.replaceState(null, '', `/projects/${linkKey}`);
   }
@@ -1612,8 +1612,7 @@ async function bootstrap() {
     mfaSetupRequired = !!me.mfaSetupRequired;
     ssoEnforced = !!me.ssoEnforced;
     passwordResetByMail = !!me.passwordResetByMail;
-    if (state.user?.link) document.body.dataset.shareLink = state.user.link.can_edit ? 'edit' : 'view';
-    else delete document.body.dataset.shareLink;
+    document.body.toggleAttribute('data-share-link', !!state.user?.link);
     if (state.user && !state.user.link && !mfaSetupRequired) {
       const projRes = await api('/api/projects');
       state.projects = projRes.projects || [];

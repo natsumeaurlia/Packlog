@@ -128,7 +128,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           </div>
           <h3 style="margin:6px 0 10px;font-size:15px;line-height:1.4;">${esc(i.summary)}</h3>
           <div class="flex items-center gap-2 mb-2" style="flex-wrap:wrap;">
-            <select class="form-control" id="slide-status-sel" data-needs="edit" style="width:auto;height:28px;padding:2px 28px 2px 8px;font-size:12px;">
+            <select class="form-control" id="slide-status-sel" data-needs="member" style="width:auto;height:28px;padding:2px 28px 2px 8px;font-size:12px;">
               ${optionsHtml(meta.statuses, i.status_id)}
             </select>
             ${i.due_date ? `<span class="text-xs ${isOverdue(i.due_date, i.is_closed) ? 'due-overdue' : 'text-muted'}">期限: ${esc(formatDateShort(i.due_date))}${isOverdue(i.due_date, i.is_closed) ? flameIconHtml() : ''}</span>` : ''}
@@ -185,7 +185,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
                 : '<div class="text-xs text-muted">コメントはまだありません</div>'
             }
           </div>
-          <form id="slide-comment-form" data-needs="edit">
+          <form id="slide-comment-form" data-needs="member">
             <textarea class="form-control" name="content" style="min-height:64px;" placeholder="コメントを入力..."></textarea>
             <div class="flex justify-between items-center mt-2">
               <span class="text-xs text-muted">Markdown対応</span>

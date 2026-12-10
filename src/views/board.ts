@@ -10,7 +10,7 @@ import {
   isOverdue,
   flameIconHtml,
   optionsHtml,
-  readOnlyLink,
+  isShareLink,
   type ApiData,
   type ApiError,
 } from '../api.ts';
@@ -87,7 +87,7 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
                     <span class="board-count-pill">${cards.length}</span>
                   </div>
                   <div class="flex items-center gap-1">
-                    <button type="button" class="icon-btn" style="width:26px;height:26px;" data-needs="edit" data-quick-add-st="${s.id}" title="この列に課題をクイック追加">${ICONS.plus}</button>
+                    <button type="button" class="icon-btn" style="width:26px;height:26px;" data-needs="member" data-quick-add-st="${s.id}" title="この列に課題をクイック追加">${ICONS.plus}</button>
                   </div>
                 </div>
                 <div class="board-col-body" data-drop-status="${s.id}">
@@ -100,7 +100,7 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
                             const hasChildren = Number(i.child_count || 0) > 0;
                             const doneCh = Number(i.child_closed_count || 0);
                             return `
-                        <div class="board-card" draggable="${!readOnlyLink()}" data-issue-key="${esc(i.issue_key)}">
+                        <div class="board-card" draggable="${!isShareLink()}" data-issue-key="${esc(i.issue_key)}">
                           <div class="flex justify-between items-center" style="margin-bottom:6px;">
                             <div class="flex items-center gap-2">
                               <span class="pill pill-type-board" style="--pill:${safeColor(i.issue_type_color, '#1C7ED6')}">${esc(i.issue_type_name || 'タスク')}</span>

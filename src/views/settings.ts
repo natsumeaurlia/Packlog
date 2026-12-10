@@ -744,7 +744,7 @@ export async function renderProjectSettings(
   await load();
 }
 
-function showProjectShareUrl(url: string, label: string, withPassword: boolean): void {
+function showProjectShareUrl(url: string, withPassword: boolean): void {
   // Keep every one-time URL in its own top-layer dialog so a slow response never replaces another URL or open modal.
   let dlg = document.querySelector<HTMLDialogElement>('#pshare-result-dialog[open]');
   if (!dlg) {
@@ -767,7 +767,7 @@ function showProjectShareUrl(url: string, label: string, withPassword: boolean):
   const box = document.createElement('div');
   box.className = 'share-url-box';
   box.innerHTML = `
-    <strong style="font-size:12px;color:#334155;">共有URL（${esc(label)}）</strong>
+    <strong style="font-size:12px;color:#334155;">共有URL</strong>
     <div class="share-url-row">
       <input class="form-control" readonly value="${esc(url)}" aria-label="共有URL" />
       <button type="button" class="btn btn-sm">${ICONS.copy} コピー</button>
@@ -785,7 +785,6 @@ async function renderProjectSharesPanel(pane: HTMLElement, projectKey: string): 
     .map(
       (l) => `<tr>
         <td class="text-xs text-muted">#${l.id}</td>
-        <td class="text-sm">${l.can_edit ? '編集可' : '閲覧のみ'}</td>
         <td class="text-sm">${l.has_password ? `${ICONS.lock} パスワード` : 'リンクを知っている全員'}</td>
         <td class="text-xs text-muted">${esc(l.created_by_name || '')}<br>${esc(formatDateTime(l.created_at).slice(0, 16))}</td>
         <td><button type="button" class="btn btn-xs share-btn-danger" data-unshare="${l.id}">${ICONS.trash} 削除</button></td>
@@ -794,12 +793,8 @@ async function renderProjectSharesPanel(pane: HTMLElement, projectKey: string): 
     .join('');
   pane.innerHTML = `
     <h2 style="margin:0 0 12px;font-size:17px;">共有リンク</h2>
-    <p class="text-xs text-muted" style="margin-top:0;">ログインせずにこのプロジェクトを開ける URL を作ります。URL は作成した直後にだけ表示されます。</p>
+    <p class="text-xs text-muted" style="margin-top:0;">ログインせずにこのプロジェクトを閲覧できる URL を作ります。URL は作成した直後にだけ表示されます。</p>
     <form id="add-share-form" class="card card-body mb-3 share-toggle-list" style="max-width:820px;">
-      <div class="form-label">権限</div>
-      <label class="share-toggle-item"><input type="radio" name="can_edit" value="" checked /><span>閲覧のみ</span></label>
-      <label class="share-toggle-item"><input type="radio" name="can_edit" value="1" /><span>編集可</span></label>
-      <div class="text-xs" id="share-edit-note" style="color:#d9383a;" hidden>リンクを知っている人は誰でも課題・Wiki・ファイルを追加、変更、削除できます</div>
       <div class="form-label">開ける人</div>
       <label class="share-toggle-item"><input type="radio" name="access" value="open" checked /><span>リンクを知っている全員</span></label>
       <label class="share-toggle-item"><input type="radio" name="access" value="password" /><span>パスワードを知っている人</span></label>
@@ -809,27 +804,25 @@ async function renderProjectSharesPanel(pane: HTMLElement, projectKey: string): 
     ${
       links.length
         ? `<table class="data-table" style="max-width:820px;border:1px solid #e5e5e5;">
-            <thead><tr><th style="width:60px;">ID</th><th>権限</th><th>開ける人</th><th>作成者 / 作成日</th><th style="width:90px;"></th></tr></thead>
+            <thead><tr><th style="width:60px;">ID</th><th>開ける人</th><th>作成者 / 作成日</th><th style="width:90px;"></th></tr></thead>
             <tbody>${rows}</tbody>
           </table>`
         : '<div class="text-xs text-muted">共有リンクはまだありません。</div>'
     }
   `;
   const form = pane.querySelector<HTMLFormElement>('#add-share-form')!;
-  const picked = (name: string) => (form.elements.namedItem(name) as RadioNodeList).value;
+  const locked = () => (form.elements.namedItem('access') as RadioNodeList).value === 'password';
   form.onchange = () => {
-    form.password.hidden = picked('access') !== 'password';
-    pane.querySelector<HTMLElement>('#share-edit-note')!.hidden = !picked('can_edit');
+    form.password.hidden = !locked();
   };
   form.onsubmit = async (e) => {
     e.preventDefault();
-    const withPassword = picked('access') === 'password';
+    const withPassword = locked();
     const button = form.querySelector('button')!;
     button.disabled = true;
     try {
-      const body = { can_edit: !!picked('can_edit'), ...(withPassword ? { password: form.password.value } : {}) };
-      const created = await api(sharesPath, { method: 'POST', body });
-      showProjectShareUrl(`${location.origin}/${created.share_path}`, body.can_edit ? '編集可' : '閲覧のみ', withPassword);
+      const created = await api(sharesPath, { method: 'POST', body: withPassword ? { password: form.password.value } : {} });
+      showProjectShareUrl(`${location.origin}/${created.share_path}`, withPassword);
       await renderProjectSharesPanel(pane, projectKey);
     } catch (err) {
       button.disabled = false;

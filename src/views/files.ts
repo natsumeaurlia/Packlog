@@ -54,8 +54,8 @@ export async function renderFiles(container: HTMLElement, projectKey: string) {
         </label>
         <div class="flex items-center gap-2">
           <span class="text-xs text-muted">チェックした項目の</span>
-          <button type="button" class="btn btn-xs file-act-rename" data-needs="edit" ${selectedIds.size !== 1 ? 'disabled' : ''}>名前を変更</button>
-          <button type="button" class="btn btn-xs file-act-delete" data-needs="edit" ${selectedIds.size === 0 ? 'disabled' : ''}>削除</button>
+          <button type="button" class="btn btn-xs file-act-rename" data-needs="member" ${selectedIds.size !== 1 ? 'disabled' : ''}>名前を変更</button>
+          <button type="button" class="btn btn-xs file-act-delete" data-needs="member" ${selectedIds.size === 0 ? 'disabled' : ''}>削除</button>
           <button type="button" class="btn btn-xs file-act-download" ${selectedIds.size === 0 ? 'disabled' : ''}>ダウンロード</button>
         </div>
       </div>
@@ -67,8 +67,8 @@ export async function renderFiles(container: HTMLElement, projectKey: string) {
           <div class="bl-section-head">
             <div style="font-size:15px;font-weight:700;">${crumbHtml}</div>
             <div class="flex gap-2">
-              <button type="button" class="btn-pill" id="file-new-folder" data-needs="edit">${ICONS.folderPlus} 新しいフォルダ</button>
-              <label class="btn-pill" data-needs="edit" style="cursor:pointer;">
+              <button type="button" class="btn-pill" id="file-new-folder" data-needs="member">${ICONS.folderPlus} 新しいフォルダ</button>
+              <label class="btn-pill" data-needs="member" style="cursor:pointer;">
                 ${ICONS.filePlus} 新しいファイル
                 <input type="file" id="file-upload-input" style="display:none;" />
               </label>

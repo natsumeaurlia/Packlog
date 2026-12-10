@@ -439,15 +439,12 @@ const SECTIONS = [
     pj('GET', 'projects.shares.list', '/shares', 'プロジェクトの共有リンクの一覧を取得する', {
       description: 'プロジェクト管理者が利用できる。URL はハッシュしか保存しないため返さない。',
       cli: 'project shares',
-      list: ls('links', 'id', 'can_edit', 'has_password', 'created_by_name', 'created_at'),
+      list: ls('links', 'id', 'has_password', 'created_by_name', 'created_at'),
     }),
     pj('POST', 'projects.shares.create', '/shares', 'プロジェクトの共有リンクを発行する', {
       description:
-        'ログインせずにプロジェクトを開ける URL を発行する。URL（token、share_path、share_url）は発行時にだけ返す。編集可のリンクでは課題・コメント・Wiki・ドキュメント・ファイルを追加・変更・削除できる。プロジェクト管理者が利用できる。',
-      body: {
-        can_edit: bool('編集を許す。省略時は閲覧のみ'),
-        password: str('開くためのパスワード（8〜128文字）。省略時はリンクを知っている全員が開ける'),
-      },
+        'ログインせずにプロジェクトを閲覧できる URL を発行する。URL（token、share_path、share_url）は発行時にだけ返す。プロジェクト管理者が利用できる。',
+      body: { password: str('開くためのパスワード（8〜128文字）。省略時はリンクを知っている全員が開ける') },
       cli: 'project share',
     }),
     pj('DELETE', 'projects.shares.delete', '/shares/{share}', 'プロジェクトの共有リンクを削除する', {

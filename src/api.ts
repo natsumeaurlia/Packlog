@@ -81,8 +81,8 @@ export function isSpaceAdmin(): boolean {
   return state.user?.role === 'admin';
 }
 
-/** A view-only share link session, which drags nothing since a drag cannot be hidden like a control. */
-export const readOnlyLink = (): boolean => state.user?.link?.can_edit === false;
+/** A share link session, which drags nothing since a drag cannot be hidden like a control. */
+export const isShareLink = (): boolean => !!state.user?.link;
 
 /** The signed-in user may change `project`'s settings, members and integrations. */
 export function canManageProject(project: ApiData | null | undefined): boolean {

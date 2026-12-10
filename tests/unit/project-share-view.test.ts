@@ -17,61 +17,54 @@ const apiModulePath = '../../src/api.ts';
 const viewsPath = '../../src/views';
 const ORIGIN = 'http://localhost:8787';
 
-// Every control that calls a route a view link may not call, by what a link needs to see it. The first rows of each
-// are the selectors the stylesheet listed before the controls carried the attribute.
-const NEEDS = {
-  member: [
-    '#watch-issue-btn',
-    '#mute-issue-btn',
-    '#share-issue-btn',
-    '#save-filter-btn',
-    '#files-uploader-me',
-    '.ball-pass-btn',
-    '.star-btn',
-    '#quick-add-ms',
-    '#quick-add-cat',
-    "[data-issues-action='toggle-bulk']",
-    "[data-issues-action='batch-create']",
-    "[data-issues-action='more']",
-    '#ai-summarize-issue-btn',
-    "a[href*='/settings?tab=']",
-  ],
-  edit: [
-    "a.btn-pill[href*='/edit/']",
-    "a[href*='/add?parentId=']",
-    '#sticky-comment-dock',
-    '#inline-edit-desc-btn',
-    '#quote-desc-btn',
-    '#issue-more-btn',
-    '#slide-status-sel',
-    '#slide-comment-form',
-    '#wiki-edit-btn',
-    '#wiki-more-btn',
-    '#wiki-new-btn',
-    '#doc-edit-btn',
-    '#doc-add-sub-btn',
-    '#doc-del-btn',
-    '#doc-empty-create',
-    '#doc-new-root',
-    '#file-new-folder',
-    '#file-upload-input',
-    '[data-cm-quote]',
-    '[data-cm-del]',
-    '#inline-status-btn',
-    '[data-del-rel]',
-    '#detail-upload-input',
-    '[data-del-att]',
-    "a.btn-circle[href*='/edit/']",
-    '[data-quick-add-st]',
-    "a[href$='/add']",
-    '#wiki-attach-input',
-    '.file-act-rename',
-    '.file-act-delete',
-    '.doc-tree-add-btn',
-  ],
-};
-// Calls that write, per view. A change here means a control to check for `data-needs`.
-const WRITES = { issues: 6, 'issue-detail': 15, 'issue-form': 6, board: 2, gantt: 1, wiki: 4, files: 4, documents: 3, 'project-home': 0 };
+// Every control that calls a route a link may not call, or opens a page a link may not open.
+const HIDDEN = [
+  '#watch-issue-btn',
+  '#mute-issue-btn',
+  '#share-issue-btn',
+  '#save-filter-btn',
+  '#files-uploader-me',
+  '.ball-pass-btn',
+  '.star-btn',
+  "[data-issues-action='toggle-bulk']",
+  "[data-issues-action='batch-create']",
+  "[data-issues-action='more']",
+  '#ai-summarize-issue-btn',
+  "a[href*='/settings?tab=']",
+  "a.btn-pill[href*='/edit/']",
+  "a[href*='/add?parentId=']",
+  '#sticky-comment-dock',
+  '#inline-edit-desc-btn',
+  '#quote-desc-btn',
+  '#issue-more-btn',
+  '#slide-status-sel',
+  '#slide-comment-form',
+  '#wiki-edit-btn',
+  '#wiki-more-btn',
+  '#wiki-new-btn',
+  '#doc-edit-btn',
+  '#doc-add-sub-btn',
+  '#doc-del-btn',
+  '#doc-empty-create',
+  '#doc-new-root',
+  '#file-new-folder',
+  '#file-upload-input',
+  '[data-cm-quote]',
+  '[data-cm-del]',
+  '#inline-status-btn',
+  '[data-del-rel]',
+  '#detail-upload-input',
+  '[data-del-att]',
+  "a.btn-circle[href*='/edit/']",
+  '[data-quick-add-st]',
+  "a[href$='/add']",
+  '#wiki-attach-input',
+  '.file-act-rename',
+  '.file-act-delete',
+  '.doc-tree-add-btn',
+];
+// Calls that write, per view a link opens. A change here means a control to check for `data-needs`.
+const WRITES = { issues: 6, 'issue-detail': 15, board: 2, gantt: 1, wiki: 4, files: 4, documents: 3, 'project-home': 0 };
 
 describe('the project share entry', () => {
   it('tells a signed-in visitor outside the project why it cannot open, and opens the link after signing them out', async () => {
@@ -116,7 +109,7 @@ describe('the project share entry', () => {
     }
   });
 
-  it('marks every write control with what a link needs to see it, and lets a view link drag nothing', async () => {
+  it('hides every write control from a link, and lets a link drag nothing', async () => {
     const { env, sqlite } = await seededEnv({ STORAGE: createMemoryBucket(), APP_URL: ORIGIN });
     const app = createRouteApp(env, await loadApiRoutes());
     const admin = { 'X-API-Key': seededApiKey(sqlite, 'admin') };
@@ -153,12 +146,10 @@ describe('the project share entry', () => {
       const seen = new Set<string>();
       const wrong: string[] = [];
       const check = (view: string) => {
-        for (const [need, selectors] of Object.entries(NEEDS)) {
-          for (const selector of selectors) {
-            for (const el of window.document.querySelectorAll(selector)) {
-              seen.add(selector);
-              if (el.closest('[data-needs]')?.getAttribute('data-needs') !== need) wrong.push(`${view} ${selector}`);
-            }
+        for (const selector of HIDDEN) {
+          for (const el of window.document.querySelectorAll(selector)) {
+            seen.add(selector);
+            if (!el.closest("[data-needs='member']")) wrong.push(`${view} ${selector}`);
           }
         }
       };
@@ -183,17 +174,14 @@ describe('the project share entry', () => {
       await render('documents', 'renderDocuments', 'TASK', `/projects/TASK/docs?doc=${doc}`);
       await render('documents', 'renderDocuments', 'WEB', '/projects/WEB/docs');
       await render('project-home', 'renderProjectHome', 'TASK', '/projects/TASK');
-      await render('issue-form', 'renderIssueForm', 'TASK', '/projects/TASK/add');
       assert.deepEqual(wrong, []);
       assert.deepEqual(
-        Object.values(NEEDS)
-          .flat()
-          .filter((selector) => !seen.has(selector)),
+        HIDDEN.filter((selector) => !seen.has(selector)),
         [],
         'every listed control was drawn'
       );
 
-      state.user = { ...state.user, link: { id: 1, project_id: 1, project_key: 'TASK', can_edit: false } };
+      state.user = { ...state.user, link: { id: 1, project_id: 1, project_key: 'TASK' } };
       await (await import(`${viewsPath}/board.ts`)).renderBoard(main, 'TASK');
       assert.deepEqual(
         [...new Set([...main.querySelectorAll('.board-card[data-issue-key]')].map((c) => c.getAttribute('draggable')))],
@@ -211,9 +199,12 @@ describe('the project share entry', () => {
 
     const rules = parseTopLevelBlocks(readFileSync(`${import.meta.dirname}/../../src/css/tasklog.css`, 'utf8'));
     const hidden = rules.find((r) => r.body.includes('display: none !important') && r.header.includes('[data-needs='))!;
-    const selectors = hidden.header.split(',').map((s) => s.trim());
-    assert.ok(selectors.includes("body[data-share-link] [data-needs='member']"));
-    assert.ok(selectors.includes("body[data-share-link='view'] [data-needs='edit']"));
+    assert.ok(
+      hidden.header
+        .split(',')
+        .map((s) => s.trim())
+        .includes("body[data-share-link] [data-needs='member']")
+    );
     for (const [view, count] of Object.entries(WRITES)) {
       const source = readFileSync(`${import.meta.dirname}/../../src/views/${view}.ts`, 'utf8');
       assert.equal(

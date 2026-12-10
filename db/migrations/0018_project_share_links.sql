@@ -1,10 +1,9 @@
--- actor_id is a per-link suspended guest user that records the link's edits without being able to sign in.
+-- actor_id is a per-link suspended guest user that a link session reads as, and that cannot sign in.
 CREATE TABLE IF NOT EXISTS project_share_links (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   token_hash TEXT NOT NULL UNIQUE,
   password_hash TEXT,
-  can_edit INTEGER NOT NULL DEFAULT 0,
   actor_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
   created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))

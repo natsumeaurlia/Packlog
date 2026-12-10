@@ -198,12 +198,12 @@ export async function renderWiki(container: HTMLElement, projectKey: string) {
           </div>
 
           <div class="flex justify-end items-center gap-2 mb-3" style="position:relative;">
-            <button type="button" class="btn-pill" id="wiki-edit-btn" data-needs="edit">${ICONS.edit} 編集</button>
-            <label class="btn-pill" data-needs="edit" style="cursor:pointer;">
+            <button type="button" class="btn-pill" id="wiki-edit-btn" data-needs="member">${ICONS.edit} 編集</button>
+            <label class="btn-pill" data-needs="member" style="cursor:pointer;">
               ${ICONS.paperclip} ファイルを添付
               <input type="file" id="wiki-attach-input" style="display:none;" />
             </label>
-            <button type="button" class="btn-circle" id="wiki-more-btn" data-needs="edit" title="履歴・削除">${ICONS.dots}</button>
+            <button type="button" class="btn-circle" id="wiki-more-btn" data-needs="member" title="履歴・削除">${ICONS.dots}</button>
           </div>
 
           <div class="card">
@@ -243,7 +243,7 @@ export async function renderWiki(container: HTMLElement, projectKey: string) {
         <div>
           <div class="bl-section-head">
             <strong style="font-size:15px;">Wiki</strong>
-            <button type="button" class="btn-pill" id="wiki-new-btn" data-needs="edit">+ Wikiの追加</button>
+            <button type="button" class="btn-pill" id="wiki-new-btn" data-needs="member">+ Wikiの追加</button>
           </div>
           ${mainHtml}
         </div>

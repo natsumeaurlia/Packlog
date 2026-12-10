@@ -92,18 +92,15 @@ describe('project share links', () => {
           const route = `${method} ${pattern}`;
           served.push(route);
           // A write changes the data, so each caller starts from a database of its own.
-          const answer = async (kind?: 'view' | 'edit') => {
+          const answer = async (link: boolean) => {
             const w = await setup();
-            const headers = kind
-              ? (await w.link({ can_edit: kind === 'edit' })).headers
-              : { Origin: ORIGIN, 'CF-Connecting-IP': '203.0.113.1' };
+            const headers = link ? (await w.link()).headers : { Origin: ORIGIN, 'CF-Connecting-IP': '203.0.113.1' };
             const body = method === 'GET' || method === 'DELETE' ? undefined : {};
             const res = await w.app.request(concrete(pattern), { method, headers, body });
             return `${res.status} ${JSON.stringify(res.data)}`;
           };
-          const [anon, view, edit] = [await answer(), await answer('view'), await answer('edit')];
-          if (!LINK_ROUTES[route] && (view !== anon || edit !== anon)) differs.push(`${route}: ${anon} | ${view} | ${edit}`);
-          if (LINK_ROUTES[route] === 'edit' && !view.startsWith('403 ')) differs.push(`${route}: view link ${view}`);
+          const [anon, link] = [await answer(false), await answer(true)];
+          if (!LINK_ROUTES.has(route) && link !== anon) differs.push(`${route}: ${anon} | ${link}`);
         }
       }
     } finally {
@@ -112,31 +109,8 @@ describe('project share links', () => {
     assert.ok(served.includes('PATCH /api/projects/:key/*') && served.length > 180);
     assert.deepEqual(differs, []);
     assert.deepEqual(
-      Object.keys(LINK_ROUTES).filter((route) => !served.includes(route)),
+      [...LINK_ROUTES].filter((route) => !served.includes(route) || !route.startsWith('GET ')),
       []
-    );
-    assert.deepEqual(
-      Object.keys(LINK_ROUTES).filter((route) => LINK_ROUTES[route] === 'edit'),
-      [
-        'POST /api/projects/:key/issues',
-        'PATCH /api/issues/:key',
-        'DELETE /api/issues/:key',
-        'POST /api/issues/:key/comments',
-        'PATCH /api/issues/:key/comments/:id',
-        'DELETE /api/issues/:key/comments/:id',
-        'POST /api/issues/:key/relations',
-        'DELETE /api/issues/:key/relations/:id',
-        'POST /api/projects/:key/wikis',
-        'PATCH /api/projects/:key/wikis/:wiki{.+}',
-        'DELETE /api/projects/:key/wikis/:wiki{.+}',
-        'POST /api/projects/:key/documents',
-        'PATCH /api/projects/:key/documents/:id',
-        'DELETE /api/projects/:key/documents/:id',
-        'POST /api/projects/:key/files/upload',
-        'POST /api/projects/:key/files/folder',
-        'PATCH /api/attachments/:id',
-        'DELETE /api/attachments/:id',
-      ]
     );
   }, 120_000);
 
@@ -147,79 +121,48 @@ describe('project share links', () => {
     );
   });
 
-  it('lets an edit link call each of its edit routes', async () => {
-    const w = await setup();
-    const edit = await w.link({ can_edit: true });
-    const answered: string[] = [];
-    const send = async (route: string, url: string, body?: unknown) => {
-      const res = await edit.call(route.split(' ')[0], url, body);
-      assert.ok(res.status < 300, `${route}: ${res.status} ${JSON.stringify(res.data)}`);
-      answered.push(route);
-      return res.data;
-    };
-    const issue = `/api/issues/${(await send('POST /api/projects/:key/issues', '/api/projects/TASK/issues', { summary: 'x' })).issue.issue_key}`;
-    await send('PATCH /api/issues/:key', issue, { summary: 'y' });
-    const comment = (await send('POST /api/issues/:key/comments', `${issue}/comments`, { content: 'x' })).commentId;
-    await send('PATCH /api/issues/:key/comments/:id', `${issue}/comments/${comment}`, { content: 'y' });
-    await send('DELETE /api/issues/:key/comments/:id', `${issue}/comments/${comment}`);
-    await send('POST /api/issues/:key/relations', `${issue}/relations`, { related_issue_key: 'TASK-1' });
-    const relation = w.one<{ id: number }>('SELECT MAX(id) AS id FROM issue_relations').id;
-    await send('DELETE /api/issues/:key/relations/:id', `${issue}/relations/${relation}`);
-    await send('POST /api/projects/:key/wikis', '/api/projects/TASK/wikis', { name: 'Linked', content: 'x' });
-    await send('PATCH /api/projects/:key/wikis/:wiki{.+}', '/api/projects/TASK/wikis/Linked', { content: 'y' });
-    await send('DELETE /api/projects/:key/wikis/:wiki{.+}', '/api/projects/TASK/wikis/Linked');
-    const doc = `/api/projects/TASK/documents/${(await send('POST /api/projects/:key/documents', '/api/projects/TASK/documents', { title: 'x' })).document.id}`;
-    await send('PATCH /api/projects/:key/documents/:id', doc, { title: 'y' });
-    await send('DELETE /api/projects/:key/documents/:id', doc);
-    const upload = { filename: 'x.txt', content_base64: 'eA==' };
-    const file = `/api/attachments/${(await send('POST /api/projects/:key/files/upload', '/api/projects/TASK/files/upload', upload)).attachment.id}`;
-    await send('POST /api/projects/:key/files/folder', '/api/projects/TASK/files/folder', { name: 'dir' });
-    await send('PATCH /api/attachments/:id', file, { filename: 'y.txt' });
-    await send('DELETE /api/attachments/:id', file);
-    await send('DELETE /api/issues/:key', issue);
-    assert.deepEqual(
-      answered.sort(),
-      Object.keys(LINK_ROUTES)
-        .filter((route) => LINK_ROUTES[route] === 'edit')
-        .sort()
-    );
-  });
-
-  it('lets a view link read but not write', async () => {
-    const w = await setup();
-    const view = await w.link();
-    const before = w.count('FROM issues');
-    const res = await view.call('POST', '/api/projects/TASK/issues', { summary: 'from a view link' });
-    assert.equal(res.status, 403);
-    assert.equal(res.data.error.code, 'SHARE_READ_ONLY');
-    assert.equal(w.count('FROM issues'), before);
-    assert.equal((await view.call('GET', '/api/issues/TASK-1')).status, 200);
-  });
-
-  it('keeps an edit link inside its project', async () => {
+  it('answers a link that writes as it answers nobody, and changes nothing', async () => {
     const w = await setup();
     const ids = await w.content();
-    const edit = await w.link({ can_edit: true });
-    const web1 = w.one<{ id: number }>("SELECT id FROM issues WHERE issue_key = 'WEB-1'").id;
+    const link = await w.link();
+    const nobody = { Origin: ORIGIN, 'CF-Connecting-IP': '203.0.113.1' };
+    const tables = ['issues', 'issue_comments', 'issue_relations', 'wikis', 'documents', 'attachments'];
+    const counts = () => tables.map((table) => w.count(`FROM ${table}`));
+    const before = counts();
     for (const [method, url, body] of [
-      ['GET', '/api/projects/WEB'],
-      ['GET', '/api/issues/WEB-1'],
-      ['GET', `/api/issues/${web1}`],
-      ['POST', '/api/issues/WEB-1/comments', { content: 'x' }],
-      ['PATCH', '/api/issues/WEB-1', { summary: 'x' }],
-      ['GET', `/api/projects/TASK/wikis/${ids.WEBwiki}`],
-      ['GET', `/api/projects/TASK/documents/${ids.WEBdoc}`],
-      ['GET', `/api/attachments/${ids.WEBfile}/download`],
-      ['DELETE', `/api/attachments/${ids.WEBfile}`],
+      ['POST', '/api/projects/TASK/issues', { summary: 'x' }],
+      ['POST', '/api/issues/TASK-1/comments', { content: 'x' }],
+      ['POST', '/api/issues/TASK-1/relations', { related_issue_key: 'TASK-2' }],
+      ['POST', '/api/projects/TASK/wikis', { name: 'x', content: 'x' }],
+      ['DELETE', `/api/projects/TASK/documents/${ids.TASKdoc}`],
+      ['POST', '/api/projects/TASK/files/upload', { filename: 'x.txt', content_base64: 'eA==' }],
+      ['DELETE', `/api/attachments/${ids.TASKfile}`],
     ] as const) {
-      assert.equal((await edit.call(method, url, body)).status, 404, `${method} ${url}`);
+      const [byLink, byNobody] = [await link.call(method, url, body), await w.app.request(url, { method, headers: nobody, body })];
+      assert.deepEqual([byLink.status, byLink.data], [401, byNobody.data], `${method} ${url}`);
     }
-    assert.equal((await edit.call('POST', '/api/issues/TASK-1/relations', { related_issue_key: 'WEB-1' })).status, 400);
-    assert.equal((await edit.call('PATCH', '/api/issues/TASK-1', { parent_issue_id: web1 })).status, 400);
+    assert.deepEqual(counts(), before);
+  });
+
+  it('keeps a link inside its project', async () => {
+    const w = await setup();
+    const ids = await w.content();
+    const link = await w.link();
+    const web1 = w.one<{ id: number }>("SELECT id FROM issues WHERE issue_key = 'WEB-1'").id;
+    for (const url of [
+      '/api/projects/WEB',
+      '/api/issues/WEB-1',
+      `/api/issues/${web1}`,
+      `/api/projects/TASK/wikis/${ids.WEBwiki}`,
+      `/api/projects/TASK/documents/${ids.WEBdoc}`,
+      `/api/attachments/${ids.WEBfile}/download`,
+    ]) {
+      assert.equal((await link.call('GET', url)).status, 404, url);
+    }
     await w.adminCall('POST', '/api/projects/WEB/milestones', { name: 'Launch', release_due_date: '2026-12-31' });
     await w.adminCall('POST', '/api/projects/WEB/issues', { summary: 'no dates' });
     const ganttKeys = async (projects: string) => {
-      const { issues, undatedIssues, milestones } = (await edit.call('GET', `/api/gantt?projects=${projects}`)).data;
+      const { issues, undatedIssues, milestones } = (await link.call('GET', `/api/gantt?projects=${projects}`)).data;
       return [...new Set([...issues, ...undatedIssues, ...milestones].map((i: { project_key: string }) => i.project_key))];
     };
     assert.deepEqual(await ganttKeys('WEB'), []);
@@ -252,10 +195,7 @@ describe('project share links', () => {
       'GET /api/projects/:key/files': '/api/projects/TASK/files',
       'GET /api/attachments/:id/download': `/api/attachments/${ids.TASKfile}/download`,
     };
-    assert.deepEqual(
-      Object.keys(paths),
-      Object.keys(LINK_ROUTES).filter((route) => LINK_ROUTES[route] === 'view')
-    );
+    assert.deepEqual(Object.keys(paths), [...LINK_ROUTES]);
     for (const [route, url] of Object.entries(paths)) {
       const res = await view.call('GET', url);
       assert.equal(res.status, 200, route);
@@ -300,14 +240,11 @@ describe('project share links', () => {
       assert.ok(listed.includes(planId), 'an internal note that quotes a public file hides nothing');
       assert.equal((await get(`/api/attachments/${planId}/download`)).status, 200);
     }
-    const edit = await w.link({ can_edit: true });
-    assert.equal((await edit.call('POST', '/api/issues/TASK-1/comments', { content: 'x', is_internal: true })).status, 403);
   });
 
   it('hides from every guest the files of the comment box until their uploader puts them in public text', async () => {
     const w = await setup();
     const view = await w.link();
-    const edit = await w.link({ can_edit: true }, '203.0.113.2');
     w.sqlite.prepare("UPDATE project_members SET role = 'guest' WHERE user_id = ?").run(userIdOf(w.sqlite, 'suzuki'));
     w.sqlite.prepare("UPDATE users SET role = 'guest' WHERE user_id = 'tanaka'").run();
     const issue_id = w.one<{ id: number }>("SELECT id FROM issues WHERE issue_key = 'TASK-1'").id;
@@ -340,25 +277,16 @@ describe('project share links', () => {
     assert.equal((await w.adminCall('DELETE', noteUrl)).status, 200);
     await comment(w.admin, `note ${md(files.publicQuoted)} ${md(files.both)} ${md(files.quotedByOthers)}`, true);
     await comment(w.admin, `public ${md(files.both)}`);
-    await edit.call('POST', '/api/issues/TASK-1/comments', { content: `leak ${md(files.quotedByOthers)}` });
     await comment(w.as('sato'), `quote ${md(files.quotedByOthers)}`);
     const later = await comment(w.admin, 'public, file added later');
     await w.adminCall('PATCH', `/api/issues/TASK-1/comments/${later}`, { content: `public ${md(files.addedByEdit)}` });
     await w.adminCall('PATCH', '/api/issues/TASK-1', { description: `spec ${md(files.described)}` });
-    const own = (
-      await edit.call('POST', '/api/projects/TASK/files/upload', {
-        filename: 'mine.txt',
-        content_base64: 'eA==',
-        issue_id,
-        is_internal: true,
-      })
-    ).data.attachment.id;
     const guestOwn = await upload(w.as('suzuki'), true);
 
     const seen = async (call: (url: string) => Promise<{ status: number; data: any }>) => {
       const listed = (await call('/api/issues/TASK-1')).data.attachments.map((a: { id: number }) => a.id);
       const shown: string[] = [];
-      for (const [name, id] of Object.entries({ ...files, own, guestOwn })) {
+      for (const [name, id] of Object.entries({ ...files, guestOwn })) {
         const status = (await call(`/api/attachments/${id}/download`)).status;
         assert.equal(listed.includes(id), status === 200, name);
         if (status === 200) shown.push(name);
@@ -369,12 +297,11 @@ describe('project share links', () => {
       }
       return shown;
     };
-    const everything = ['pasted', 'noted', 'both', 'quotedByOthers', 'addedByEdit', 'described', 'publicQuoted', 'own', 'guestOwn'];
+    const everything = ['pasted', 'noted', 'both', 'quotedByOthers', 'addedByEdit', 'described', 'publicQuoted', 'guestOwn'];
     const shown = (...mine: string[]) =>
-      everything.filter((n) => !['pasted', 'noted', 'quotedByOthers', 'own', 'guestOwn'].includes(n) || mine.includes(n));
+      everything.filter((n) => !['pasted', 'noted', 'quotedByOthers', 'guestOwn'].includes(n) || mine.includes(n));
     const as = (handle: string) => (url: string) => w.app.request(url, { headers: w.as(handle) });
     assert.deepEqual(await seen((url) => view.call('GET', url)), shown());
-    assert.deepEqual(await seen((url) => edit.call('GET', url)), shown('own'));
     assert.deepEqual(await seen(as('suzuki')), shown('guestOwn'), 'project guest');
     assert.deepEqual(await seen(as('tanaka')), shown(), 'space guest');
     assert.deepEqual(await seen(as('admin')), everything);
@@ -476,8 +403,7 @@ describe('project share links', () => {
 
   it('never opens settings, members, integrations, keys, exports or imports', async () => {
     const w = await setup();
-    const edit = await w.link({ can_edit: true });
-    const view = await w.link();
+    const link = await w.link();
     const issues = w.count('FROM issues');
     for (const [method, url] of [
       ['PATCH', '/api/projects/TASK'],
@@ -494,13 +420,10 @@ describe('project share links', () => {
       ['POST', '/api/mcp'],
       ['GET', '/api/users'],
     ] as const) {
-      assert.equal((await edit.call(method, url, method === 'GET' ? undefined : { name: 'x' })).status, 401, `${method} ${url}`);
+      assert.equal((await link.call(method, url, method === 'GET' ? undefined : { name: 'x' })).status, 401, `${method} ${url}`);
     }
-    for (const link of [view, edit]) {
-      const csv = await link.call('GET', '/api/projects/TASK/issues?format=csv');
-      assert.equal(csv.status, 403);
-      assert.equal(csv.data.error.code, 'FORBIDDEN');
-    }
+    const csv = await link.call('GET', '/api/projects/TASK/issues?format=csv');
+    assert.deepEqual([csv.status, csv.data.error.code], [403, 'FORBIDDEN']);
     assert.equal((await w.adminCall('GET', '/api/projects/TASK/issues?format=csv')).status, 200);
     assert.equal(w.one("SELECT name FROM projects WHERE project_key = 'TASK'").name, 'Tasklog コア開発');
     assert.equal(w.count('FROM issues'), issues);
@@ -508,17 +431,12 @@ describe('project share links', () => {
 
   it('ends a session when its link is deleted, it expires, or its proof or password changes', async () => {
     const w = await setup();
-    const edit = await w.link({ can_edit: true });
-    const made = await edit.call('POST', '/api/projects/TASK/issues', { summary: 'from a link' });
-    assert.equal((await w.adminCall('DELETE', `/api/projects/TASK/shares/${edit.link.id}`)).status, 200);
-    assert.equal((await edit.call('GET', '/api/projects/TASK')).status, 401);
-    const reopened = await edit.open();
+    const first = await w.link();
+    assert.equal((await w.adminCall('DELETE', `/api/projects/TASK/shares/${first.link.id}`)).status, 200);
+    assert.equal((await first.call('GET', '/api/projects/TASK')).status, 401);
+    const reopened = await first.open();
     assert.equal(reopened.status, 404);
     assert.equal(reopened.data.error.code, 'SHARE_NOT_FOUND');
-    assert.equal(
-      w.one('SELECT u.name FROM issues i JOIN users u ON u.id = i.created_by WHERE i.id = ?', made.data.issue.id).name,
-      '共有リンク #1'
-    );
 
     const view = await w.link();
     const forged = { Cookie: view.headers.Cookie.replace(/[0-9a-f]{64}$/, 'a'.repeat(64)) };
@@ -551,7 +469,7 @@ describe('project share links', () => {
 
   it('asks for the password, limits guesses, and refuses other sites', async () => {
     const w = await setup();
-    const locked = await w.link({ can_edit: true, password: PASSWORD });
+    const locked = await w.link({ password: PASSWORD });
     const probe = await locked.open();
     assert.equal(probe.status, 401);
     assert.equal(probe.data.error.code, 'PASSWORD_REQUIRED');
@@ -573,18 +491,6 @@ describe('project share links', () => {
       assert.equal(crossSite.data.error.code, 'CSRF_REJECTED');
       assert.equal(crossSite.headers.get('Set-Cookie'), null);
     }
-    const issues = w.count('FROM issues');
-    const evil = { Origin: 'https://evil.example' };
-    assert.equal((await locked.call('POST', '/api/projects/TASK/issues', { summary: 'x' }, evil)).data.error.code, 'CSRF_REJECTED');
-    assert.equal((await locked.call('DELETE', '/api/issues/TASK-1', undefined, evil)).data.error.code, 'CSRF_REJECTED');
-    for (const [url, extra, status] of [
-      ['/api/issues/TASK-1?apiKey=pk_nothing', {}, 403],
-      ['/api/issues/TASK-1', { 'X-API-Key': 'pk_nothing' }, 401],
-      ['/api/issues/TASK-1', { Authorization: 'Bearer nothing' }, 401],
-    ] as const) {
-      assert.equal((await locked.call('DELETE', url, undefined, { ...evil, ...extra })).status, status, JSON.stringify(extra));
-    }
-    assert.equal(w.count('FROM issues'), issues);
   });
 
   it('answers 404 to a link on a path with an encoded unreserved character', async () => {
@@ -635,12 +541,12 @@ describe('project share links', () => {
     assert.deepEqual([outsider.status, outsider.data.error.code, outsider.headers.get('Set-Cookie')], [409, 'SIGNED_IN', null]);
   });
 
-  it('lets a signed-in user keep their own rights, anyone sign out of a link, and a changed actor row gain none', async () => {
+  it('lets a signed-in user keep their own rights, and anyone sign out of a link', async () => {
     const w = await setup();
-    const edit = await w.link({ can_edit: true });
+    const link = await w.link();
     // Signed in the way a browser is, since a request with an API key never reads the link cookie.
     const signedIn = {
-      Cookie: `${sessionCookieFor(w.sqlite, userIdOf(w.sqlite, 'admin'))}; ${edit.headers.Cookie}`,
+      Cookie: `${sessionCookieFor(w.sqlite, userIdOf(w.sqlite, 'admin'))}; ${link.headers.Cookie}`,
       Origin: ORIGIN,
       'CF-Connecting-IP': '203.0.113.4',
     };
@@ -655,87 +561,8 @@ describe('project share links', () => {
       'tasklog_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0',
       'tasklog_pshare=; Path=/api; Max-Age=0',
     ]);
-    const alone = await edit.call('POST', '/api/auth/logout');
+    const alone = await link.call('POST', '/api/auth/logout');
     assert.deepEqual([alone.status, alone.headers.getSetCookie().at(-1)], [200, 'tasklog_pshare=; Path=/api; Max-Age=0']);
-
-    const docs = '/api/projects/TASK/documents';
-    const { TASKdoc } = await w.content();
-    assert.equal((await edit.call('DELETE', `${docs}/${TASKdoc}`)).status, 403);
-    w.sqlite.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(edit.actor);
-    assert.equal((await edit.call('DELETE', `${docs}/${TASKdoc}`)).status, 403);
-    const own = (await edit.call('POST', docs, { title: 'by the link' })).data.document.id;
-    assert.equal((await edit.call('PATCH', `${docs}/${TASKdoc}`, { parent_id: own })).status, 200);
-    assert.equal((await edit.call('DELETE', `${docs}/${own}`)).status, 403);
-    assert.equal((await edit.call('PATCH', `${docs}/${TASKdoc}`, { parent_id: null })).status, 200);
-    assert.equal((await edit.call('DELETE', `${docs}/${own}`)).status, 200);
-    assert.equal(w.count('FROM documents WHERE id = ?', TASKdoc), 1);
-    assert.equal((await edit.call('PATCH', '/api/projects/TASK', { name: 'x' })).status, 401);
-    assert.equal((await edit.call('GET', '/api/projects/WEB')).status, 404);
-  });
-
-  it('records what a link does as its own suspended guest', async () => {
-    const w = await setup();
-    const edit = await w.link({ can_edit: true });
-    const made = await edit.call('POST', '/api/projects/TASK/issues', { summary: 'from a link' });
-    assert.equal(made.status, 201);
-    assert.equal(w.one('SELECT created_by FROM issues WHERE id = ?', made.data.issue.id).created_by, edit.actor);
-    assert.equal(w.one("SELECT status || ' ' || role AS v FROM users WHERE id = ?", edit.actor).v, 'suspended guest');
-    assert.equal(
-      w.one('SELECT u.name FROM activities a JOIN users u ON u.id = a.created_by ORDER BY a.id DESC LIMIT 1').name,
-      '共有リンク #1'
-    );
-
-    assert.equal((await edit.call('POST', '/api/issues/TASK-1/comments', { content: 'from a link' })).status, 200);
-    assert.ok(w.count('FROM notifications WHERE sender_id = ?', edit.actor) > 0);
-    assert.equal(w.count('FROM notifications WHERE user_id = ?', edit.actor), 0);
-    const audit = w.one<Record<string, string>>('SELECT actor_name, action, target, ip_address FROM audit_logs ORDER BY id DESC LIMIT 1');
-    assert.deepEqual(
-      { ...audit, target: audit.target.replace(/\d+$/, 'N') },
-      {
-        actor_name: '共有リンク #1',
-        action: 'コメントを追加',
-        target: 'TASK-1 / コメント #N',
-        ip_address: '203.0.113.1',
-      }
-    );
-
-    const people = (await w.adminCall('GET', '/api/projects/TASK')).data.members.map((m: { id: number }) => m.id);
-    assert.ok(!people.includes(edit.actor));
-    assert.ok(!(await w.adminCall('GET', '/api/users')).data.users.some((u: { id: number }) => u.id === edit.actor));
-    assert.equal((await edit.call('PATCH', '/api/issues/TASK-1', { assignee_id: edit.actor })).status, 400);
-    const handle = w.one<{ user_id: string }>('SELECT user_id FROM users WHERE id = ?', edit.actor).user_id;
-    for (const password of ['', 'anything']) {
-      const login = await w.app.request('/api/auth/login', {
-        method: 'POST',
-        headers: { Origin: ORIGIN },
-        body: { email: handle, password },
-      });
-      assert.notEqual(login.status, 200);
-    }
-  });
-
-  it('keeps a document under a page of its own project, and lets any guest delete only a tree of its own pages', async () => {
-    const w = await setup();
-    const edit = await w.link({ can_edit: true });
-    const docs = (key: string) => `/api/projects/${key}/documents`;
-    const create = async (headers: Record<string, string>, body: Record<string, unknown>) =>
-      w.app.request(docs('TASK'), { method: 'POST', headers, body });
-    const web = (await w.adminCall('POST', docs('WEB'), { title: 'web root' })).data.document.id;
-    const root = (await w.adminCall('POST', docs('TASK'), { title: 'task root' })).data.document.id;
-    assert.equal((await edit.call('POST', docs('TASK'), { title: 'x', parent_id: web })).status, 400);
-    assert.equal((await create(w.as('sato'), { title: 'x', parent_id: web })).status, 400);
-    assert.equal((await create(w.admin, { title: 'x', parent_id: 999999 })).status, 400);
-    assert.equal((await w.adminCall('PATCH', `${docs('TASK')}/${root}`, { parent_id: web })).status, 400);
-    assert.equal((await edit.call('POST', docs('TASK'), { title: 'child', parent_id: root })).status, 201);
-    await w.adminCall('DELETE', `${docs('WEB')}/${web}`);
-    assert.equal(w.count("FROM documents WHERE title IN ('task root', 'child')"), 2);
-
-    w.sqlite.prepare("UPDATE project_members SET role = 'guest' WHERE user_id = ?").run(userIdOf(w.sqlite, 'suzuki'));
-    const bySato = (await create(w.as('sato'), { title: 'by sato' })).data.document.id;
-    const bySuzuki = (await create(w.as('suzuki'), { title: 'by suzuki' })).data.document.id;
-    const remove = (id: number) => w.app.request(`${docs('TASK')}/${id}`, { method: 'DELETE', headers: w.as('suzuki') });
-    assert.equal((await remove(bySato)).status, 403);
-    assert.equal((await remove(bySuzuki)).status, 200);
   });
 
   it('creates a link only from a JSON object, and reads its password whatever the content type says', async () => {
@@ -753,27 +580,24 @@ describe('project share links', () => {
     assert.equal((await create({})).status, 201);
   });
 
-  it('keeps the row that records a link out of the lists and tools for people, and keeps its name on what it wrote', async () => {
+  it('keeps the row behind a link out of the lists and tools for people', async () => {
     const w = await setup();
-    const edit = await w.link({ can_edit: true });
-    await edit.call('POST', '/api/issues/TASK-1/comments', { content: 'from the link' });
-    const linkRow = w.one<{ user_id: string; email: string }>('SELECT user_id, email FROM users WHERE id = ?', edit.actor);
+    const link = await w.link();
+    const linkRow = w.one<{ user_id: string; email: string }>('SELECT user_id, email FROM users WHERE id = ?', link.actor);
     const suspended = (await w.adminCall('GET', '/api/users?status=suspended')).data.users;
-    assert.ok(!suspended.some((u: { id: number }) => u.id === edit.actor));
+    assert.ok(!suspended.some((u: { id: number }) => u.id === link.actor));
     for (const body of [{ status: 'active' }, { role: 'member' }]) {
-      assert.equal((await w.adminCall('PATCH', `/api/org/users/${edit.actor}`, body)).status, 404, JSON.stringify(body));
+      assert.equal((await w.adminCall('PATCH', `/api/org/users/${link.actor}`, body)).status, 404, JSON.stringify(body));
     }
-    assert.equal(w.one("SELECT status || ' ' || role AS v FROM users WHERE id = ?", edit.actor).v, 'suspended guest');
-    assert.equal((await w.adminCall('POST', '/api/projects/WEB/members', { user_id: edit.actor })).status, 404);
+    assert.equal(w.one("SELECT status || ' ' || role AS v FROM users WHERE id = ?", link.actor).v, 'suspended guest');
+    assert.equal((await w.adminCall('POST', '/api/projects/WEB/members', { user_id: link.actor })).status, 404);
 
     const bundle = (await w.adminCall('GET', '/api/projects/TASK/export/json')).data;
     assert.ok(!bundle.users.some((u: { email: string }) => u.email === linkRow.email));
-    assert.ok(JSON.stringify(bundle).includes('共有リンク #1'));
     const copy = { ...bundle, project: { ...bundle.project, key: 'COPY', project_key: 'COPY' } };
-    copy.users = [{ ref: String(edit.actor), name: 'x', email: linkRow.email, role: 'member', project_role: 'member' }];
+    copy.users = [{ ref: String(link.actor), name: 'x', email: linkRow.email, role: 'member', project_role: 'member' }];
     assert.equal((await w.adminCall('POST', '/api/migration/json/import', copy)).status, 201);
-    assert.equal(w.count('FROM project_members WHERE user_id = ?', edit.actor), 0);
-    assert.match(JSON.stringify((await w.adminCall('GET', '/api/issues/TASK-1')).data.comments), /共有リンク #1/);
+    assert.equal(w.count('FROM project_members WHERE user_id = ?', link.actor), 0);
 
     const adminSession = { Cookie: sessionCookieFor(w.sqlite, userIdOf(w.sqlite, 'admin')), Origin: ORIGIN };
     const scim = {
@@ -781,10 +605,10 @@ describe('project share links', () => {
     };
     const list = await w.app.request('/api/scim/v2/Users?count=200', { headers: scim });
     const listed = typeof list.data === 'string' ? JSON.parse(list.data) : list.data;
-    assert.equal(listed.totalResults, w.count('FROM users WHERE id != ?', edit.actor));
+    assert.equal(listed.totalResults, w.count('FROM users WHERE id != ?', link.actor));
     assert.ok(!JSON.stringify(listed.Resources).includes(linkRow.email));
     for (const method of ['GET', 'DELETE']) {
-      assert.equal((await w.app.request(`/api/scim/v2/Users/${edit.actor}`, { method, headers: scim })).status, 404, method);
+      assert.equal((await w.app.request(`/api/scim/v2/Users/${link.actor}`, { method, headers: scim })).status, 404, method);
     }
     const login = await w.app.request('/api/auth/login', {
       method: 'POST',
@@ -796,13 +620,10 @@ describe('project share links', () => {
 
   it('lets only project admins create, list and delete links', async () => {
     const w = await setup();
-    const edit = await w.link({ can_edit: true });
-    assert.deepEqual(
-      { ...edit.link, created_at: '' },
-      { id: 1, can_edit: true, has_password: false, created_by_name: '山田 太郎', created_at: '' }
-    );
-    assert.match(edit.share_path, /^#\/share\/project\/[0-9a-f]{48}$/);
-    assert.equal(w.count('FROM project_share_links WHERE token_hash = ?', edit.token), 0);
+    const made = await w.link();
+    assert.deepEqual({ ...made.link, created_at: '' }, { id: 1, has_password: false, created_by_name: '山田 太郎', created_at: '' });
+    assert.match(made.share_path, /^#\/share\/project\/[0-9a-f]{48}$/);
+    assert.equal(w.count('FROM project_share_links WHERE token_hash = ?', made.token), 0);
     assert.equal((await w.adminCall('POST', '/api/projects/TASK/shares', { password: '1234567' })).status, 400);
 
     w.sqlite.prepare("UPDATE project_members SET role = 'guest' WHERE user_id = ?").run(userIdOf(w.sqlite, 'suzuki'));
@@ -822,7 +643,7 @@ describe('project share links', () => {
     }
     assert.deepEqual(
       (await w.adminCall('GET', '/api/projects/TASK/shares')).data.links.map((l: Record<string, unknown>) => ({ ...l, created_at: '' })),
-      [{ id: 1, can_edit: true, has_password: false, created_by_name: '山田 太郎', created_at: '' }]
+      [{ id: 1, has_password: false, created_by_name: '山田 太郎', created_at: '' }]
     );
     assert.equal((await w.adminCall('DELETE', '/api/projects/WEB/shares/1')).status, 404);
     assert.equal(w.count('FROM project_share_links'), 1);
@@ -833,7 +654,7 @@ describe('project share links', () => {
         .all()
         .map((r) => ({ ...r })),
       [
-        { action: 'プロジェクト共有リンクを作成', target: 'TASK / 共有リンク #1 (編集可)' },
+        { action: 'プロジェクト共有リンクを作成', target: 'TASK / 共有リンク #1' },
         { action: 'プロジェクト共有リンクを削除', target: 'TASK / 共有リンク #1' },
       ]
     );
@@ -842,27 +663,8 @@ describe('project share links', () => {
     assert.equal(w.count('FROM project_share_links'), 0);
   });
 
-  it('limits reads, writes, deletes and misses', async () => {
+  it('limits reads and misses', async () => {
     const w = await setup();
-    const edit = await w.link({ can_edit: true });
-    const statuses: number[] = [];
-    for (let i = 0; i < 62; i++) statuses.push((await edit.call('POST', '/api/issues/TASK-1/comments', { content: `c${i}` })).status);
-    assert.deepEqual(statuses, [...Array(60).fill(200), 429, 429]);
-    assert.ok(Number((await edit.call('POST', '/api/issues/TASK-1/comments', { content: 'x' })).headers.get('Retry-After')) > 0);
-    w.exhaust(`pshare:write:${edit.link.id}`, 300);
-    const elsewhere = { 'CF-Connecting-IP': '203.0.113.5' };
-    assert.equal((await edit.call('POST', '/api/issues/TASK-1/comments', { content: 'x' }, elsewhere)).status, 429);
-
-    // Created by the admin, so only the deletes count against the link.
-    const keys: string[] = [];
-    for (let i = 0; i < 31; i++) {
-      keys.push((await w.adminCall('POST', '/api/projects/TASK/issues', { summary: `d${i}` })).data.issue.issue_key);
-    }
-    const deleter = await w.link({ can_edit: true }, '203.0.113.7');
-    const deletes: number[] = [];
-    for (const key of keys) deletes.push((await deleter.call('DELETE', `/api/issues/${key}`)).status);
-    assert.deepEqual(deletes, [...Array(30).fill(200), 429]);
-
     const view = await w.link({}, '203.0.113.8');
     w.exhaust('pshare:read:203.0.113.8', 600);
     assert.equal((await view.call('GET', '/api/projects/TASK')).status, 429);

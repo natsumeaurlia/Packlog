@@ -364,7 +364,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
                       <option value=""></option>
                       ${optionsHtml(meta.milestones, initialValues.milestone_id)}
                     </select>
-                    <button type="button" class="btn-circle" id="quick-add-ms" data-needs="member" title="マイルストーンを追加">+</button>
+                    <button type="button" class="btn-circle" id="quick-add-ms" title="マイルストーンを追加">+</button>
                   </div>
                 </div>
 
@@ -375,7 +375,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
                       <option value=""></option>
                       ${optionsHtml(meta.categories, initialValues.category_id)}
                     </select>
-                    <button type="button" class="btn-circle" id="quick-add-cat" data-needs="member" title="カテゴリーを追加">+</button>
+                    <button type="button" class="btn-circle" id="quick-add-cat" title="カテゴリーを追加">+</button>
                   </div>
                 </div>
 

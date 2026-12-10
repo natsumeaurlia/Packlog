@@ -4028,7 +4028,6 @@ body[data-share-link] .topbar-left > :not(.space-logo-btn),
 body[data-share-link] .topbar-right > :not(#link-exit-btn),
 body[data-share-link] .sidebar-footer,
 body[data-share-link] .sidebar-item[href$='/git'],
-body[data-share-link] [data-needs='member'],
-body[data-share-link='view'] [data-needs='edit'] {
+body[data-share-link] [data-needs='member'] {
   display: none !important;
 }

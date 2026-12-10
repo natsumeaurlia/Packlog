@@ -1,16 +1,26 @@
 import type { CloudContext } from 'void';
 import {
   buildPeopleSyncStatements,
+  currentIssuePeopleStatements,
   formatUserNames,
   hydrateIssuesWithPeople,
   loadUserNameMap,
+  parseCurrentIssuePeople,
   parsePeopleInput,
-  readCurrentIssuePeople,
   sameIdList,
   validatePeopleMembership,
 } from './assignees.ts';
 import type { CurrentIssuePeople, HydratedIssue, ParsedPeopleInput } from './assignees.ts';
 import { requireAuth } from './auth.ts';
+import {
+  attachCategories,
+  buildCategorySyncStatements,
+  categoryChangeLog,
+  categoryHydrationStatement,
+  parseCategoryIds,
+  readCategoryChange,
+} from './categories.ts';
+import type { CategoryHydrationRow, IssueCategoryHydration } from './categories.ts';
 import { apiContext, rawParam } from './context.ts';
 import { CONFLICT_MESSAGE, conflict, error, extractMentions, json, nextUpdatedAt, nowSql, parseBody, safeJsonParse } from './http.ts';
 import { recordActivity, notifyUsersAndEmail, PRIORITIES, RESOLUTIONS } from './db.ts';
@@ -135,7 +145,6 @@ export async function parentIssueError(
 const PROJECT_OWNED = [
   { field: 'status_id', table: 'statuses', label: '状態' },
   { field: 'issue_type_id', table: 'issue_types', label: '種別' },
-  { field: 'category_id', table: 'categories', label: 'カテゴリー' },
   { field: 'milestone_id', table: 'milestones', label: 'マイルストーン' },
 ] as const;
 
@@ -150,7 +159,8 @@ async function issueReferenceError(
   body: RequestBody,
   current: IssueRow | null,
   people: ParsedPeopleInput,
-  currentPeople: CurrentIssuePeople | null
+  currentPeople: CurrentIssuePeople | null,
+  newCategoryIds: readonly number[]
 ): Promise<string | null> {
   const checks: { stmt: D1PreparedStatement; message: string }[] = [];
   for (const { field, table, label } of PROJECT_OWNED) {
@@ -161,6 +171,16 @@ async function issueReferenceError(
         message: `${label}にはこのプロジェクトのものを指定してください`,
       });
     }
+  }
+  if (newCategoryIds.length > 0) {
+    checks.push({
+      stmt: db
+        .prepare(
+          'SELECT 1 WHERE (SELECT COUNT(*) FROM categories WHERE project_id = ?1 AND id IN (SELECT value FROM json_each(?2))) = json_array_length(?2)'
+        )
+        .bind(projectId, JSON.stringify(newCategoryIds)),
+      message: 'カテゴリーにはこのプロジェクトのものを指定してください',
+    });
   }
   if (checks.length > 0) {
     const results = await db.batch(checks.map((c) => c.stmt));
@@ -182,7 +202,9 @@ export async function checkIssueInput(
 ): Promise<{ error: string; input: null } | { error: null; input: CheckedIssueInput }> {
   const parsedPeople = parsePeopleInput(body);
   if (parsedPeople.error !== null) return { error: parsedPeople.error, input: null };
-  const referenceError = await issueReferenceError(db, projectId, body, null, parsedPeople.value, null);
+  const parsedCategories = parseCategoryIds(body);
+  if (parsedCategories.error !== null) return { error: parsedCategories.error, input: null };
+  const referenceError = await issueReferenceError(db, projectId, body, null, parsedPeople.value, null, parsedCategories.ids ?? []);
   if (referenceError) return { error: referenceError, input: null };
   if (body.parent_issue_id) {
     const parentError = await parentIssueError(db, projectId, Number(body.parent_issue_id), null);
@@ -232,41 +254,43 @@ export async function requireIssue(c: CloudContext): Promise<IssueGuard> {
   return { denied: null, user, issue, role };
 }
 
-export type IssueConflictSnapshot = IssueRow & {
-  custom_fields: CustomFieldValues;
+type ConflictRow = IssueRow & {
   status_name: string | null;
   issue_type_name: string | null;
   assignee_name: string | null;
   updated_by_name: string | null;
 };
 
+export type IssueConflictSnapshot = ConflictRow & IssueCategoryHydration & { custom_fields: CustomFieldValues };
+
 async function loadIssueConflictSnapshot(db: D1Database, issueId: number, fallback: IssueRow): Promise<IssueConflictSnapshot> {
-  const row = await db
-    .prepare(
-      `SELECT i.*,
-              st.name as status_name,
-              it.name as issue_type_name,
-              u.name as assignee_name,
-              uu.name as updated_by_name
-       FROM issues i
-       LEFT JOIN statuses st ON st.id = i.status_id
-       LEFT JOIN issue_types it ON it.id = i.issue_type_id
-       LEFT JOIN users u ON u.id = i.assignee_id
-       LEFT JOIN users uu ON uu.id = i.updated_by
-       WHERE i.id = ?`
-    )
-    .bind(issueId)
-    .first<
-      IssueRow & {
-        status_name: string | null;
-        issue_type_name: string | null;
-        assignee_name: string | null;
-        updated_by_name: string | null;
-      }
-    >();
-  const base = row ?? { ...fallback, status_name: null, issue_type_name: null, assignee_name: null, updated_by_name: null };
+  const [rowRes, categoryRes] = await db.batch([
+    db
+      .prepare(
+        `SELECT i.*,
+                st.name as status_name,
+                it.name as issue_type_name,
+                u.name as assignee_name,
+                uu.name as updated_by_name
+         FROM issues i
+         LEFT JOIN statuses st ON st.id = i.status_id
+         LEFT JOIN issue_types it ON it.id = i.issue_type_id
+         LEFT JOIN users u ON u.id = i.assignee_id
+         LEFT JOIN users uu ON uu.id = i.updated_by
+         WHERE i.id = ?`
+      )
+      .bind(issueId),
+    categoryHydrationStatement(db, JSON.stringify([issueId])),
+  ]);
+  const base = (rowRes.results[0] as ConflictRow | undefined) ?? {
+    ...fallback,
+    status_name: null,
+    issue_type_name: null,
+    assignee_name: null,
+    updated_by_name: null,
+  };
   return {
-    ...base,
+    ...attachCategories([base], categoryRes.results as CategoryHydrationRow[])[0],
     custom_fields: safeJsonParse(base.custom_fields_json, {}),
   };
 }
@@ -312,7 +336,6 @@ type LookupTable = 'statuses' | 'issue_types' | 'users' | 'categories' | 'milest
 const FK_FIELD_SPECS: { field: keyof IssueRow; label: string; table?: LookupTable }[] = [
   { field: 'status_id', label: '状態', table: 'statuses' },
   { field: 'issue_type_id', label: '種別', table: 'issue_types' },
-  { field: 'category_id', label: 'カテゴリー', table: 'categories' },
   { field: 'milestone_id', label: 'マイルストーン', table: 'milestones' },
   { field: 'parent_issue_id', label: '親課題' },
 ];
@@ -323,6 +346,8 @@ const TEXT_FIELD_SPECS: { field: keyof IssueRow; label: string }[] = [
   { field: 'start_date', label: '開始日' },
   { field: 'due_date', label: '期限日' },
 ];
+
+const FIELDS_BEFORE_CATEGORY = new Set<keyof IssueRow>([...TEXT_FIELD_SPECS.map((spec) => spec.field), 'status_id', 'issue_type_id']);
 
 const NULLABLE_NUM_FIELDS: { field: keyof IssueRow; label: string; format?: (v: unknown) => unknown }[] = [
   { field: 'resolution_id', label: '完了理由', format: (v) => (v == null ? '未設定' : RESOLUTION_MAP[v as number] || String(v)) },
@@ -367,9 +392,12 @@ export async function applyIssueUpdate(
   const parsedPeople = parsePeopleInput(body);
   if (parsedPeople.error !== null) return { error: parsedPeople.error, issue: null, changeLog: null, commentId: null };
   const people = parsedPeople.value;
-  const currentPeople = await readCurrentIssuePeople(env.DB, issue);
+  const read = await readCategoryChange(env.DB, issue, body, currentIssuePeopleStatements(env.DB, issue.id));
+  if (read.error !== null) return { error: read.error, issue: null, changeLog: null, commentId: null };
+  const categories = read.change;
+  const currentPeople = parseCurrentIssuePeople(issue, read.results[0], read.results[1]);
 
-  const referenceError = await issueReferenceError(env.DB, issue.project_id, body, issue, people, currentPeople);
+  const referenceError = await issueReferenceError(env.DB, issue.project_id, body, issue, people, currentPeople, categories?.added ?? []);
   if (referenceError) return { error: referenceError, issue: null, changeLog: null, commentId: null };
   if (body.parent_issue_id && Number(body.parent_issue_id) !== issue.parent_issue_id) {
     const parentError = await parentIssueError(env.DB, issue.project_id, Number(body.parent_issue_id), issue.id);
@@ -436,6 +464,10 @@ export async function applyIssueUpdate(
     updates.push('assignee_id = ?');
     vals.push(nextPrimaryAssigneeId);
   }
+  if (categories) {
+    updates.push('category_id = ?');
+    vals.push(categories.next[0] ?? null);
+  }
 
   const extraCustomLogs: ChangeLogEntry[] = [];
   if (body.custom_fields !== undefined) {
@@ -457,7 +489,8 @@ export async function applyIssueUpdate(
 
   const peopleChanged = assigneesChanged || reviewersChanged || ballChanged;
   const commentText = String(body.comment || '').trim();
-  const hasActivity = pendingChanges.length > 0 || peopleChanged || extraCustomLogs.length > 0 || Boolean(commentText);
+  const hasActivity =
+    pendingChanges.length > 0 || peopleChanged || categories !== null || extraCustomLogs.length > 0 || Boolean(commentText);
   const statusIdForWebhook = body.status_id ?? issue.status_id;
   const needWebhookStatus = hasActivity && !pendingChanges.some((c) => c.field === 'status_id') && Boolean(statusIdForWebhook);
 
@@ -472,6 +505,7 @@ export async function applyIssueUpdate(
     }
   }
   if (needWebhookStatus) queueLookup('statuses', statusIdForWebhook);
+  if (categories) for (const id of [...categories.current, ...categories.next]) queueLookup('categories', id);
 
   const nameMap = new Map<string, string>();
   if (lookupKeys.size > 0) {
@@ -527,6 +561,11 @@ export async function applyIssueUpdate(
     ...peopleChangeLogs,
     ...extraCustomLogs,
   ];
+  if (categories) {
+    // Keep category in its usual field order: after text fields, status, and issue type.
+    const at = pendingChanges.filter((ch) => FIELDS_BEFORE_CATEGORY.has(ch.field)).length;
+    changeLog.splice(at, 0, categoryChangeLog(categories, resolveFk));
+  }
 
   const now = nextUpdatedAt(issue.updated_at);
   let updated: IssueRow = issue;
@@ -543,7 +582,7 @@ export async function applyIssueUpdate(
       return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
     }
     updated = saved;
-    const peopleStmts = buildPeopleSyncStatements(
+    const syncStmts = buildPeopleSyncStatements(
       env.DB,
       issue.id,
       {
@@ -553,7 +592,8 @@ export async function applyIssueUpdate(
       },
       now
     );
-    if (peopleStmts.length > 0) await env.DB.batch(peopleStmts);
+    if (categories) syncStmts.push(...buildCategorySyncStatements(env.DB, issue.id, categories.next));
+    if (syncStmts.length > 0) await env.DB.batch(syncStmts);
   }
   if (body.description !== undefined) {
     await claimInlineAttachments(env.DB, {
@@ -688,6 +728,7 @@ export async function createIssue(
   const reviewerIds = parsedPeople.value?.reviewerIds ?? [];
   const ballHolderId = parsedPeople.value?.ballHolderId ?? null;
   const primaryAssigneeId = assigneeIds[0] ?? null;
+  const categoryIds = parseCategoryIds(body).ids ?? [];
 
   let issueTypeId = body.issue_type_id ? Number(body.issue_type_id) : null;
   let statusId = body.status_id ? Number(body.status_id) : null;
@@ -729,7 +770,7 @@ export async function createIssue(
       statusId,
       body.priority_id ? Number(body.priority_id) : 3,
       primaryAssigneeId,
-      body.category_id ? Number(body.category_id) : null,
+      categoryIds[0] ?? null,
       body.milestone_id ? Number(body.milestone_id) : null,
       String(body.start_date || ''),
       String(body.due_date || ''),
@@ -754,6 +795,7 @@ export async function createIssue(
     },
     now
   );
+  if (categoryIds.length > 0) syncStmts.push(...buildCategorySyncStatements(env.DB, issueId, categoryIds));
   if (syncStmts.length > 0) await env.DB.batch(syncStmts);
 
   await upsertSearchIndex(env.DB, {

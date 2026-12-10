@@ -338,6 +338,22 @@ export async function importTasklogBundle(
     if (keyId > maxKeyId) maxKeyId = keyId;
     return { keyId, issueKey: `${projectKey}-${keyId}` };
   });
+  const issueCategoryIds = issueItems.map((item) => {
+    const names: unknown[] = [
+      ...(item.category_name ? [item.category_name] : []),
+      ...(Array.isArray(item.category_names) ? item.category_names : []),
+    ];
+    const ids: number[] = [];
+    const seen = new Set<number>();
+    for (const rawName of names) {
+      const id = typeof rawName === 'string' ? categoryMap[rawName] : undefined;
+      if (id !== undefined && !seen.has(id)) {
+        seen.add(id);
+        ids.push(id);
+      }
+    }
+    return ids;
+  });
   const issueInsertRes = issueItems.length
     ? await db.batch(
         issueItems.map((item, i) => {
@@ -360,7 +376,7 @@ export async function importTasklogBundle(
               String(item.description || ''),
               (item.status_name && statusMap[item.status_name]) || defaultStatusId,
               Number(item.priority_id) || 3,
-              (item.category_name && categoryMap[item.category_name]) || null,
+              issueCategoryIds[i][0] ?? null,
               (item.milestone_name && milestoneMap[item.milestone_name]) || null,
               linked(item.assignee_ref) ?? null,
               String(item.start_date || ''),
@@ -385,6 +401,13 @@ export async function importTasklogBundle(
     if (item.issue_key) oldKeyToNewId[item.issue_key] = newIssueId;
     oldKeyToNewId[issueKeys[idx].issueKey] = newIssueId;
     if (item.parent_issue_key) parentLinks.push({ issueId: newIssueId, parentKey: item.parent_issue_key });
+    if (issueCategoryIds[idx].length > 0) {
+      followUpStmts.push(
+        db
+          .prepare('INSERT OR IGNORE INTO issue_categories (issue_id, category_id) SELECT ?, value FROM json_each(?)')
+          .bind(newIssueId, JSON.stringify(issueCategoryIds[idx]))
+      );
+    }
 
     for (const cm of item.comments || []) {
       const changeLog = Array.isArray(cm.change_log) ? cm.change_log : [];

@@ -1,0 +1,139 @@
+import * as v from 'valibot';
+import type { ChangeLogEntry } from './issues.ts';
+import type { RequestBody } from './types.ts';
+
+export interface IssueCategory {
+  id: number;
+  name: string;
+}
+
+export interface IssueCategoryHydration {
+  /** Primary category (`issues.category_id`) first, then the rest sorted by name and id. */
+  categories: IssueCategory[];
+  category_ids: number[];
+}
+
+export type CategoryHydrationRow = IssueCategory & { issue_id: number };
+export interface CategoryChange {
+  current: number[];
+  next: number[];
+  added: number[];
+}
+
+const BAD_ID = 'カテゴリーには正しいカテゴリーIDを指定してください';
+const CategoryId = v.pipe(
+  v.union([v.number(), v.string()], BAD_ID),
+  v.transform((x) => (typeof x === 'string' && x.trim() === '' ? NaN : Number(x))),
+  v.number(BAD_ID),
+  v.integer(BAD_ID),
+  v.minValue(1, BAD_ID)
+);
+const CategoryIdList = v.pipe(
+  v.array(CategoryId, 'カテゴリーはカテゴリーIDの配列で指定してください'),
+  v.transform((ids) => [...new Set(ids)])
+);
+
+/** Parses `category_ids` (or single `category_id`, with `category_ids` taking precedence). */
+export function parseCategoryIds(body: RequestBody): { ids: number[] | undefined; error: null } | { ids: null; error: string } {
+  const raw: unknown =
+    body.category_ids !== undefined
+      ? body.category_ids
+      : body.category_id === undefined
+        ? undefined
+        : body.category_id === null || body.category_id === '' || body.category_id === 0 || body.category_id === '0'
+          ? []
+          : [body.category_id];
+  if (raw === undefined) return { ids: undefined, error: null };
+  const parsed = v.safeParse(CategoryIdList, raw, { abortEarly: true });
+  return parsed.success ? { ids: parsed.output, error: null } : { ids: null, error: parsed.issues[0].message };
+}
+
+/** Matches issue `i` when its primary or any joined category is in the JSON id list (bound twice). */
+export const ANY_CATEGORY_SQL =
+  '(i.category_id IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM issue_categories ic WHERE ic.issue_id = i.id AND ic.category_id IN (SELECT value FROM json_each(?))))';
+
+export function buildCategorySyncStatements(db: D1Database, issueId: number, ids: readonly number[]): D1PreparedStatement[] {
+  const stmts = [db.prepare('DELETE FROM issue_categories WHERE issue_id = ?').bind(issueId)];
+  if (ids.length > 0) {
+    stmts.push(
+      db
+        .prepare(
+          'INSERT OR IGNORE INTO issue_categories (issue_id, category_id) SELECT ?, id FROM categories WHERE id IN (SELECT value FROM json_each(?))'
+        )
+        .bind(issueId, JSON.stringify(ids))
+    );
+  }
+  return stmts;
+}
+
+export function mirrorPrimaryCategoryStatement(db: D1Database, issueIds: readonly number[]): D1PreparedStatement {
+  return db
+    .prepare(
+      'INSERT OR IGNORE INTO issue_categories (issue_id, category_id) SELECT id, category_id FROM issues WHERE id IN (SELECT value FROM json_each(?)) AND category_id IS NOT NULL'
+    )
+    .bind(JSON.stringify(issueIds));
+}
+
+export function categoryHydrationStatement(db: D1Database, idsJson: string): D1PreparedStatement {
+  return db
+    .prepare(
+      `SELECT i.id AS issue_id, c.id, c.name FROM issues i JOIN categories c
+         ON c.id = i.category_id OR c.id IN (SELECT ic.category_id FROM issue_categories ic WHERE ic.issue_id = i.id)
+       WHERE i.id IN (SELECT value FROM json_each(?)) ORDER BY i.id, c.id = i.category_id DESC, c.name, c.id`
+    )
+    .bind(idsJson);
+}
+
+function groupBy<R, K extends keyof R, V>(rows: readonly R[], key: K, value: (row: R) => V): Map<R[K], V[]> {
+  const out = new Map<R[K], V[]>();
+  for (const row of rows) {
+    const group = out.get(row[key]);
+    if (group) group.push(value(row));
+    else out.set(row[key], [value(row)]);
+  }
+  return out;
+}
+
+export function attachCategories<T extends { id: number }>(
+  issues: T[],
+  rows: readonly CategoryHydrationRow[]
+): (T & IssueCategoryHydration)[] {
+  const byIssue = groupBy(rows, 'issue_id', ({ id, name }): IssueCategory => ({ id, name }));
+  return issues.map((issue) => {
+    const categories = byIssue.get(issue.id) ?? [];
+    return { ...issue, categories, category_ids: categories.map((c) => c.id) };
+  });
+}
+
+export async function readCategoryChange(
+  db: D1Database,
+  issue: { id: number; category_id: number | null },
+  body: RequestBody,
+  stmts: D1PreparedStatement[]
+): Promise<{ error: string; results: null; change: null } | { error: null; results: D1Result[]; change: CategoryChange | null }> {
+  const parsed = parseCategoryIds(body);
+  if (parsed.error !== null) return { error: parsed.error, results: null, change: null };
+  const next = parsed.ids;
+  if (next === undefined) return { error: null, results: await db.batch(stmts), change: null };
+  const results = await db.batch([...stmts, categoryHydrationStatement(db, JSON.stringify([issue.id]))]);
+  const current = attachCategories([issue], results.pop()!.results as CategoryHydrationRow[])[0].category_ids;
+  const same = current[0] === next[0] && current.length === next.length && current.every((id) => next.includes(id));
+  return { error: null, results, change: same ? null : { current, next, added: next.filter((id) => !current.includes(id)) } };
+}
+
+export function categoryChangeLog({ current, next }: CategoryChange, nameOf: (table: 'categories', id: number) => string): ChangeLogEntry {
+  const names = (ids: readonly number[]) => (ids.length ? ids.map((id) => nameOf('categories', id)).join('、') : '未設定');
+  return { field: 'category_id', label: 'カテゴリー', old: names(current), new: names(next) };
+}
+
+/** Promotes the next remaining category to `issues.category_id` before deleting `categoryId` in the same batch. */
+export function promoteNextCategoryStatement(db: D1Database, projectId: number, categoryId: number): D1PreparedStatement {
+  return db
+    .prepare(
+      `UPDATE issues SET category_id = (
+         SELECT c.id FROM issue_categories ic JOIN categories c ON c.id = ic.category_id
+         WHERE ic.issue_id = issues.id AND ic.category_id != ?1 ORDER BY c.name, c.id LIMIT 1)
+       WHERE project_id = ?2 AND category_id = ?1`
+    )
+    .bind(categoryId, projectId);
+}

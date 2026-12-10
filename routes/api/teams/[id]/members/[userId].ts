@@ -1,9 +1,11 @@
+import { and, eq } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import { requireAdmin } from '#server/auth.ts';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
 import { json, error } from '#server/http.ts';
+import { orm } from '#server/orm.ts';
+import { teamMembers } from '#server/schema.ts';
 
-// Removes a user from a team: DELETE /api/teams/:id/members/:userId
 export const DELETE = defineHandler(async (c) => {
   const id = digitsParam(c, 'id');
   const userId = digitsParam(c, 'userId');
@@ -11,7 +13,9 @@ export const DELETE = defineHandler(async (c) => {
   const { env } = apiContext(c);
   const { denied } = requireAdmin(c.get('currentUser'));
   if (denied) return denied;
-  const res = await env.DB.prepare('DELETE FROM team_members WHERE team_id = ? AND user_id = ?').bind(Number(id), Number(userId)).run();
+  const res = await orm(env.DB)
+    .delete(teamMembers)
+    .where(and(eq(teamMembers.team_id, Number(id)), eq(teamMembers.user_id, Number(userId))));
   if (!res.meta.changes) return error('このユーザーはチームのメンバーではありません', 404, 'NOT_FOUND');
   return json({ ok: true });
 });

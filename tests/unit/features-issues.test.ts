@@ -292,6 +292,19 @@ describe('parent and child issues', () => {
   });
 });
 
+describe('the issue list', () => {
+  it('lists in key order for a sort name it does not know, even one that every object has', async () => {
+    const { app, as } = await workspace();
+    const list = async (sort: string) => {
+      const res = await app.request(`/api/projects/TASK/issues?sort=${sort}`, { headers: as('admin') });
+      return [res.status, res.data.issues?.map((i: { issue_key: string }) => i.issue_key)];
+    };
+    const byKey = await list('key');
+    assert.equal(byKey[0], 200);
+    for (const sort of ['nosuch', 'constructor', '__proto__', 'toString']) assert.deepEqual(await list(sort), byKey, sort);
+  });
+});
+
 describe('issue list export and saved filters', () => {
   it('exports every matching issue to CSV with the custom fields', async () => {
     const { app, sqlite, as } = await workspace();

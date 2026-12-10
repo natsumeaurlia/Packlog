@@ -174,10 +174,12 @@ export const POST = defineHandler(async (c) => {
       skipped.push(`${i + 2}行目「${summary}」: ${fields.error}`);
       continue;
     }
+    const catId = lookup(r, col.category, categoryIds, 'カテゴリー');
     prepared.push({
       id: 0,
       oldKey: pick(r, col.key),
       parentKey: pick(r, col.parent),
+      categoryId: catId,
       values: [
         lookup(r, col.type, typeIds, '種別') ?? typeRows.at(0)?.id ?? null,
         summary,
@@ -186,7 +188,7 @@ export const POST = defineHandler(async (c) => {
         lookup(r, col.priority, priorityIds, '優先度') ?? 3,
         lookup(r, col.resolution, resolutionIds, '完了理由'),
         lookup(r, col.assignee, memberIds, '担当者'),
-        lookup(r, col.category, categoryIds, 'カテゴリー'),
+        catId,
         lookup(r, col.milestone, milestoneIds, 'マイルストーン'),
         date(r, col.start, '開始日'),
         date(r, col.due, '期限日'),
@@ -207,6 +209,8 @@ export const POST = defineHandler(async (c) => {
       .first<Pick<ProjectRow, 'issue_seq'>>();
     let seq = reserved!.issue_seq - prepared.length;
     const insertedKeys: string[] = [];
+    const allCatIds = [...new Set(prepared.map((r) => r.categoryId).filter((id): id is number => id !== null))];
+    const allCatJson = JSON.stringify(allCatIds);
     const insertStmts = prepared.map((row) => {
       seq++;
       const issueKey = `${project.project_key}-${seq}`;
@@ -216,9 +220,24 @@ export const POST = defineHandler(async (c) => {
           `INSERT INTO issues (project_id, key_id, issue_key, issue_type_id, summary, description, status_id, priority_id, resolution_id,
              assignee_id, category_id, milestone_id, start_date, due_date, estimated_hours, actual_hours, custom_fields_json,
              created_by, updated_by, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE ? = 0 OR (SELECT COUNT(*) FROM categories WHERE project_id = ? AND id IN (SELECT value FROM json_each(?))) = ?
+           RETURNING id`
         )
-        .bind(project.id, seq, issueKey, ...row.values, user.id, user.id, now, now);
+        .bind(
+          project.id,
+          seq,
+          issueKey,
+          ...row.values,
+          user.id,
+          user.id,
+          now,
+          now,
+          allCatIds.length,
+          project.id,
+          allCatJson,
+          allCatIds.length
+        );
     });
     if (insertedKeys.length > 0) {
       insertStmts.push(
@@ -232,10 +251,14 @@ export const POST = defineHandler(async (c) => {
       );
     }
     const insertRes = await db.batch(insertStmts);
-    prepared.forEach((row, idx) => {
-      row.id = insertRes[idx].meta.last_row_id;
+    for (const [idx, row] of prepared.entries()) {
+      const insertedId = (insertRes[idx].results[0] as { id: number } | undefined)?.id;
+      if (!insertedId) {
+        return error('カテゴリーにはこのプロジェクトのものを指定してください', 400);
+      }
+      row.id = insertedId;
       if (row.oldKey) newIds.set(row.oldKey, row.id);
-    });
+    }
   }
 
   // A parent named by the CSV's own key column, or an issue already in the project.

@@ -95,6 +95,13 @@ describe('multiple categories per issue', () => {
     assert.equal(stale.status, 409);
     assert.deepEqual(stale.data.current.category_ids, [ops, review]);
 
+    const staleCommentSameCats = await call('PATCH', `/api/issues/${key}`, {
+      category_ids: [ops, review],
+      comment: '遅れたコメント',
+      expected_updated_at: reordered.data.issue.updated_at,
+    });
+    assert.equal(staleCommentSameCats.status, 409);
+
     const cleared = await call('PATCH', `/api/issues/${key}`, { category_ids: [] });
     assert.deepEqual([cleared.data.issue.category_id, cleared.data.issue.category_ids], [null, []]);
 

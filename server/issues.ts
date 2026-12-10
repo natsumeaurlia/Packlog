@@ -599,25 +599,8 @@ export async function applyIssueUpdate(
       where += ' AND (SELECT COUNT(*) FROM categories WHERE project_id = ? AND id IN (SELECT value FROM json_each(?))) = ?';
       whereBinds.push(issue.project_id, JSON.stringify(categories.next), categories.next.length);
     }
-    const categoryStmts = categories
-      ? buildCategorySyncStatements(env.DB, issue.id, categories.next, `EXISTS (SELECT 1 FROM issues WHERE ${where})`, whereBinds)
-      : [];
-    const batchRes = await env.DB.batch([
-      ...categoryStmts,
-      env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} WHERE ${where} RETURNING *`).bind(...vals, ...whereBinds),
-      env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.id = ?`).bind(issue.id),
-    ]);
-    const saved = batchRes.at(-2)?.results[0] as IssueRow | undefined;
-    if (!saved) {
-      const current = await loadIssueConflictSnapshot(env.DB, issue.id);
-      if (!current) return deletedIssueResult();
-      if (expectedUpdatedAt === null && current.updated_at === issue.updated_at) {
-        return { error: 'カテゴリーにはこのプロジェクトのものを指定してください', issue: null, changeLog: null, commentId: null };
-      }
-      return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
-    }
-    now = saved.updated_at;
-    updated = (batchRes.at(-1)?.results[0] as (IssueRow & { categories_json?: string | null }) | undefined) ?? saved;
+    const guardSql = `EXISTS (SELECT 1 FROM issues WHERE ${where})`;
+    const categoryStmts = categories ? buildCategorySyncStatements(env.DB, issue.id, categories.next, guardSql, whereBinds) : [];
     const syncStmts = buildPeopleSyncStatements(
       env.DB,
       issue.id,
@@ -626,14 +609,37 @@ export async function applyIssueUpdate(
         reviewerIds: reviewersChanged ? nextReviewerIds : undefined,
         ballHolderId: ballChanged ? nextBallHolderId : undefined,
       },
-      now
+      wallNow,
+      guardSql,
+      whereBinds
     );
-    if (syncStmts.length > 0) await env.DB.batch(syncStmts);
+    const batchRes = await env.DB.batch([
+      ...categoryStmts,
+      ...syncStmts,
+      env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} WHERE ${where} RETURNING *`).bind(...vals, ...whereBinds),
+      env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.id = ?`).bind(issue.id),
+    ]);
+    const saved = batchRes.at(-2)?.results[0] as IssueRow | undefined;
+    if (!saved) {
+      const current = await loadIssueConflictSnapshot(env.DB, issue.id);
+      if (!current) return deletedIssueResult();
+      if (current.updated_at === (expectedUpdatedAt ?? issue.updated_at)) {
+        return { error: 'カテゴリーにはこのプロジェクトのものを指定してください', issue: null, changeLog: null, commentId: null };
+      }
+      return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
+    }
+    now = saved.updated_at;
+    updated = (batchRes.at(-1)?.results[0] as (IssueRow & { categories_json?: string | null }) | undefined) ?? saved;
   } else {
     const fresh = await env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.id = ?`)
       .bind(issue.id)
       .first<IssueRow & { categories_json?: string | null }>();
     if (!fresh) return deletedIssueResult();
+    if (expectedUpdatedAt !== null && fresh.updated_at !== expectedUpdatedAt) {
+      const current = await loadIssueConflictSnapshot(env.DB, issue.id);
+      if (!current) return deletedIssueResult();
+      return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
+    }
     now = nextUpdatedAt(fresh.updated_at);
     updated = fresh;
   }
@@ -649,14 +655,29 @@ export async function applyIssueUpdate(
   let commentId: number | null = null;
   if (changeLog.length > 0 || commentText) {
     const storeInternal = isInternal ? 1 : 0;
+    const lockExpectedAt = !(updates.length > 0 || peopleChanged) ? expectedUpdatedAt : null;
     const cmRow = await env.DB.prepare(
       `INSERT INTO issue_comments (issue_id, content, change_log_json, is_internal, created_by, created_at, updated_at)
-       SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM issues WHERE id = ?)
+       SELECT ?, ?, ?, ?, ?, ?, ?
+        WHERE ${lockExpectedAt !== null ? 'EXISTS (SELECT 1 FROM issues WHERE id = ? AND updated_at = ?)' : 'EXISTS (SELECT 1 FROM issues WHERE id = ?)'}
        RETURNING id`
     )
-      .bind(issue.id, commentText, JSON.stringify(changeLog), storeInternal, user.id, now, now, issue.id)
+      .bind(
+        issue.id,
+        commentText,
+        JSON.stringify(changeLog),
+        storeInternal,
+        user.id,
+        now,
+        now,
+        ...(lockExpectedAt !== null ? [issue.id, lockExpectedAt] : [issue.id])
+      )
       .first<{ id: number }>();
-    if (!cmRow) return deletedIssueResult();
+    if (!cmRow) {
+      const current = await loadIssueConflictSnapshot(env.DB, issue.id);
+      if (!current) return deletedIssueResult();
+      return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
+    }
     commentId = cmRow.id;
 
     const activityContent: Record<string, unknown> = {
@@ -675,6 +696,7 @@ export async function applyIssueUpdate(
       content: activityContent,
       userId: user.id,
     });
+    if (activityId === null) return deletedIssueResult();
 
     const descChanged = changeLog.some((c) => c.field === 'description');
     const prevDescHandles = descChanged ? new Set(extractMentions(issue.description).map((h) => h.toLowerCase())) : null;
@@ -750,73 +772,38 @@ export async function applyIssueUpdate(
   return { error: null, issue: hydrated, changeLog, commentId };
 }
 
-/**
- * Adds an issue to `project` with the next key, then records its activity, notifies the assignees, reviewers,
- * ball holder, chosen users and those mentioned in the description, and sends the `issue.created` webhook.
- * `customFields` must already be checked with `mergeCustomFields`.
- */
-export async function createIssue(
-  env: Env,
-  ctx: BackgroundContext,
-  user: AuthUser,
-  project: Pick<ProjectRow, 'id' | 'project_key'>,
+function buildIssueInsertStatement(
+  db: D1Database,
+  userId: number,
+  projectId: number,
+  keyId: number,
+  issueKey: string,
+  issueTypeId: number | null,
+  statusId: number | null,
   body: CheckedIssueInput,
-  /** The site origin that links in notification mail point to. */
-  origin: string,
-  customFields: CustomFieldValues = {}
-): Promise<HydratedIssue<IssueRow>> {
+  customFields: CustomFieldValues,
+  now: string,
+  allCheckCategoryIds: readonly number[]
+): D1PreparedStatement {
   const summary = String(body.summary || '').trim();
   const description = String(body.description || '');
-  const now = nowSql();
-  const parsedPeople = parsePeopleInput(body);
-  const assigneeIds = parsedPeople.value?.assigneeIds ?? [];
-  const reviewerIds = parsedPeople.value?.reviewerIds ?? [];
-  const ballHolderId = parsedPeople.value?.ballHolderId ?? null;
-  const primaryAssigneeId = assigneeIds[0] ?? null;
+  const primaryAssigneeId = parsePeopleInput(body).value?.assigneeIds?.[0] ?? null;
   const categoryIds = parseCategoryIds(body).ids ?? [];
-
-  let issueTypeId = body.issue_type_id ? Number(body.issue_type_id) : null;
-  let statusId = body.status_id ? Number(body.status_id) : null;
-  const initStmts: D1PreparedStatement[] = [
-    env.DB.prepare('UPDATE projects SET issue_seq = issue_seq + 1, updated_at = ? WHERE id = ? RETURNING issue_seq').bind(now, project.id),
-  ];
-  const needTypeIdx = !issueTypeId
-    ? initStmts.push(
-        env.DB.prepare('SELECT id FROM issue_types WHERE project_id = ? ORDER BY display_order ASC LIMIT 1').bind(project.id)
-      ) - 1
-    : -1;
-  const needStatusIdx = !statusId
-    ? initStmts.push(env.DB.prepare('SELECT id FROM statuses WHERE project_id = ? ORDER BY display_order ASC LIMIT 1').bind(project.id)) - 1
-    : -1;
-  const initRes = await env.DB.batch(initStmts);
-  const nextSeq = (initRes[0].results[0] as Pick<ProjectRow, 'issue_seq'>).issue_seq;
-  if (needTypeIdx !== -1) issueTypeId = (initRes[needTypeIdx].results[0] as Pick<IssueTypeRow, 'id'> | undefined)?.id ?? null;
-  if (needStatusIdx !== -1) statusId = (initRes[needStatusIdx].results[0] as Pick<StatusRow, 'id'> | undefined)?.id ?? null;
-
-  const issueKey = `${project.project_key}-${nextSeq}`;
   const hours = (v: unknown) => (v !== '' && v != null ? Number(v) : null);
-  const hasCategories = categoryIds.length > 0;
-  const categoriesJson = hasCategories ? JSON.stringify(categoryIds) : '';
-  const createStmts: D1PreparedStatement[] = [
-    env.DB.prepare(
-      hasCategories
-        ? `INSERT INTO issues (
-             project_id, key_id, issue_key, parent_issue_id, issue_type_id, summary, description,
-             status_id, priority_id, assignee_id, category_id, milestone_id,
-             start_date, due_date, estimated_hours, actual_hours, custom_fields_json,
-             created_by, updated_by, created_at, updated_at
-           )
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-            WHERE (SELECT COUNT(*) FROM categories WHERE project_id = ? AND id IN (SELECT value FROM json_each(?))) = ?`
-        : `INSERT INTO issues (
-             project_id, key_id, issue_key, parent_issue_id, issue_type_id, summary, description,
-             status_id, priority_id, assignee_id, category_id, milestone_id,
-             start_date, due_date, estimated_hours, actual_hours, custom_fields_json,
-             created_by, updated_by, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(
-      project.id,
-      nextSeq,
+  return db
+    .prepare(
+      `INSERT INTO issues (
+         project_id, key_id, issue_key, parent_issue_id, issue_type_id, summary, description,
+         status_id, priority_id, assignee_id, category_id, milestone_id,
+         start_date, due_date, estimated_hours, actual_hours, custom_fields_json,
+         created_by, updated_by, created_at, updated_at
+       )
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE ? = 0 OR (SELECT COUNT(*) FROM categories WHERE project_id = ? AND id IN (SELECT value FROM json_each(?))) = ?`
+    )
+    .bind(
+      projectId,
+      keyId,
       issueKey,
       body.parent_issue_id ? Number(body.parent_issue_id) : null,
       issueTypeId,
@@ -832,22 +819,36 @@ export async function createIssue(
       hours(body.estimated_hours),
       hours(body.actual_hours),
       JSON.stringify(customFields),
-      user.id,
-      user.id,
+      userId,
+      userId,
       now,
       now,
-      ...(hasCategories ? [project.id, categoriesJson, categoryIds.length] : [])
-    ),
-  ];
-  if (hasCategories) createStmts.push(insertCategoriesByIssueKeyStatement(env.DB, issueKey, categoryIds));
-  createStmts.push(env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.issue_key = ?`).bind(issueKey));
-  const createRes = await env.DB.batch(createStmts);
-  const created = createRes.at(-1)!.results[0] as (IssueRow & { categories_json?: string | null }) | undefined;
-  if (!created) {
-    throw new IssueValidationError('カテゴリーにはこのプロジェクトのものを指定してください');
-  }
+      allCheckCategoryIds.length,
+      projectId,
+      JSON.stringify(allCheckCategoryIds),
+      allCheckCategoryIds.length
+    );
+}
 
+async function finalizeCreatedIssue(
+  env: Env,
+  ctx: BackgroundContext,
+  user: AuthUser,
+  project: Pick<ProjectRow, 'id' | 'project_key'>,
+  created: IssueRow & { categories_json?: string | null },
+  body: CheckedIssueInput,
+  origin: string,
+  now: string
+): Promise<void> {
+  const summary = String(body.summary || '').trim();
+  const description = String(body.description || '');
+  const parsedPeople = parsePeopleInput(body);
+  const assigneeIds = parsedPeople.value?.assigneeIds ?? [];
+  const reviewerIds = parsedPeople.value?.reviewerIds ?? [];
+  const ballHolderId = parsedPeople.value?.ballHolderId ?? null;
   const issueId = created.id;
+  const issueKey = created.issue_key;
+
   const syncStmts = buildPeopleSyncStatements(
     env.DB,
     issueId,
@@ -907,7 +908,154 @@ export async function createIssue(
     actor: user,
     payload: { issue_id: issueId, issue_key: issueKey, summary, description: description.slice(0, 500) },
   });
+}
 
+async function allocateCreateDefaults(
+  db: D1Database,
+  projectId: number,
+  count: number,
+  needDefaultType: boolean,
+  needDefaultStatus: boolean,
+  now: string
+): Promise<{ endSeq: number; defaultTypeId: number | null; defaultStatusId: number | null }> {
+  const stmts: D1PreparedStatement[] = [
+    db
+      .prepare('UPDATE projects SET issue_seq = issue_seq + ?, updated_at = ? WHERE id = ? RETURNING issue_seq')
+      .bind(count, now, projectId),
+  ];
+  const typeIdx = needDefaultType
+    ? stmts.push(db.prepare('SELECT id FROM issue_types WHERE project_id = ? ORDER BY display_order ASC LIMIT 1').bind(projectId)) - 1
+    : -1;
+  const statusIdx = needDefaultStatus
+    ? stmts.push(db.prepare('SELECT id FROM statuses WHERE project_id = ? ORDER BY display_order ASC LIMIT 1').bind(projectId)) - 1
+    : -1;
+  const res = await db.batch(stmts);
+  return {
+    endSeq: (res[0].results[0] as Pick<ProjectRow, 'issue_seq'>).issue_seq,
+    defaultTypeId: typeIdx !== -1 ? ((res[typeIdx].results[0] as Pick<IssueTypeRow, 'id'> | undefined)?.id ?? null) : null,
+    defaultStatusId: statusIdx !== -1 ? ((res[statusIdx].results[0] as Pick<StatusRow, 'id'> | undefined)?.id ?? null) : null,
+  };
+}
+
+/**
+ * Adds an issue to `project` with the next key, then records its activity, notifies the assignees, reviewers,
+ * ball holder, chosen users and those mentioned in the description, and sends the `issue.created` webhook.
+ * `customFields` must already be checked with `mergeCustomFields`.
+ */
+export async function createIssue(
+  env: Env,
+  ctx: BackgroundContext,
+  user: AuthUser,
+  project: Pick<ProjectRow, 'id' | 'project_key'>,
+  body: CheckedIssueInput,
+  /** The site origin that links in notification mail point to. */
+  origin: string,
+  customFields: CustomFieldValues = {}
+): Promise<HydratedIssue<IssueRow>> {
+  const now = nowSql();
+  const categoryIds = parseCategoryIds(body).ids ?? [];
+  const { endSeq, defaultTypeId, defaultStatusId } = await allocateCreateDefaults(
+    env.DB,
+    project.id,
+    1,
+    !body.issue_type_id,
+    !body.status_id,
+    now
+  );
+  const issueKey = `${project.project_key}-${endSeq}`;
+  const createStmts: D1PreparedStatement[] = [
+    buildIssueInsertStatement(
+      env.DB,
+      user.id,
+      project.id,
+      endSeq,
+      issueKey,
+      body.issue_type_id ? Number(body.issue_type_id) : defaultTypeId,
+      body.status_id ? Number(body.status_id) : defaultStatusId,
+      body,
+      customFields,
+      now,
+      categoryIds
+    ),
+  ];
+  if (categoryIds.length > 0) createStmts.push(insertCategoriesByIssueKeyStatement(env.DB, issueKey, categoryIds));
+  createStmts.push(env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.issue_key = ?`).bind(issueKey));
+  const createRes = await env.DB.batch(createStmts);
+  const created = createRes.at(-1)!.results[0] as (IssueRow & { categories_json?: string | null }) | undefined;
+  if (!created) {
+    throw new IssueValidationError('カテゴリーにはこのプロジェクトのものを指定してください');
+  }
+
+  await finalizeCreatedIssue(env, ctx, user, project, created, body, origin, now);
   const [hydrated] = await hydrateIssuesWithPeople(env.DB, [created]);
   return hydrated;
+}
+
+/** Atomically inserts all batch issues in one D1 batch so a concurrent category delete leaves zero partial rows. */
+export async function createIssuesBatch(
+  env: Env,
+  ctx: BackgroundContext,
+  user: AuthUser,
+  project: Pick<ProjectRow, 'id' | 'project_key'>,
+  inputs: readonly CheckedIssueInput[],
+  origin: string
+): Promise<string[]> {
+  if (inputs.length === 0) return [];
+  const now = nowSql();
+  const needDefaultType = inputs.some((item) => !item.issue_type_id);
+  const needDefaultStatus = inputs.some((item) => !item.status_id);
+  const { endSeq, defaultTypeId, defaultStatusId } = await allocateCreateDefaults(
+    env.DB,
+    project.id,
+    inputs.length,
+    needDefaultType,
+    needDefaultStatus,
+    now
+  );
+  const rowCategories = inputs.map((item) => parseCategoryIds(item).ids ?? []);
+  const allCategoryIds = [...new Set(rowCategories.flat())];
+  let seq = endSeq - inputs.length;
+  const keys: string[] = [];
+  const createStmts: D1PreparedStatement[] = [];
+  for (const [idx, item] of inputs.entries()) {
+    seq++;
+    const issueKey = `${project.project_key}-${seq}`;
+    keys.push(issueKey);
+    createStmts.push(
+      buildIssueInsertStatement(
+        env.DB,
+        user.id,
+        project.id,
+        seq,
+        issueKey,
+        item.issue_type_id ? Number(item.issue_type_id) : defaultTypeId,
+        item.status_id ? Number(item.status_id) : defaultStatusId,
+        item,
+        {},
+        now,
+        allCategoryIds
+      )
+    );
+    if (rowCategories[idx].length > 0) createStmts.push(insertCategoriesByIssueKeyStatement(env.DB, issueKey, rowCategories[idx]));
+  }
+  createStmts.push(
+    env.DB.prepare(
+      `SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.issue_key IN (SELECT value FROM json_each(?)) ORDER BY i.key_id ASC`
+    ).bind(JSON.stringify(keys))
+  );
+  const createRes = await env.DB.batch(createStmts);
+  const createdRows = createRes.at(-1)!.results as (IssueRow & { categories_json?: string | null })[];
+  if (createdRows.length === 0) {
+    const { results } = await env.DB.prepare('SELECT id FROM categories WHERE project_id = ? AND id IN (SELECT value FROM json_each(?))')
+      .bind(project.id, JSON.stringify(allCategoryIds))
+      .all<{ id: number }>();
+    const present = new Set(results.map((r) => r.id));
+    const badIdx = rowCategories.findIndex((cids) => cids.some((id) => !present.has(id)));
+    const prefix = badIdx !== -1 ? `${badIdx + 1}行目: ` : '';
+    throw new IssueValidationError(`${prefix}カテゴリーにはこのプロジェクトのものを指定してください`);
+  }
+  for (const [idx, created] of createdRows.entries()) {
+    await finalizeCreatedIssue(env, ctx, user, project, created, inputs[idx], origin, now);
+  }
+  return createdRows.map((c) => c.issue_key);
 }

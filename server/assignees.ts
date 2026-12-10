@@ -210,21 +210,36 @@ export async function validatePeopleMembership(
 }
 
 /** Builds D1 statements that replace assignees/reviewers and upsert ball holder for an issue. */
-export function buildPeopleSyncStatements(db: D1Database, issueId: number, input: ParsedPeopleInput, now: string): D1PreparedStatement[] {
+export function buildPeopleSyncStatements(
+  db: D1Database,
+  issueId: number,
+  input: ParsedPeopleInput,
+  now: string,
+  guardSql = '1 = 1',
+  guardBinds: readonly (string | number)[] = []
+): D1PreparedStatement[] {
   const stmts: D1PreparedStatement[] = [];
   if (input.assigneeIds !== undefined) {
-    stmts.push(db.prepare("DELETE FROM issue_assignees WHERE issue_id = ? AND role = 'assignee'").bind(issueId));
+    stmts.push(
+      db.prepare(`DELETE FROM issue_assignees WHERE issue_id = ? AND role = 'assignee' AND ${guardSql}`).bind(issueId, ...guardBinds)
+    );
     for (const uid of input.assigneeIds) {
       stmts.push(
-        db.prepare("INSERT INTO issue_assignees (issue_id, user_id, role, created_at) VALUES (?, ?, 'assignee', ?)").bind(issueId, uid, now)
+        db
+          .prepare(`INSERT INTO issue_assignees (issue_id, user_id, role, created_at) SELECT ?, ?, 'assignee', ? WHERE ${guardSql}`)
+          .bind(issueId, uid, now, ...guardBinds)
       );
     }
   }
   if (input.reviewerIds !== undefined) {
-    stmts.push(db.prepare("DELETE FROM issue_assignees WHERE issue_id = ? AND role = 'reviewer'").bind(issueId));
+    stmts.push(
+      db.prepare(`DELETE FROM issue_assignees WHERE issue_id = ? AND role = 'reviewer' AND ${guardSql}`).bind(issueId, ...guardBinds)
+    );
     for (const uid of input.reviewerIds) {
       stmts.push(
-        db.prepare("INSERT INTO issue_assignees (issue_id, user_id, role, created_at) VALUES (?, ?, 'reviewer', ?)").bind(issueId, uid, now)
+        db
+          .prepare(`INSERT INTO issue_assignees (issue_id, user_id, role, created_at) SELECT ?, ?, 'reviewer', ? WHERE ${guardSql}`)
+          .bind(issueId, uid, now, ...guardBinds)
       );
     }
   }
@@ -233,10 +248,10 @@ export function buildPeopleSyncStatements(db: D1Database, issueId: number, input
       db
         .prepare(
           `INSERT INTO issue_ball_holders (issue_id, user_id, updated_at)
-           VALUES (?, ?, ?)
+           SELECT ?, ?, ? WHERE ${guardSql}
            ON CONFLICT(issue_id) DO UPDATE SET user_id = excluded.user_id, updated_at = excluded.updated_at`
         )
-        .bind(issueId, input.ballHolderId, now)
+        .bind(issueId, input.ballHolderId, now, ...guardBinds)
     );
   }
   return stmts;
@@ -470,6 +485,9 @@ export async function passIssueBall(
     },
     userId: user.id,
   });
+  if (activityId === null) {
+    return { error: '課題が見つかりません', status: 404, code: 'NOT_FOUND', issue: null, changeLog: null, commentId: null };
+  }
 
   if (nextBallId !== null) {
     await notifyUsersAndEmail(env, ctx, {

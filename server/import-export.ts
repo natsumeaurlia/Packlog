@@ -371,6 +371,8 @@ export async function importTasklogBundle(
     }
     return ids;
   });
+  const allCategoryIds = [...new Set(issueCategoryIds.flat())];
+  const allCategoryJson = JSON.stringify(allCategoryIds);
   const issueInsertRes = issueItems.length
     ? await db.batch([
         ...issueItems.map((item, i) => {
@@ -382,7 +384,10 @@ export async function importTasklogBundle(
                 project_id, key_id, issue_key, issue_type_id, summary, description,
                 status_id, priority_id, category_id, milestone_id, assignee_id, start_date, due_date,
                 estimated_hours, actual_hours, resolution_id, custom_fields_json, created_by, updated_by, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+               WHERE ? = 0 OR (SELECT COUNT(*) FROM categories WHERE project_id = ? AND id IN (SELECT value FROM json_each(?))) = ?
+              RETURNING id`
             )
             .bind(
               projectId,
@@ -405,7 +410,11 @@ export async function importTasklogBundle(
               creatorId,
               creatorId,
               item.created_at || now,
-              now
+              now,
+              allCategoryIds.length,
+              projectId,
+              allCategoryJson,
+              allCategoryIds.length
             );
         }),
         ...issueCategoryIds.flatMap((cids, i) =>
@@ -417,7 +426,10 @@ export async function importTasklogBundle(
   let importedComments = 0;
   const followUpStmts: D1PreparedStatement[] = [];
   issueItems.forEach((item, idx) => {
-    const newIssueId = issueInsertRes[idx].meta.last_row_id;
+    const newIssueId = (issueInsertRes[idx].results[0] as { id: number } | undefined)?.id;
+    if (!newIssueId) {
+      throw new Error('カテゴリーが見つかりません（インポート中に削除された可能性があります）');
+    }
     if (item.issue_key) oldKeyToNewId[item.issue_key] = newIssueId;
     oldKeyToNewId[issueKeys[idx].issueKey] = newIssueId;
     if (item.parent_issue_key) parentLinks.push({ issueId: newIssueId, parentKey: item.parent_issue_key });

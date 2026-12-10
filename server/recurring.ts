@@ -478,7 +478,7 @@ async function createIssueFromRule(
           status_id, priority_id, assignee_id, category_id, milestone_id,
           start_date, due_date, custom_fields_json,
           created_by, updated_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '{}', ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT id FROM categories WHERE id = ? AND project_id = ?), ?, '', ?, '{}', ?, ?, ?, ?)
         RETURNING *`
       )
       .bind(
@@ -492,6 +492,7 @@ async function createIssueFromRule(
         rule.priority_id,
         rule.assignee_id,
         rule.category_id,
+        project.id,
         rule.milestone_id,
         dueDate,
         actorId,

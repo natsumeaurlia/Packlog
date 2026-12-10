@@ -405,7 +405,8 @@ describe('file share links', () => {
     const publicViewPath = '../../src/views/public-file-share.ts';
     const filesViewPath = '../../src/views/files.ts';
     const apiViewPath = '../../src/api.ts';
-    const { window } = new JSDOM('<main></main><div id="modal-root"></div><div id="toast-root"></div>');
+    const appPath = '../../src/app.ts';
+    const { window } = new JSDOM('<div id="app"></div><main></main><div id="modal-root"></div><div id="toast-root"></div>');
     const globals = {
       window,
       document: window.document,
@@ -446,8 +447,12 @@ describe('file share links', () => {
         { id: 2, filename: 'second.pdf', size_bytes: 10, created_at: '2026-01-01', is_folder: 0 },
       ];
       const pendingCreates: ((res: Response) => void)[] = [];
-      globalThis.fetch = ((_url: string, init?: RequestInit) => {
-        if (init?.method === 'POST') return new Promise<Response>((resolve) => pendingCreates.push(resolve));
+      const logouts: ((res: Response) => void)[] = [];
+      globalThis.fetch = ((url: string, init?: RequestInit) => {
+        if (url === '/api/bootstrap') return Promise.resolve(Response.json({ user: state.user, mfaSetupRequired: true }));
+        if (url === '/api/users/me/mfa/setup') return Promise.resolve(new Response(null, { status: 404 }));
+        if (init?.method === 'POST')
+          return new Promise<Response>((resolve) => (url === '/api/auth/logout' ? logouts : pendingCreates).push(resolve));
         return Promise.resolve(Response.json({ items: files, recentFiles: [] }));
       }) as unknown as typeof fetch;
 
@@ -477,11 +482,30 @@ describe('file share links', () => {
       const shown = [`http://localhost:8787/#/share/files/${'b'.repeat(48)}`, `http://localhost:8787/#/share/files/${'a'.repeat(48)}`];
       assert.deepEqual(urls(), shown);
 
-      await submitOne(0, true);
-      state.user = null;
-      pendingCreates[2](Response.json({ share_path: '#/share/files/' + 'c'.repeat(48) }, { status: 201 }));
-      await tick();
-      assert.deepEqual(urls(), shown);
+      // Importing the entry module starts the app; the forced two-step verification screen is the shortest way to its sign-out.
+      await import(appPath);
+      while (!window.document.querySelector('#forced-mfa-enrolment')?.childElementCount) await tick();
+      const { onclick: signOut } = window.document.querySelector('#forced-mfa-logout') as unknown as { onclick: () => Promise<void> };
+      for (const createFirst of [true, false]) {
+        state.user = { id: 1, role: 'admin' };
+        await submitOne(0, true);
+        const signedOut = signOut();
+        const answers = [
+          () => pendingCreates.at(-1)!(Response.json({ share_path: '#/share/files/' + 'c'.repeat(48) }, { status: 201 })),
+          () => logouts.at(-1)!(Response.json({ ok: true })),
+        ];
+        for (const answer of createFirst ? answers : answers.reverse()) {
+          answer();
+          await tick();
+        }
+        await signedOut;
+        const inputs = [...window.document.querySelectorAll('input')].map((el) => (el as unknown as { value: string }).value);
+        assert.deepEqual(
+          [window.document.querySelector('#fshare-result-dialog'), inputs.filter((value) => value.includes('/share/files/'))],
+          [null, []],
+          createFirst ? 'the create answer came first' : 'the sign-out answer came first'
+        );
+      }
     } finally {
       Object.assign(state, savedState);
       for (const [key, descriptor] of saved) {

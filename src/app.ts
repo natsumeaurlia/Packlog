@@ -300,6 +300,7 @@ function renderResetPasswordScreen() {
 async function signOut() {
   await api('/api/auth/logout', { method: 'POST' });
   state.user = null;
+  document.querySelector('#fshare-result-dialog')?.remove();
   state.projects = [];
   state.projectMeta = null;
   state.currentProject = null;

@@ -55,7 +55,10 @@ async function buildBurndown(
     .all<{ id: number; created_at: string; is_closed: number }>();
   if (issues.length === 0) return null;
 
+  const closedById = new Map(statuses.map((st) => [st.id, st.is_closed === 1]));
   const closedByName = new Map(statuses.map((st) => [st.name, st.is_closed === 1]));
+  const isClosedEntry = (id: unknown, name: unknown): boolean =>
+    typeof id === 'number' && closedById.has(id) ? closedById.get(id)! : (closedByName.get(String(name)) ?? false);
   const { results: logs } = await db
     .prepare(
       `SELECT issue_id, created_at, change_log_json FROM issue_comments
@@ -70,12 +73,18 @@ async function buildBurndown(
   for (const issue of issues) timelines.set(issue.id, { initiallyClosed: issue.is_closed === 1, changes: [] });
   for (const log of logs) {
     const timeline = timelines.get(log.issue_id);
-    const entry = (safeJsonParse(log.change_log_json, []) as { field?: string; old?: unknown; new?: unknown }[]).find(
-      (e) => e.field === 'status_id'
-    );
+    const entry = (
+      safeJsonParse(log.change_log_json, []) as {
+        field?: string;
+        old?: unknown;
+        new?: unknown;
+        old_id?: unknown;
+        new_id?: unknown;
+      }[]
+    ).find((e) => e.field === 'status_id');
     if (!timeline || !entry) continue;
-    if (timeline.changes.length === 0) timeline.initiallyClosed = closedByName.get(String(entry.old)) ?? false;
-    timeline.changes.push({ day: log.created_at.slice(0, 10), closed: closedByName.get(String(entry.new)) ?? false });
+    if (timeline.changes.length === 0) timeline.initiallyClosed = isClosedEntry(entry.old_id, entry.old);
+    timeline.changes.push({ day: log.created_at.slice(0, 10), closed: isClosedEntry(entry.new_id, entry.new) });
   }
 
   const series: Burndown['series'] = [];

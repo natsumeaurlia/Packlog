@@ -3,7 +3,7 @@ import { apiContext } from '#server/context.ts';
 import { safeJsonParse } from '#server/http.ts';
 import { isGuestRole, requireProject } from '#server/projects.ts';
 import type { BundleUser } from '#server/import-export.ts';
-import type { CustomFieldRow, IssueCommentRow, IssueRow, UserRole, UserRow, WikiRow } from '#server/types.ts';
+import type { CategoryRow, CustomFieldRow, IssueCommentRow, IssueRow, StatusRow, UserRole, UserRow, WikiRow } from '#server/types.ts';
 
 type ExportedIssue = Pick<
   IssueRow,
@@ -11,6 +11,8 @@ type ExportedIssue = Pick<
   | 'issue_key'
   | 'summary'
   | 'description'
+  | 'status_id'
+  | 'category_id'
   | 'priority_id'
   | 'start_date'
   | 'due_date'
@@ -46,14 +48,14 @@ export const GET = defineHandler(async (c) => {
   const [issueTypes, statuses, categories, milestones, issues, comments, wikis, memberIds, customFields, relations] = await env.DB.batch([
     env.DB.prepare('SELECT name, color, display_order FROM issue_types WHERE project_id = ? ORDER BY display_order').bind(project.id),
     env.DB.prepare(
-      'SELECT name, color, display_order, is_closed, hidden_on_board FROM statuses WHERE project_id = ? ORDER BY display_order'
+      'SELECT id, name, color, display_order, is_closed, hidden_on_board FROM statuses WHERE project_id = ? ORDER BY display_order'
     ).bind(project.id),
-    env.DB.prepare('SELECT name, color, display_order FROM categories WHERE project_id = ? ORDER BY display_order, name, id').bind(
+    env.DB.prepare('SELECT id, name, color, display_order FROM categories WHERE project_id = ? ORDER BY display_order, name, id').bind(
       project.id
     ),
     env.DB.prepare('SELECT name, description, start_date, release_due_date FROM milestones WHERE project_id = ?').bind(project.id),
     env.DB.prepare(
-      `SELECT i.key_id, i.issue_key, i.summary, i.description, i.priority_id, i.start_date, i.due_date,
+      `SELECT i.key_id, i.issue_key, i.summary, i.description, i.status_id, i.category_id, i.priority_id, i.start_date, i.due_date,
                 i.estimated_hours, i.actual_hours, i.assignee_id, i.created_by, i.created_at, i.resolution_id, i.custom_fields_json,
                 it.name as issue_type_name, st.name as status_name, c.name as category_name, m.name as milestone_name,
                 pi.issue_key as parent_issue_key
@@ -151,11 +153,16 @@ export const GET = defineHandler(async (c) => {
     })),
     relations: relations.results,
     issueTypes: issueTypes.results,
-    statuses: statuses.results,
-    categories: categories.results,
+    statuses: (statuses.results as Pick<StatusRow, 'id' | 'name' | 'color' | 'display_order' | 'is_closed' | 'hidden_on_board'>[]).map(
+      ({ id, ...s }) => ({ ref: String(id), ...s })
+    ),
+    categories: (categories.results as Pick<CategoryRow, 'id' | 'name' | 'color' | 'display_order'>[]).map(({ id, ...c }) => ({
+      ref: String(id),
+      ...c,
+    })),
     milestones: milestones.results,
     users: bundleUsers,
-    issues: (issues.results as ExportedIssue[]).map(({ assignee_id, created_by, custom_fields_json, ...i }) => ({
+    issues: (issues.results as ExportedIssue[]).map(({ assignee_id, created_by, status_id, category_id, custom_fields_json, ...i }) => ({
       ...i,
       // Keyed by field name, since the field ids of the importing space differ.
       custom_fields: Object.fromEntries(
@@ -163,6 +170,8 @@ export const GET = defineHandler(async (c) => {
           .filter(([id]) => fieldNames.has(id))
           .map(([id, value]) => [fieldNames.get(id), value])
       ),
+      status_ref: ref(status_id),
+      category_ref: ref(category_id),
       assignee_ref: ref(assignee_id),
       created_by_ref: ref(created_by),
       comments: commentsByIssue[i.issue_key] || [],

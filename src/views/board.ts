@@ -79,10 +79,12 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
       </div>
 
       <div class="board-columns">
-        ${columns
-          .map((s: ApiData) => {
-            const cards = byStatus[s.id] || [];
-            return `
+        ${
+          columns.length
+            ? columns
+                .map((s: ApiData) => {
+                  const cards = byStatus[s.id] || [];
+                  return `
               <div class="board-col" data-status-id="${s.id}">
                 <div class="board-col-header">
                   <div class="flex items-center gap-2">
@@ -134,8 +136,10 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
                 </div>
               </div>
             `;
-          })
-          .join('')}
+                })
+                .join('')
+            : '<div class="card" style="width:100%;"><div class="empty-state">ボードに表示する状態がありません（プロジェクト設定 → 状態から変更できます）</div></div>'
+        }
       </div>
     `;
 

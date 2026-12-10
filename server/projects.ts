@@ -4,7 +4,7 @@ import * as v from 'valibot';
 import { requireAuth } from './auth.ts';
 import { apiContext, apiNotFound, digitsParam, rawParam } from './context.ts';
 import { getProjectByKeyOrId } from './db.ts';
-import { error, isValidHexColor, json, parseBody } from './http.ts';
+import { error, isValidHexColor, json, parseBody, safeJsonParse } from './http.ts';
 import type { AuthUser, ProjectRow, RequestBody, UserRole } from './types.ts';
 
 /**
@@ -22,13 +22,13 @@ export async function projectRole(db: D1Database, user: AuthUser, projectId: num
   return user.role === 'guest' ? 'member' : row.role;
 }
 
-/** Parses a boolean flag from JSON or form payloads (`true`, `1`, `'1'`, `'true'`). */
+/** Parses a boolean flag from JSON or form payloads (`true`, `1`, `'1'`, `'true'`, `'on'`). */
 export function parseBoolFlag(value: unknown): boolean {
   if (typeof value === 'boolean') return value;
   if (typeof value === 'number') return value === 1;
   if (typeof value === 'string') {
     const normalized = value.trim().toLowerCase();
-    return normalized === '1' || normalized === 'true';
+    return normalized === '1' || normalized === 'true' || normalized === 'on';
   }
   return false;
 }
@@ -132,10 +132,10 @@ const ORDER_ERROR = 'ids に並べる順の ID を重複なく指定してくだ
 
 const trimmedNameSchema = (emptyError: string) => v.pipe(v.string(emptyError), v.trim(), v.minLength(1, emptyError));
 
-const hexColorSchema = (allowEmpty: boolean) =>
+const hexColorSchema = (allowEmpty: boolean, emptyDefault?: string) =>
   v.pipe(
     v.string(COLOR_ERROR),
-    v.trim(),
+    v.transform((s) => (emptyDefault !== undefined && s === '' ? emptyDefault : s.trim())),
     v.check((s) => (allowEmpty && s === '') || isValidHexColor(s), COLOR_ERROR)
   );
 
@@ -147,16 +147,13 @@ const boolFlagSchema = v.pipe(
       v.pipe(
         v.string(),
         v.transform((s) => s.trim().toLowerCase()),
-        v.picklist(['0', '1', 'true', 'false'])
+        v.picklist(['0', '1', 'true', 'false', 'on', 'off'])
       ),
     ],
     '真偽値が正しくありません'
   ),
   v.transform((val) => (parseBoolFlag(val) ? 1 : 0))
 );
-
-const definedFields = (body: RequestBody): Record<string, unknown> =>
-  Object.fromEntries(Object.entries(body).filter(([, val]) => val !== undefined));
 
 const patchSchemas = {
   statuses: (emptyNameError: string) =>
@@ -179,13 +176,21 @@ const patchSchemas = {
     ),
 } as const;
 
-const OrderIdsSchema = v.object({
-  ids: v.pipe(
-    v.array(v.pipe(v.number(ORDER_ERROR), v.safeInteger(ORDER_ERROR), v.minValue(1, ORDER_ERROR)), ORDER_ERROR),
-    v.minLength(1, ORDER_ERROR),
-    v.check((ids) => new Set(ids).size === ids.length, ORDER_ERROR)
-  ),
+const StatusCreateFlagsSchema = v.object({
+  is_closed: v.nullish(boolFlagSchema, 0),
+  hidden_on_board: v.nullish(boolFlagSchema, 0),
 });
+
+const OrderIdsSchema = v.object(
+  {
+    ids: v.pipe(
+      v.array(v.pipe(v.number(ORDER_ERROR), v.safeInteger(ORDER_ERROR), v.minValue(1, ORDER_ERROR)), ORDER_ERROR),
+      v.minLength(1, ORDER_ERROR),
+      v.check((ids) => new Set(ids).size === ids.length, ORDER_ERROR)
+    ),
+  },
+  ORDER_ERROR
+);
 
 export async function createColorOrderedResource(
   c: CloudContext,
@@ -199,32 +204,29 @@ export async function createColorOrderedResource(
   }: { table: 'issue_types' | 'statuses' | 'categories'; key: string; emptyNameError: string; defaultColor: string; withClosed?: boolean }
 ): Promise<Response> {
   return withProjectBody(c, guard, async ({ env, project, body }) => {
-    const allowEmpty = table === 'categories';
     const parsed = v.safeParse(
-      v.object({
-        name: trimmedNameSchema(emptyNameError),
-        color: v.optional(
-          v.pipe(
-            v.string(COLOR_ERROR),
-            v.transform((s) => (s === '' ? defaultColor : s.trim())),
-            v.check((s) => (allowEmpty && s === '') || isValidHexColor(s), COLOR_ERROR)
-          ),
-          defaultColor
-        ),
-        is_closed: v.optional(boolFlagSchema, 0),
-        hidden_on_board: v.optional(boolFlagSchema, 0),
-      }),
-      definedFields(body),
+      v.object(
+        {
+          name: trimmedNameSchema(emptyNameError),
+          color: v.optional(hexColorSchema(table === 'categories', defaultColor), defaultColor),
+        },
+        emptyNameError
+      ),
+      body,
       { abortEarly: true }
     );
     if (!parsed.success) return error(parsed.issues[0].message, 400);
+    const flags = withClosed ? v.safeParse(StatusCreateFlagsSchema, body, { abortEarly: true }) : null;
+    if (flags && !flags.success) return error(flags.issues[0].message, 400);
 
     // Categories list by name until someone orders them by hand, so a new one joins the end only of a hand-made order.
     const orderSubquery =
       table === 'categories'
         ? `(SELECT CASE WHEN MAX(display_order) > 0 THEN MAX(display_order) + 1 ELSE 0 END FROM ${table} WHERE project_id = ?)`
         : `(SELECT COALESCE(MAX(display_order), 0) + 1 FROM ${table} WHERE project_id = ?)`;
-    const { name, color, is_closed: isClosed, hidden_on_board: hiddenOnBoard } = parsed.output;
+    const { name, color } = parsed.output;
+    const isClosed = flags ? flags.output.is_closed : 0;
+    const hiddenOnBoard = flags ? flags.output.hidden_on_board : 0;
     const sql = withClosed
       ? `INSERT INTO ${table} (project_id, name, color, display_order, is_closed, hidden_on_board) VALUES (?, ?, ?, ${orderSubquery}, ?, ?)`
       : `INSERT INTO ${table} (project_id, name, color, display_order) VALUES (?, ?, ?, ${orderSubquery})`;
@@ -239,6 +241,51 @@ export async function createColorOrderedResource(
   });
 }
 
+async function stampStatusRenameHistory(
+  db: D1Database,
+  projectId: number,
+  statusId: number,
+  oldName: string
+): Promise<D1PreparedStatement[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT cm.id, cm.change_log_json
+         FROM issue_comments cm
+         JOIN issues i ON i.id = cm.issue_id
+        WHERE i.project_id = ? AND cm.change_log_json LIKE '%"status_id"%'`
+    )
+    .bind(projectId)
+    .all<{ id: number; change_log_json: string }>();
+
+  const updates: D1PreparedStatement[] = [];
+  for (const row of results) {
+    const entries = safeJsonParse(row.change_log_json, null);
+    if (!Array.isArray(entries)) continue;
+    let changed = false;
+    const nextEntries: unknown[] = [];
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object' || (entry as Record<string, unknown>).field !== 'status_id') {
+        nextEntries.push(entry);
+        continue;
+      }
+      const next = { ...(entry as Record<string, unknown>) };
+      if (next.old_id === undefined && next.old === oldName) {
+        next.old_id = statusId;
+        changed = true;
+      }
+      if (next.new_id === undefined && next.new === oldName) {
+        next.new_id = statusId;
+        changed = true;
+      }
+      nextEntries.push(next);
+    }
+    if (changed) {
+      updates.push(db.prepare('UPDATE issue_comments SET change_log_json = ? WHERE id = ?').bind(JSON.stringify(nextEntries), row.id));
+    }
+  }
+  return updates;
+}
+
 export async function updateProjectResource(
   c: CloudContext,
   guard: ProjectGuard,
@@ -248,21 +295,36 @@ export async function updateProjectResource(
   const id = digitsParam(c, 'id');
   if (id === null) return apiNotFound(c);
   return withProjectBody(c, guard, async ({ env, project, body }) => {
-    const parsed = v.safeParse(patchSchemas[table](emptyNameError), definedFields(body), { abortEarly: true });
+    const defined = Object.fromEntries(Object.entries(body).filter(([, val]) => val !== undefined));
+    const parsed = v.safeParse(patchSchemas[table](emptyNameError), defined, { abortEarly: true });
     if (!parsed.success) return error(parsed.issues[0].message, 400);
+
+    const statusId = Number(id);
+    const existing = await env.DB.prepare(`SELECT id, name FROM ${table} WHERE id = ? AND project_id = ?`)
+      .bind(statusId, project.id)
+      .first<{ id: number; name: string }>();
+    if (!existing) return apiNotFound(c);
+
+    const renameHistory =
+      table === 'statuses' && parsed.output.name !== undefined && parsed.output.name !== existing.name
+        ? await stampStatusRenameHistory(env.DB, project.id, statusId, existing.name)
+        : [];
 
     const entries = Object.entries(parsed.output);
     const cols = entries.map(([col]) => col);
     const vals = entries.map(([, val]) => val);
-    const [updated, read] = await env.DB.batch([
+    const [, read] = await env.DB.batch([
       env.DB.prepare(`UPDATE ${table} SET ${cols.map((col) => `${col} = ?`).join(', ')} WHERE id = ? AND project_id = ?`).bind(
         ...vals,
-        Number(id),
+        statusId,
         project.id
       ),
-      env.DB.prepare(`SELECT * FROM ${table} WHERE id = ? AND project_id = ?`).bind(Number(id), project.id),
+      env.DB.prepare(`SELECT * FROM ${table} WHERE id = ? AND project_id = ?`).bind(statusId, project.id),
+      ...renameHistory.slice(0, 48),
     ]);
-    if (updated.meta.changes === 0) return apiNotFound(c);
+    for (let i = 48; i < renameHistory.length; i += 50) {
+      await env.DB.batch(renameHistory.slice(i, i + 50));
+    }
     return json({ [key]: read.results[0] });
   });
 }

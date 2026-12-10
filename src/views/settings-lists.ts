@@ -3,12 +3,17 @@ import { api, esc, safeColor, toast, type ApiData } from '../api.ts';
 const COLOR_STYLE = 'width:46px;height:34px;border:1px solid #ccc;border-radius:4px;';
 type ListKind = 'status' | 'cat';
 
+const hex6 = (color: unknown, fallback: string) => {
+  const c = safeColor(color, fallback);
+  return c.length === 4 ? `#${c[1]}${c[1]}${c[2]}${c[2]}${c[3]}${c[3]}` : c;
+};
+
 const moveBtns = (kind: ListKind, id: number, i: number, n: number) =>
   `<button type="button" class="btn btn-xs" data-move="${kind}:${id}:-1" ${i === 0 ? 'disabled' : ''}>上へ</button>
    <button type="button" class="btn btn-xs" data-move="${kind}:${id}:1" ${i === n - 1 ? 'disabled' : ''}>下へ</button>`;
 
 const colorPicker = (color: string) =>
-  `<input type="color" name="color" value="${esc(color || '#687076')}" style="${COLOR_STYLE}" aria-label="カラー" />
+  `<input type="color" name="color" value="${esc(color ? hex6(color, '#687076') : '#687076')}" style="${COLOR_STYLE}" aria-label="カラー" />
    <label class="text-xs flex items-center gap-1" style="cursor:pointer;"><input type="checkbox" name="no_color" ${color ? '' : 'checked'} /> 色なし</label>`;
 
 function catColor(form: HTMLFormElement): string {
@@ -102,11 +107,19 @@ export function bindSettingsLists(container: HTMLElement, projectKey: string, me
     };
   });
 
+  const pendingHidden = new Map<string, Promise<void>>();
   container.querySelectorAll<HTMLInputElement>('[data-status-hidden]').forEach((box) => {
-    box.onchange = async () => {
-      if (!(await send('PATCH', `/statuses/${box.dataset.statusHidden}`, { hidden_on_board: box.checked }, '更新しました'))) {
-        box.checked = !box.checked;
-      }
+    let committed = box.checked;
+    box.onchange = () => {
+      const id = box.dataset.statusHidden!;
+      const next = box.checked;
+      box.disabled = true;
+      const run = (pendingHidden.get(id) ?? Promise.resolve()).then(async () => {
+        if (await send('PATCH', `/statuses/${id}`, { hidden_on_board: next }, '更新しました')) committed = next;
+        else box.checked = committed;
+        if (pendingHidden.get(id) === run) box.disabled = false;
+      });
+      pendingHidden.set(id, run);
     };
   });
 
@@ -118,8 +131,9 @@ export function bindSettingsLists(container: HTMLElement, projectKey: string, me
       const row = container.querySelector<HTMLElement>(`[data-row="${kind}:${id}"]`);
       if (!item || !row) return;
       const isStatus = kind === 'status';
+      const origColor = isStatus ? hex6(item.color, '#3E63DD') : item.color ? hex6(item.color, '') : '';
       const fields = isStatus
-        ? `<input type="color" name="color" value="${esc(safeColor(item.color, '#3E63DD'))}" style="${COLOR_STYLE}" aria-label="カラー" />
+        ? `<input type="color" name="color" value="${esc(origColor)}" style="${COLOR_STYLE}" aria-label="カラー" />
            <label class="text-xs flex items-center gap-1" style="cursor:pointer;"><input type="checkbox" name="is_closed" ${item.is_closed ? 'checked' : ''} /> 完了扱い</label>`
         : colorPicker(item.color || '');
       row.innerHTML = `<td colspan="${isStatus ? 5 : 4}"><form class="flex gap-2 items-center" style="flex-wrap:wrap;" data-edit-form>
@@ -133,14 +147,20 @@ export function bindSettingsLists(container: HTMLElement, projectKey: string, me
       form.onsubmit = (e) => {
         e.preventDefault();
         const data = new FormData(form);
-        if (!isStatus) return void send('PATCH', `${path}/${item.id}`, { name: data.get('name'), color: catColor(form) }, '更新しました');
-        const isClosed = data.get('is_closed') !== null;
-        if (
-          isClosed !== Boolean(item.is_closed) &&
-          !confirm('完了扱いを変えると、この状態の課題の期限切れ表示と未完了の件数が変わります。変更しますか？')
-        )
-          return;
-        void send('PATCH', `${path}/${item.id}`, { name: data.get('name'), color: data.get('color'), is_closed: isClosed }, '更新しました');
+        const name = String(data.get('name') ?? '').trim();
+        const patch: Record<string, unknown> = {};
+        if (name !== item.name) patch.name = name;
+        const nextColor = isStatus ? String(data.get('color') ?? '') : catColor(form);
+        if (nextColor.toLowerCase() !== origColor.toLowerCase()) patch.color = nextColor;
+        if (isStatus) {
+          const isClosed = data.get('is_closed') !== null;
+          if (isClosed !== Boolean(item.is_closed)) {
+            if (!confirm('完了扱いを変えると、この状態の課題の期限切れ表示と未完了の件数が変わります。変更しますか？')) return;
+            patch.is_closed = isClosed;
+          }
+        }
+        if (Object.keys(patch).length === 0) return void refresh();
+        void send('PATCH', `${path}/${item.id}`, patch, '更新しました');
       };
     };
   });

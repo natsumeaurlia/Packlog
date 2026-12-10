@@ -41,6 +41,8 @@ export interface ChangeLogEntry {
   label: string;
   old: unknown;
   new: unknown;
+  old_id?: number | null;
+  new_id?: number | null;
 }
 
 type NameRow = { name: string };
@@ -523,6 +525,12 @@ export async function applyIssueUpdate(
       label: ch.label,
       old: ch.table ? resolveFk(ch.table, ch.oldVal) : ch.format ? ch.format(ch.oldVal) : (ch.oldVal ?? '未設定'),
       new: ch.table ? resolveFk(ch.table, ch.newVal) : ch.format ? ch.format(ch.newVal) : (ch.newVal ?? '未設定'),
+      ...(ch.field === 'status_id'
+        ? {
+            old_id: typeof ch.oldVal === 'number' ? ch.oldVal : null,
+            new_id: typeof ch.newVal === 'number' ? ch.newVal : null,
+          }
+        : {}),
     })),
     ...peopleChangeLogs,
     ...extraCustomLogs,

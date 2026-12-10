@@ -252,10 +252,19 @@ export async function importTasklogBundle(
     }
   );
 
-  const stageGroup = <T>(items: T[], build: (item: T, i: number) => D1PreparedStatement, keyOf: (item: T) => string) => {
+  const stageGroup = <T extends object>(items: T[], build: (item: T, i: number) => D1PreparedStatement, keyOf: (item: T) => string) => {
     const start = setupStmts.length;
     items.forEach((item, i) => setupStmts.push(build(item, i)));
-    return () => Object.fromEntries(items.map((item, i) => [keyOf(item), setupRes[start + i].meta.last_row_id]));
+    return () => {
+      const byName: Record<string, number> = {};
+      const byRef = new Map<string, number>();
+      items.forEach((item, i) => {
+        const id = setupRes[start + i].meta.last_row_id;
+        byName[keyOf(item)] = id;
+        if ('ref' in item && item.ref !== undefined && item.ref !== null) byRef.set(String(item.ref), id);
+      });
+      return { byName, byRef };
+    };
   };
 
   const getTypeMap = stageGroup(
@@ -268,7 +277,7 @@ export async function importTasklogBundle(
   );
   const getStatusMap = stageGroup(
     statusesToCreate,
-    (s: { name: string; color?: string; is_closed?: unknown; hidden_on_board?: unknown }, i) =>
+    (s: { ref?: unknown; name: string; color?: string; is_closed?: unknown; hidden_on_board?: unknown }, i) =>
       db
         .prepare('INSERT INTO statuses (project_id, name, color, display_order, is_closed, hidden_on_board) VALUES (?, ?, ?, ?, ?, ?)')
         .bind(projectId, s.name, isValidHexColor(s.color) ? s.color : '#3E63DD', i + 1, s.is_closed ? 1 : 0, s.hidden_on_board ? 1 : 0),
@@ -276,7 +285,7 @@ export async function importTasklogBundle(
   );
   const getCategoryMap = stageGroup(
     categoriesToCreate,
-    (c: { name: string; color?: string; display_order?: unknown }) =>
+    (c: { ref?: unknown; name: string; color?: string; display_order?: unknown }) =>
       db
         .prepare('INSERT INTO categories (project_id, name, color, display_order) VALUES (?, ?, ?, ?)')
         .bind(
@@ -316,11 +325,11 @@ export async function importTasklogBundle(
   );
 
   const setupRes = await db.batch(setupStmts);
-  const typeMap = getTypeMap();
-  const statusMap = getStatusMap();
-  const categoryMap = getCategoryMap();
-  const milestoneMap = getMilestoneMap();
-  const customFieldIds = new Map<string, number>(Object.entries(getCustomFieldMap()));
+  const { byName: typeMap } = getTypeMap();
+  const { byName: statusMap, byRef: statusRefs } = getStatusMap();
+  const { byName: categoryMap, byRef: categoryRefs } = getCategoryMap();
+  const { byName: milestoneMap } = getMilestoneMap();
+  const customFieldIds = new Map<string, number>(Object.entries(getCustomFieldMap().byName));
 
   const customFieldValues = (raw: unknown) =>
     JSON.stringify(
@@ -367,9 +376,13 @@ export async function importTasklogBundle(
               (item.issue_type_name && typeMap[item.issue_type_name]) || defaultTypeId,
               String(item.summary || '(件名なし)'),
               String(item.description || ''),
-              (item.status_name && statusMap[item.status_name]) || defaultStatusId,
+              (item.status_ref != null && statusRefs.get(String(item.status_ref))) ||
+                (item.status_name && statusMap[item.status_name]) ||
+                defaultStatusId,
               Number(item.priority_id) || 3,
-              (item.category_name && categoryMap[item.category_name]) || null,
+              (item.category_ref != null && categoryRefs.get(String(item.category_ref))) ||
+                (item.category_name && categoryMap[item.category_name]) ||
+                null,
               (item.milestone_name && milestoneMap[item.milestone_name]) || null,
               linked(item.assignee_ref) ?? null,
               String(item.start_date || ''),
@@ -396,8 +409,17 @@ export async function importTasklogBundle(
     if (item.parent_issue_key) parentLinks.push({ issueId: newIssueId, parentKey: item.parent_issue_key });
 
     for (const cm of item.comments || []) {
-      const changeLog = Array.isArray(cm.change_log) ? cm.change_log : [];
-      if (!cm.content && changeLog.length === 0) continue;
+      const rawLog = Array.isArray(cm.change_log) ? cm.change_log : [];
+      if (!cm.content && rawLog.length === 0) continue;
+      const changeLog = rawLog.map((entry: unknown) => {
+        if (!entry || typeof entry !== 'object') return entry;
+        const e = entry as Record<string, unknown>;
+        if (e.field !== 'status_id') return entry;
+        const next = { ...e };
+        if (next.old_id != null && statusRefs.has(String(next.old_id))) next.old_id = statusRefs.get(String(next.old_id));
+        if (next.new_id != null && statusRefs.has(String(next.new_id))) next.new_id = statusRefs.get(String(next.new_id));
+        return next;
+      });
       const hasAuthorRef = cm.author_ref !== null && cm.author_ref !== undefined && String(cm.author_ref).trim() !== '';
       const authorId = (hasAuthorRef ? author(cm.author_ref) : cm.author ? byName.get(String(cm.author)) : undefined) ?? userId;
       followUpStmts.push(

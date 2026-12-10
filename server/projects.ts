@@ -169,3 +169,11 @@ export async function deleteProjectResource(
   await c.env.DB.prepare(`DELETE FROM ${table} WHERE ${idCol} = ? AND project_id = ?`).bind(Number(id), guard.project.id).run();
   return json({ ok: true });
 }
+
+// `.` and `..` are read as path steps in a page URL. Pages are looked up by name before id, so a guest's
+// digits-only name would answer for the page that has that id.
+export function wikiNameProblem(name: string, guest: boolean): string | null {
+  if (name === '.' || name === '..') return 'Wikiページ名に「.」「..」は使えません';
+  if (guest && /^\d+$/.test(name)) return 'ゲストユーザーは数字だけのWikiページ名を付けられません';
+  return null;
+}

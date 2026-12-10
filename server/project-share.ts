@@ -29,9 +29,6 @@ export async function linkCookie(token: string, passwordHash: string | null): Pr
   return `${COOKIE}=${token}.${await issueShareProof(token, passwordHash)}; HttpOnly; SameSite=Lax; Path=/api; Max-Age=${SHARE_COOKIE_MAX_AGE_SEC}`;
 }
 
-type LinkRow = Omit<AuthUser, 'role' | 'link'> &
-  Pick<ProjectShareLinkRow, 'project_id' | 'password_hash'> & { link_id: number; project_key: string };
-
 export async function linkGuest(c: CloudContext): Promise<AuthUser | Response | null> {
   const request = c.req.raw;
   const route = c.req.matchedRoutes.find((r) => r.method === request.method);
@@ -40,16 +37,16 @@ export async function linkGuest(c: CloudContext): Promise<AuthUser | Response | 
   const token = decodeShareToken(rawToken);
   if (!token) return null;
   const row = await c.env.DB.prepare(
-    `SELECT u.id, u.user_id, u.email, u.name, u.avatar_color, u.avatar_url, u.created_at,
-            l.id AS link_id, l.project_id, l.password_hash, p.project_key
-       FROM project_share_links l JOIN projects p ON p.id = l.project_id JOIN users u ON u.id = l.actor_id
-      WHERE l.token_hash = ?`
+    `SELECT l.id, l.project_id, l.password_hash, l.created_at, p.project_key
+       FROM project_share_links l JOIN projects p ON p.id = l.project_id WHERE l.token_hash = ?`
   )
     .bind(await sha256Hex(token))
-    .first<LinkRow>();
+    .first<Omit<ProjectShareLinkRow, 'token_hash' | 'created_by'> & { project_key: string }>();
   if (!row || !(await verifyShareProof(token, row.password_hash, issuedSec, hash))) return null;
   const used = await consumeRateLimit(c.env.DB, { key: `pshare:read:${clientRateKey(request)}`, limit: 600, windowSec: 60 });
   if (!used.allowed) return rateLimitError(used.retryAfterSec);
-  const { link_id: id, project_id, project_key, password_hash: _, ...actor } = row;
-  return { ...actor, role: 'guest', link: { id, project_id, project_key } };
+  const { id, project_id, project_key, created_at } = row;
+  // Id 0 is no user, so whatever is looked up by the reader's id finds nothing.
+  const reader = { id: 0, user_id: '', email: '', name: '共有リンク', avatar_color: '#495057', avatar_url: null, created_at };
+  return { ...reader, role: 'guest', link: { id, project_id, project_key } };
 }

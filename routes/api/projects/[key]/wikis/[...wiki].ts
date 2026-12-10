@@ -51,11 +51,6 @@ export const GET = defineHandler(async (c) => {
 
   const stmts: D1PreparedStatement[] = [
     env.DB.prepare(
-      `INSERT INTO recently_viewed (user_id, target_type, target_id, viewed_at)
-       VALUES (?, 'wiki', ?, ?)
-       ON CONFLICT(user_id, target_type, target_id) DO UPDATE SET viewed_at = excluded.viewed_at`
-    ).bind(user.id, wiki.id, nowSql()),
-    env.DB.prepare(
       `SELECT r.*, u.name as updated_by_name
          FROM wiki_revisions r LEFT JOIN users u ON u.id = r.updated_by
          WHERE r.wiki_id = ?1 AND (?2 = 0 OR r.version NOT IN (SELECT COALESCE(json_extract(content_json, '$.version'), 1) FROM activities
@@ -67,11 +62,20 @@ export const GET = defineHandler(async (c) => {
   ];
   if (wiki.created_by) stmts.push(env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(wiki.created_by));
   if (wiki.updated_by) stmts.push(env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(wiki.updated_by));
+  if (!user.link) {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO recently_viewed (user_id, target_type, target_id, viewed_at)
+         VALUES (?, 'wiki', ?, ?)
+         ON CONFLICT(user_id, target_type, target_id) DO UPDATE SET viewed_at = excluded.viewed_at`
+      ).bind(user.id, wiki.id, nowSql())
+    );
+  }
   const batchRes = await env.DB.batch(stmts);
-  const revs = batchRes[1].results as (WikiRevisionRow & { updated_by_name: string | null })[];
-  const attachments = batchRes[2].results as AttachmentRow[];
-  const starRow = batchRes[3].results[0] as { c: number } | undefined;
-  let idx = 4;
+  const revs = batchRes[0].results as (WikiRevisionRow & { updated_by_name: string | null })[];
+  const attachments = batchRes[1].results as AttachmentRow[];
+  const starRow = batchRes[2].results[0] as { c: number } | undefined;
+  let idx = 3;
   const creator = wiki.created_by ? (batchRes[idx++].results[0] as Pick<UserRow, 'name'> | undefined) : null;
   const updater = wiki.updated_by ? (batchRes[idx].results[0] as Pick<UserRow, 'name'> | undefined) : null;
   return json({

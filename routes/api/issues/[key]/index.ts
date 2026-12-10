@@ -158,13 +158,15 @@ export const GET = defineHandler(async (c) => {
         )
       ) - 1
     : -1;
-  stmts.push(
-    env.DB.prepare(
-      `INSERT INTO recently_viewed (user_id, target_type, target_id, viewed_at)
-       VALUES (?, 'issue', ?, ?)
-       ON CONFLICT(user_id, target_type, target_id) DO UPDATE SET viewed_at = excluded.viewed_at`
-    ).bind(user.id, issue.id, nowSql())
-  );
+  if (!user.link) {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO recently_viewed (user_id, target_type, target_id, viewed_at)
+         VALUES (?, 'issue', ?, ?)
+         ON CONFLICT(user_id, target_type, target_id) DO UPDATE SET viewed_at = excluded.viewed_at`
+      ).bind(user.id, issue.id, nowSql())
+    );
+  }
 
   const batchRes = await env.DB.batch(stmts);
   const detail = batchRes[0].results[0] as IssueDetail | undefined;

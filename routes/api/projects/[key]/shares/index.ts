@@ -32,24 +32,12 @@ export const POST = defineHandler(async (c) => {
   }
   const passwordHash = password === undefined ? null : await hashPassword(password);
   const token = randomHex(24);
-  const tokenHash = await sha256Hex(token);
-  const handle = `share-link-${tokenHash.slice(0, 16)}`;
-  // Suspended and omitted from project_members so nobody can sign in as it, assign it, or notify it.
-  const [, created] = await env.DB.batch<{ id: number; created_at: string }>([
-    env.DB.prepare(
-      `INSERT INTO users (user_id, email, name, password_hash, role, status, email_notifications, is_share_link)
-       VALUES (?, ?, '共有リンク', '', 'guest', 'suspended', 0, 1)`
-    ).bind(handle, `${handle}@share-link.invalid`),
-    env.DB.prepare(
-      `INSERT INTO project_share_links (project_id, token_hash, password_hash, actor_id, created_by)
-       VALUES (?, ?, ?, (SELECT id FROM users WHERE user_id = ?), ?) RETURNING id, created_at`
-    ).bind(project.id, tokenHash, passwordHash, handle, user.id),
-    env.DB.prepare(
-      `UPDATE users SET name = '共有リンク #' || (SELECT id FROM project_share_links WHERE token_hash = ?) WHERE user_id = ?`
-    ).bind(tokenHash, handle),
-  ]);
-  const { id, created_at } = created.results[0];
-  const link = { id, has_password: passwordHash !== null, created_by_name: user.name, created_at };
+  const created = await env.DB.prepare(
+    'INSERT INTO project_share_links (project_id, token_hash, password_hash, created_by) VALUES (?, ?, ?, ?) RETURNING id, created_at'
+  )
+    .bind(project.id, await sha256Hex(token), passwordHash, user.id)
+    .first<{ id: number; created_at: string }>();
+  const link = { ...created!, has_password: passwordHash !== null, created_by_name: user.name };
   const sharePath = `#/share/project/${token}`;
   return json({ link, token, share_path: sharePath, share_url: `${url.origin}/${sharePath}` }, 201);
 });

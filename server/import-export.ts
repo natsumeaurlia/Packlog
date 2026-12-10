@@ -2,7 +2,7 @@ import { DEFAULT_ISSUE_TYPES, DEFAULT_STATUSES } from './db.ts';
 import { isValidHexColor, nowSql, sanitizeProjectKey } from './http.ts';
 import type { AuthUser, RequestBody, UserRole, UserRow } from './types.ts';
 import { DEFAULT_THEME, isThemeId } from './themes.ts';
-import { AVATAR_COLORS, IS_PERSON, validEmail } from './users.ts';
+import { AVATAR_COLORS, validEmail } from './users.ts';
 
 export interface ImportedProject {
   project: { id: number; project_key: string; name: string };
@@ -232,7 +232,7 @@ export async function importTasklogBundle(
         db
           .prepare(
             `INSERT OR IGNORE INTO project_members (project_id, user_id, role, pinned)
-               SELECT ?, id, CASE WHEN role = 'guest' AND ? = 'admin' THEN 'member' ELSE ? END, 0 FROM users WHERE id = ? AND ${IS_PERSON}`
+               SELECT ?, id, CASE WHEN role = 'guest' AND ? = 'admin' THEN 'member' ELSE ? END, 0 FROM users WHERE id = ?`
           )
           .bind(projectId, projRole, projRole, memberId),
       ];

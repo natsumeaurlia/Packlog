@@ -4,7 +4,7 @@ import { requireAuth, requireAdmin, hashPassword, passwordPolicyError } from '#s
 import { apiContext } from '#server/context.ts';
 import { describeMailResult } from '#server/email.ts';
 import { json, error, isValidHexColor, parseBody } from '#server/http.ts';
-import { AVATAR_COLORS, IS_PERSON, validEmail } from '#server/users.ts';
+import { AVATAR_COLORS, validEmail } from '#server/users.ts';
 import type { UserRow } from '#server/types.ts';
 
 type UserListItem = Pick<UserRow, 'id' | 'user_id' | 'email' | 'name' | 'role' | 'avatar_color' | 'avatar_url' | 'created_at'>;
@@ -22,7 +22,7 @@ export const GET = defineHandler(async (c) => {
   if (denied) return denied;
   const { results } = await env.DB.prepare(
     `SELECT id, user_id, email, name, role, avatar_color, avatar_url, created_at, mfa_enabled_at IS NOT NULL AS two_step
-       FROM users WHERE status = ? AND ${IS_PERSON} ORDER BY id ASC`
+       FROM users WHERE status = ? ORDER BY id ASC`
   )
     .bind(status)
     .all<UserListItem & { two_step: number }>();

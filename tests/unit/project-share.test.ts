@@ -53,8 +53,7 @@ async function setup() {
     const headers = { Cookie: String(opened.headers.get('Set-Cookie')).split(';')[0], Origin: ORIGIN, 'CF-Connecting-IP': ip };
     const call = (method: string, url: string, payload?: unknown, extra: Record<string, string> = {}) =>
       app.request(url, { method, headers: { ...headers, ...extra }, body: payload });
-    const actor = one<{ actor_id: number }>('SELECT actor_id FROM project_share_links WHERE id = ?', made.data.link.id).actor_id;
-    return { ...made.data, actor, open, opened, headers, call };
+    return { ...made.data, open, opened, headers, call };
   }
 
   async function content() {
@@ -180,6 +179,9 @@ describe('project share links', () => {
       INSERT INTO activities (project_id, type, issue_id, comment_id, content_json) SELECT i.project_id, 2, i.id, c.id, json_object('comment', c.content, 'via', 'github')
         FROM issue_comments c JOIN issues i ON i.id = c.issue_id WHERE c.content LIKE '%hidden-branch';
     `);
+    const task1 = w.one<{ id: number }>("SELECT id FROM issues WHERE issue_key = 'TASK-1'").id;
+    await w.adminCall('POST', '/api/issues/TASK-1/comments', { content: 'a public comment' });
+    await w.adminCall('POST', '/api/projects/TASK/files/upload', { filename: 'spec.txt', content_base64: 'eA==', issue_id: task1 });
     const view = await w.link();
     const paths: Record<string, string> = {
       'GET /api/bootstrap': '/api/bootstrap',
@@ -196,6 +198,11 @@ describe('project share links', () => {
       'GET /api/attachments/:id/download': `/api/attachments/${ids.TASKfile}/download`,
     };
     assert.deepEqual(Object.keys(paths), [...LINK_ROUTES]);
+    const tables = (
+      w.sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'rate_limits'").all() as { name: string }[]
+    ).map(({ name }) => name);
+    const rows = () => Object.fromEntries(tables.map((table) => [table, w.count(`FROM "${table}"`)]));
+    const before = rows();
     for (const [route, url] of Object.entries(paths)) {
       const res = await view.call('GET', url);
       assert.equal(res.status, 200, route);
@@ -204,6 +211,7 @@ describe('project share links', () => {
         assert.ok(!text.includes(needle), `${route} shows ${needle}`);
       }
     }
+    assert.deepEqual(rows(), before, 'a view writes nothing');
     const meta = (await view.call('GET', '/api/projects/TASK')).data;
     assert.deepEqual([...new Set(meta.members.map((m: { email: string }) => m.email))], ['']);
     assert.deepEqual(meta.githubRepos, []);
@@ -451,8 +459,6 @@ describe('project share links', () => {
     } finally {
       setSystemTime();
     }
-    assert.equal((await w.adminCall('DELETE', `/api/org/users/${view.actor}`)).status, 404);
-    assert.equal(w.count('FROM project_share_links WHERE id = ?', view.link.id), 1);
     assert.equal((await w.adminCall('DELETE', `/api/projects/TASK/shares/${view.link.id}`)).status, 200);
     assert.equal((await view.call('GET', '/api/projects/TASK')).status, 401);
 
@@ -580,47 +586,11 @@ describe('project share links', () => {
     assert.equal((await create({})).status, 201);
   });
 
-  it('keeps the row behind a link out of the lists and tools for people', async () => {
-    const w = await setup();
-    const link = await w.link();
-    const linkRow = w.one<{ user_id: string; email: string }>('SELECT user_id, email FROM users WHERE id = ?', link.actor);
-    const suspended = (await w.adminCall('GET', '/api/users?status=suspended')).data.users;
-    assert.ok(!suspended.some((u: { id: number }) => u.id === link.actor));
-    for (const body of [{ status: 'active' }, { role: 'member' }]) {
-      assert.equal((await w.adminCall('PATCH', `/api/org/users/${link.actor}`, body)).status, 404, JSON.stringify(body));
-    }
-    assert.equal(w.one("SELECT status || ' ' || role AS v FROM users WHERE id = ?", link.actor).v, 'suspended guest');
-    assert.equal((await w.adminCall('POST', '/api/projects/WEB/members', { user_id: link.actor })).status, 404);
-
-    const bundle = (await w.adminCall('GET', '/api/projects/TASK/export/json')).data;
-    assert.ok(!bundle.users.some((u: { email: string }) => u.email === linkRow.email));
-    const copy = { ...bundle, project: { ...bundle.project, key: 'COPY', project_key: 'COPY' } };
-    copy.users = [{ ref: String(link.actor), name: 'x', email: linkRow.email, role: 'member', project_role: 'member' }];
-    assert.equal((await w.adminCall('POST', '/api/migration/json/import', copy)).status, 201);
-    assert.equal(w.count('FROM project_members WHERE user_id = ?', link.actor), 0);
-
-    const adminSession = { Cookie: sessionCookieFor(w.sqlite, userIdOf(w.sqlite, 'admin')), Origin: ORIGIN };
-    const scim = {
-      Authorization: `Bearer ${(await w.app.request('/api/org/scim-token', { method: 'POST', headers: adminSession })).data.token}`,
-    };
-    const list = await w.app.request('/api/scim/v2/Users?count=200', { headers: scim });
-    const listed = typeof list.data === 'string' ? JSON.parse(list.data) : list.data;
-    assert.equal(listed.totalResults, w.count('FROM users WHERE id != ?', link.actor));
-    assert.ok(!JSON.stringify(listed.Resources).includes(linkRow.email));
-    for (const method of ['GET', 'DELETE']) {
-      assert.equal((await w.app.request(`/api/scim/v2/Users/${link.actor}`, { method, headers: scim })).status, 404, method);
-    }
-    const login = await w.app.request('/api/auth/login', {
-      method: 'POST',
-      headers: { Origin: ORIGIN },
-      body: { email: linkRow.user_id, password: 'x' },
-    });
-    assert.equal(login.status, 401);
-  });
-
   it('lets only project admins create, list and delete links', async () => {
     const w = await setup();
+    const people = w.count('FROM users');
     const made = await w.link();
+    assert.equal(w.count('FROM users'), people);
     assert.deepEqual({ ...made.link, created_at: '' }, { id: 1, has_password: false, created_by_name: '山田 太郎', created_at: '' });
     assert.match(made.share_path, /^#\/share\/project\/[0-9a-f]{48}$/);
     assert.equal(w.count('FROM project_share_links WHERE token_hash = ?', made.token), 0);

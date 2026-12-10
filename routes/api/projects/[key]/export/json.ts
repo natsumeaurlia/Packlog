@@ -4,7 +4,6 @@ import { safeJsonParse } from '#server/http.ts';
 import { isGuestRole, requireProject } from '#server/projects.ts';
 import type { BundleUser } from '#server/import-export.ts';
 import type { CustomFieldRow, IssueCommentRow, IssueRow, UserRole, UserRow, WikiRow } from '#server/types.ts';
-import { IS_PERSON } from '#server/users.ts';
 
 type ExportedIssue = Pick<
   IssueRow,
@@ -99,7 +98,7 @@ export const GET = defineHandler(async (c) => {
       : await env.DB.prepare(
           `SELECT u.id, u.name, u.email, u.role, COALESCE(pm.role, 'member') AS project_role FROM users u
              LEFT JOIN project_members pm ON pm.user_id = u.id AND pm.project_id = ?
-             WHERE u.id IN (SELECT value FROM json_each(?)) AND u.${IS_PERSON}`
+             WHERE u.id IN (SELECT value FROM json_each(?))`
         )
           .bind(project.id, JSON.stringify([...userIdSet]))
           .all<Pick<UserRow, 'id' | 'name' | 'email' | 'role'> & { project_role: UserRole }>();

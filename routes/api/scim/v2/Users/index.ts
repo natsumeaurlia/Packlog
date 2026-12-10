@@ -11,7 +11,6 @@ import {
   userResource,
 } from '#server/scim.ts';
 import type { ScimUser } from '#server/scim.ts';
-import { IS_PERSON } from '#server/users.ts';
 
 const MAX_PAGE = 200;
 
@@ -41,7 +40,7 @@ export const GET = defineHandler(async (c) => {
 
   const startIndex = positiveInt(url.searchParams.get('startIndex'), 1);
   const count = Math.min(positiveInt(url.searchParams.get('count'), 100), MAX_PAGE);
-  const where = `WHERE ${IS_PERSON}${userName === null ? '' : ' AND LOWER(email) = ?'}`;
+  const where = userName === null ? '' : 'WHERE LOWER(email) = ?';
   const params = userName === null ? [] : [userName.toLowerCase()];
   const [totalRes, usersRes] = await env.DB.batch([
     env.DB.prepare(`SELECT COUNT(*) AS c FROM users ${where}`).bind(...params),

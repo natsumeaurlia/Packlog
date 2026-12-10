@@ -3,7 +3,7 @@ import { recordAuditLog } from './audit.ts';
 import { hashPassword, randomHex, sha256Hex } from './auth.ts';
 import { apiContext } from './context.ts';
 import { nowSql } from './http.ts';
-import { AVATAR_COLORS, IS_PERSON, deleteUserRow, validEmail } from './users.ts';
+import { AVATAR_COLORS, deleteUserRow, validEmail } from './users.ts';
 import type { OrgSettingsRow, UserRow, UserStatus } from './types.ts';
 
 // SCIM 2.0 (RFC 7643 / 7644) user provisioning for identity providers such as Okta and Microsoft Entra ID.
@@ -145,9 +145,7 @@ function changedName(changes: UserChanges): string | undefined {
 }
 
 export async function findUser(db: D1Database, id: string): Promise<ScimUser | null> {
-  return /^\d+$/.test(id)
-    ? db.prepare(`SELECT ${SCIM_USER_COLUMNS} FROM users WHERE id = ? AND ${IS_PERSON}`).bind(Number(id)).first<ScimUser>()
-    : null;
+  return /^\d+$/.test(id) ? db.prepare(`SELECT ${SCIM_USER_COLUMNS} FROM users WHERE id = ?`).bind(Number(id)).first<ScimUser>() : null;
 }
 
 async function emailTaken(db: D1Database, email: string, exceptId = 0): Promise<boolean> {

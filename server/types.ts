@@ -228,7 +228,6 @@ export interface ProjectShareLinkRow {
   project_id: number;
   token_hash: string;
   password_hash: string | null;
-  actor_id: number;
   created_by: number | null;
   created_at: string;
 }

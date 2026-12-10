@@ -296,16 +296,31 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
     assert.ok(mappedEntry.old_id !== stOpen.data.status.id && mappedEntry.new_id !== stHide.data.status.id);
     assert.deepEqual(['old_id' in unmappedEntry, 'new_id' in unmappedEntry], [false, false]);
 
-    // A bundle without refs accepts `__proto__` category name cleanly.
+    // A bundle without refs accepts `__proto__` category name, and mixed change_log arrays survive subsequent status renames.
     const protoImport = await call('POST', '/api/migration/json/import', {
       project: { project_key: 'PROTO', name: 'Proto' },
       categories: [{ name: '__proto__' }],
-      issues: [{ key_id: 1, summary: 'P', category_name: '__proto__' }],
+      issues: [
+        {
+          key_id: 1,
+          summary: 'P',
+          category_name: '__proto__',
+          comments: [{ content: '', change_log: ['free text', true, { field: 'status_id', old: '未対応', new: '完了' }] }],
+        },
+      ],
     });
     assert.equal(protoImport.status, 201);
-    assert.equal(
-      (await call('GET', `/api/projects/${protoImport.data.project.project_key}/issues`)).data.issues[0].category_name,
-      '__proto__'
+    const pKey = protoImport.data.project.project_key;
+    assert.equal((await call('GET', `/api/projects/${pKey}/issues`)).data.issues[0].category_name, '__proto__');
+    const pDoneId = (await call('GET', `/api/projects/${pKey}`)).data.statuses.find((s: { name: string }) => s.name === '完了').id;
+    assert.equal((await call('PATCH', `/api/projects/${pKey}/statuses/${pDoneId}`, { name: 'Closed' })).status, 200);
+    const mixedLog = JSON.parse(
+      (
+        sqlite
+          .prepare('SELECT cm.change_log_json FROM issue_comments cm JOIN issues i ON i.id = cm.issue_id WHERE i.project_id = ?')
+          .get(protoImport.data.project.id) as { change_log_json: string }
+      ).change_log_json
     );
+    assert.deepEqual([mixedLog[0], mixedLog[1], mixedLog[2].new_id], ['free text', true, pDoneId]);
   });
 });

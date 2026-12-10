@@ -245,7 +245,7 @@ const BACKFILL_STATUS_HISTORY_SQL = `UPDATE issue_comments
 SET change_log_json = (
   SELECT json_group_array(
     CASE
-      WHEN json_extract(j.value, '$.field') = 'status_id'
+      WHEN CASE WHEN j.type = 'object' THEN json_extract(j.value, '$.field') END = 'status_id'
         THEN json_set(
           j.value,
           '$.old_id', COALESCE(
@@ -257,7 +257,10 @@ SET change_log_json = (
             (SELECT s.id FROM statuses s WHERE s.project_id = ?1 AND s.name = json_extract(j.value, '$.new') ORDER BY s.id LIMIT 1)
           )
         )
-      ELSE json(j.value)
+      WHEN j.type IN ('object', 'array') THEN json(j.value)
+      WHEN j.type = 'true' THEN json('true')
+      WHEN j.type = 'false' THEN json('false')
+      ELSE j.value
     END
   )
   FROM json_each(issue_comments.change_log_json) j
@@ -265,10 +268,14 @@ SET change_log_json = (
 WHERE issue_id IN (SELECT id FROM issues WHERE project_id = ?1)
   AND change_log_json LIKE '%"status_id"%'
   AND json_valid(change_log_json)
+  AND json_type(change_log_json) = 'array'
   AND EXISTS (
     SELECT 1 FROM json_each(issue_comments.change_log_json) e
-    WHERE json_extract(e.value, '$.field') = 'status_id'
-      AND (json_type(e.value, '$.old_id') IS NULL OR json_type(e.value, '$.new_id') IS NULL)
+    WHERE CASE WHEN e.type = 'object' THEN json_extract(e.value, '$.field') END = 'status_id'
+      AND (
+        CASE WHEN e.type = 'object' THEN json_type(e.value, '$.old_id') END IS NULL
+        OR CASE WHEN e.type = 'object' THEN json_type(e.value, '$.new_id') END IS NULL
+      )
   )`;
 
 export async function updateProjectResource(

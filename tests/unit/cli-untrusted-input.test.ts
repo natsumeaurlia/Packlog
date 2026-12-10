@@ -16,11 +16,13 @@ describe('CLI and MCP requests', () => {
   const op = (tool: string) => OPERATIONS.find((candidate) => candidate.tool === tool)!;
 
   it('refuse "." and ".." as a path parameter, so wikis/.. never reaches the project', async () => {
-    for (const wiki of ['..', '.', '%2e%2E', ' .. ']) {
+    for (const wiki of ['..', '.']) {
       await assert.rejects(buildRequest(op('delete_wiki'), { project: 'TASK', wiki }, noTransport), /「.」「..」/);
     }
-    const ok = await buildRequest(op('delete_wiki'), { project: 'TASK', wiki: '..memo' }, noTransport);
-    assert.equal(ok.path, '/api/projects/TASK/wikis/..memo');
+    const pathOf = async (wiki: string) => (await buildRequest(op('delete_wiki'), { project: 'TASK', wiki }, noTransport)).path;
+    assert.equal(await pathOf('..memo'), '/api/projects/TASK/wikis/..memo');
+    assert.equal(await pathOf('%2e%2E'), '/api/projects/TASK/wikis/%252e%252E');
+    assert.equal(await pathOf(' .. '), '/api/projects/TASK/wikis/%20..%20');
   });
 
   it('send the API key to the configured server only', async () => {

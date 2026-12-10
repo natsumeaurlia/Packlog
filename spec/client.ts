@@ -263,8 +263,8 @@ export async function buildRequest(op: Operation, args: Readonly<Record<string, 
     if (given === undefined) continue;
     const value = field.lookup ? await lookUp(given, name, field, field.lookup, resolver) : coerce(given, field, name);
     if (where === 'path') {
-      // A URL reads `.` and `..` (also written `%2E`) as steps up the path, so `wikis/..` would reach the project itself.
-      if (/^(\.|%2e){1,2}$/i.test(String(value).trim())) throw new UsageError(`${name} に「.」「..」は指定できません`);
+      // encodeURIComponent leaves `.` and `..` as they are, and a URL reads them as steps up: `wikis/..` is the project.
+      if (value === '.' || value === '..') throw new UsageError(`${name} に「.」「..」は指定できません`);
       path = path.replace(`{${key}}`, encodeURIComponent(String(value)));
     } else if (where === 'query') query[key] = Array.isArray(value) ? value.join(',') : String(value);
     else body[key] = value;

@@ -87,10 +87,10 @@ function failedAuthentication(results: string[], senderDomain: string): boolean 
     const parts = value.split(';').map((part) => part.trim());
     const says = (verdict: RegExp) => parts.some((part) => verdict.test(part));
     const signedBySender = parts.some((part) => {
-      const signer = /^dkim=pass\b.*\bheader\.d=(\S+)/i.exec(part)?.[1].toLowerCase().replace(/\.$/, '');
+      const signer = /^dkim\s*=\s*pass\b.*\bheader\.d\s*=\s*(\S+)/i.exec(part)?.[1].toLowerCase().replace(/\.$/, '');
       return signer !== undefined && (senderDomain === signer || senderDomain.endsWith(`.${signer}`));
     });
-    return says(/^dmarc=fail\b/i) || (says(/^spf=(soft)?fail\b/i) && !signedBySender);
+    return says(/^dmarc\s*=\s*fail\b/i) || (says(/^spf\s*=\s*(soft)?fail\b/i) && !signedBySender);
   });
 }
 

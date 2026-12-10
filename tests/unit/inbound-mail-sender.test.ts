@@ -62,6 +62,8 @@ describe('inbound mail sender checks', () => {
       )
     );
     await send(rawMail(SATO, ['Authentication-Results: mx.example; spf=fail smtp.mailfrom=tasklog.example'], 'spf failed'));
+    // RFC 8601 lets a result put spaces around its `=`.
+    await send(rawMail(SATO, ['Authentication-Results: mx.example; spf = fail smtp.mailfrom=tasklog.example'], 'spaced spf failed'));
     // A DKIM pass of another domain, or one in a header of its own, does not excuse the platform's SPF failure.
     await send(
       rawMail(
@@ -74,7 +76,7 @@ describe('inbound mail sender checks', () => {
       )
     );
     assert.equal(issues(), before);
-    assert.deepEqual(harness.rejects, [refusal, refusal, refusal, refusal]);
+    assert.deepEqual(harness.rejects, Array(5).fill(refusal));
 
     await send(
       rawMail(
@@ -83,7 +85,10 @@ describe('inbound mail sender checks', () => {
         'signed'
       )
     );
-    assert.equal(issues(), before + 1);
+    await send(
+      rawMail(SATO, ['Authentication-Results: mx.example; spf = softfail; dkim = pass header.d = tasklog.example'], 'spaced signed')
+    );
+    assert.equal(issues(), before + 2);
   });
 
   it('stops one member at 60 mails an hour', async () => {

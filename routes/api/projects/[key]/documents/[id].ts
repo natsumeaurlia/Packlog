@@ -1,6 +1,6 @@
 import { defineHandler } from 'void';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
-import { hasOthersBelow, parentProblem } from '#server/documents.ts';
+import { deleteAsGuest, parentProblem } from '#server/documents.ts';
 import { conflict, error, json, nextUpdatedAt, parseBody } from '#server/http.ts';
 import { pruneProjectDocumentSearchIndex, upsertSearchIndex } from '#server/jp-search.ts';
 import { projectFallback, requireProject } from '#server/projects.ts';
@@ -112,11 +112,11 @@ export const DELETE = defineHandler(async (c) => {
   if (user.role === 'guest' && existing.created_by !== user.id) {
     return error('ゲストは他のメンバーが作成したドキュメントを削除できません', 403);
   }
-  if (user.role === 'guest' && (await hasOthersBelow(env.DB, docId, user.id))) {
+  if (user.role !== 'guest') {
+    await env.DB.prepare('DELETE FROM documents WHERE id = ? AND project_id = ?').bind(docId, project.id).run();
+  } else if (!(await deleteAsGuest(env.DB, docId, user.id))) {
     return error('配下に他のメンバーが作成したドキュメントがあるため、ゲストは削除できません', 403);
   }
-
-  await env.DB.prepare('DELETE FROM documents WHERE id = ? AND project_id = ?').bind(docId, project.id).run();
   await pruneProjectDocumentSearchIndex(env.DB, project.id);
   return json({ ok: true });
 });

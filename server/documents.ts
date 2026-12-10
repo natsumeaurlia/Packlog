@@ -1,14 +1,16 @@
-// Deleting a document deletes everything below it (ON DELETE CASCADE).
-export async function hasOthersBelow(db: D1Database, docId: number, userId: number): Promise<boolean> {
-  const row = await db
+// Deleting a document deletes everything below it (ON DELETE CASCADE). The check is part of the DELETE, so nothing
+// can move under the document in between. False when something below is someone else's.
+export async function deleteAsGuest(db: D1Database, docId: number, userId: number): Promise<boolean> {
+  const { meta } = await db
     .prepare(
-      `WITH RECURSIVE below(id, created_by) AS (SELECT id, created_by FROM documents WHERE parent_id = ?1
-         UNION SELECT d.id, d.created_by FROM documents d JOIN below b ON d.parent_id = b.id)
-       SELECT EXISTS (SELECT 1 FROM below WHERE created_by IS NOT ?2) AS found`
+      `DELETE FROM documents WHERE id = ?1 AND NOT EXISTS (
+         WITH RECURSIVE below(id, created_by) AS (SELECT id, created_by FROM documents WHERE parent_id = ?1
+           UNION SELECT d.id, d.created_by FROM documents d JOIN below b ON d.parent_id = b.id)
+         SELECT 1 FROM below WHERE created_by IS NOT ?2)`
     )
     .bind(docId, userId)
-    .first<{ found: number }>();
-  return Boolean(row?.found);
+    .run();
+  return meta.changes > 0;
 }
 
 // A parent must be in the project, and not the document or one below it, which would cut the branch off the tree.

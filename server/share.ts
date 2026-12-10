@@ -1,6 +1,7 @@
 import { randomHex, sha256Hex } from './auth.ts';
 import { notifyUsersAndEmail, recordActivity } from './db.ts';
 import type { BackgroundContext } from './db.ts';
+import { sanitizeDisplayName } from './email.ts';
 import { error, json, nowSql } from './http.ts';
 import { PRIORITY_MAP } from './issues.ts';
 import { reindexIssue } from './jp-search.ts';
@@ -227,7 +228,9 @@ function shareNotFound(): Response {
 }
 
 function validateAuthorName(raw: unknown): { value: string; problem: null } | { value: null; problem: Response } {
-  const authorName = String(raw || '').trim();
+  const authorName = String(raw || '')
+    .replace(/\p{Cc}+/gu, ' ')
+    .trim();
   if (!authorName) return { value: null, problem: error('お名前を入力してください', 400, 'INVALID_INPUT') };
   if (authorName.length > AUTHOR_NAME_MAX) {
     return { value: null, problem: error(`お名前は${AUTHOR_NAME_MAX}文字以内で入力してください`, 400, 'INVALID_INPUT') };
@@ -281,7 +284,8 @@ async function notifyShareStakeholders(
 
   await notifyUsersAndEmail(env, ctx, {
     userIds: notifyIds,
-    sender: { id: null, name: `${authorName} (外部共有)` },
+    // The mail cuts a name at 60 characters, so the guest's name is cut first and the mark always stays.
+    sender: { id: null, name: `${sanitizeDisplayName(authorName, 53)} (外部共有)` },
     origin,
     projectId: link.project_id,
     issueId: link.issue_id,

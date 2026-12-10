@@ -21,6 +21,10 @@ export async function projectRole(db: D1Database, user: AuthUser, projectId: num
   return user.role === 'guest' ? 'member' : row.role;
 }
 
+// Every project page loads its milestones and categories whole, and any member can add to them.
+export const MAX_NAME_LENGTH = 100;
+export const MAX_LIST_ROWS_PER_PROJECT = 300;
+
 /** Parses a boolean flag from JSON or form payloads (`true`, `1`, `'1'`, `'true'`). */
 export function parseBoolFlag(value: unknown): boolean {
   if (typeof value === 'boolean') return value;

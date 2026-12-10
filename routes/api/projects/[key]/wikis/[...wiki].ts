@@ -59,7 +59,7 @@ export const GET = defineHandler(async (c) => {
       `SELECT r.*, u.name as updated_by_name
          FROM wiki_revisions r LEFT JOIN users u ON u.id = r.updated_by
          WHERE r.wiki_id = ?1 AND (?2 = 0 OR r.version NOT IN (SELECT COALESCE(json_extract(content_json, '$.version'), 1) FROM activities
-           WHERE project_id = ?3 AND wiki_id = ?1 AND type IN (5, 6) AND json_extract(content_json, '$.is_internal') = 1))
+           WHERE project_id = ?3 AND wiki_id = ?1 AND type IN (5, 6) AND CASE WHEN json_valid(content_json) THEN json_extract(content_json, '$.is_internal') END = 1))
          ORDER BY r.version DESC LIMIT 30`
     ).bind(wiki.id, Number(isGuestRole(user, role)), project.id),
     env.DB.prepare('SELECT * FROM attachments WHERE wiki_id = ? ORDER BY created_at DESC').bind(wiki.id),

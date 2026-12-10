@@ -1,5 +1,5 @@
 import { defineHandler } from 'void';
-import { callCloudflareOrExternalLLM, handleLlmFailure } from '#server/ai.ts';
+import { callCloudflareOrExternalLLM, handleLlmFailure, spendAiRequest } from '#server/ai.ts';
 import { recordAuditLog } from '#server/audit.ts';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
@@ -36,6 +36,8 @@ export const POST = defineHandler(async (c) => {
     .first<SummarizedIssue>();
   const role = issue ? await projectRole(env.DB, user, issue.project_id) : null;
   if (!issue || !role) return error('課題が見つかりません', 404);
+  const spent = await spendAiRequest(env.DB, user.id);
+  if (spent) return spent;
   const commentFilter = isGuestRole(user, role) ? 'AND cm.is_internal = 0' : '';
 
   const [commentsRes, orgRes] = await env.DB.batch([

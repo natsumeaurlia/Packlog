@@ -1,5 +1,5 @@
 import { defineHandler } from 'void';
-import { callCloudflareOrExternalLLM, handleLlmFailure } from '#server/ai.ts';
+import { callCloudflareOrExternalLLM, handleLlmFailure, spendAiRequest } from '#server/ai.ts';
 import { recordAuditLog } from '#server/audit.ts';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
@@ -20,6 +20,7 @@ const MAX_ISSUES = 60;
 const MAX_WIKIS = 10;
 /** Earlier turns of the conversation sent back to the model, newest last. */
 const MAX_HISTORY = 6;
+const MAX_MESSAGE_LENGTH = 4_000;
 
 const withTime = (date: string | null, time: string) => (date ? `${date}${time ? ` ${time}` : ''}` : '-');
 
@@ -31,6 +32,7 @@ export const POST = defineHandler(async (c) => {
   const message = String(body.message || '').trim();
   const projectKey = body.projectKey || '';
   if (!message) return error('質問内容を入力してください', 400);
+  if (message.length > MAX_MESSAGE_LENGTH) return error(`質問は${MAX_MESSAGE_LENGTH}文字までです`, 400);
   const history = (Array.isArray(body.history) ? body.history : [])
     .filter((m: { role?: unknown; content?: unknown }) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
     .slice(-MAX_HISTORY)
@@ -41,6 +43,8 @@ export const POST = defineHandler(async (c) => {
     project = await getProjectByKeyOrId(env.DB, projectKey);
     if (!project || !(await projectRole(env.DB, user, project.id))) return error('プロジェクトが見つかりません', 404);
   }
+  const spent = await spendAiRequest(env.DB, user.id);
+  if (spent) return spent;
 
   const visible = visibleProjects(user, 'i.project_id');
   const whereProj = project ? 'WHERE i.project_id = ?' : `WHERE ${visible.sql}`;

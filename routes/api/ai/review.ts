@@ -1,5 +1,5 @@
 import { defineHandler } from 'void';
-import { callCloudflareOrExternalLLM, handleLlmFailure } from '#server/ai.ts';
+import { callCloudflareOrExternalLLM, handleLlmFailure, spendAiRequest } from '#server/ai.ts';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
@@ -11,16 +11,20 @@ const TARGET_LABELS: Partial<Record<string, string>> = {
   wiki: 'Wikiページ',
   document: 'ドキュメント',
 };
+const MAX_TEXT_LENGTH = 50_000;
 
 export const POST = defineHandler(async (c) => {
   const { request, env } = apiContext(c);
-  const { denied } = requireAuth(c.get('currentUser'));
+  const { denied, user } = requireAuth(c.get('currentUser'));
   if (denied) return denied;
   const body = await parseBody(request);
   const text = String(body.text || '').trim();
   const targetLabel = TARGET_LABELS[String(body.target || 'comment')];
   if (!targetLabel) return error('レビュー対象の種類が不正です', 400);
   if (!text) return error('レビュー対象の文章を入力してください', 400);
+  if (text.length > MAX_TEXT_LENGTH) return error(`レビューできる文章は${MAX_TEXT_LENGTH}文字までです`, 400);
+  const spent = await spendAiRequest(env.DB, user.id);
+  if (spent) return spent;
 
   const org = await env.DB.prepare('SELECT * FROM org_settings WHERE id = 1').first<OrgSettingsRow>();
   const llm = await callCloudflareOrExternalLLM(

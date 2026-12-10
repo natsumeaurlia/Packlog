@@ -52,10 +52,12 @@ function issueCategoryIds(issue: ApiData): number[] {
   return issue?.category_id != null ? [Number(issue.category_id)] : [];
 }
 
-/** The categories of a saved draft. A draft written while the form held a single category keeps it in `category_id`. */
-function draftCategoryIds(draft: IssueFormDraft & { category_id?: unknown }, fallback: number[]): number[] {
-  if (Array.isArray(draft.category_ids)) return draft.category_ids.map(Number);
-  if (typeof draft.category_id === 'string') return draft.category_id ? [Number(draft.category_id)] : [];
+function draftCategoryIds(draft: IssueFormDraft & { category_id?: unknown }, fallback: number[], validIds: Set<number>): number[] {
+  if (Array.isArray(draft.category_ids)) return draft.category_ids.map(Number).filter((id) => validIds.has(id));
+  if (typeof draft.category_id === 'string') {
+    const n = draft.category_id ? Number(draft.category_id) : 0;
+    return n && validIds.has(n) ? [n] : [];
+  }
   return fallback;
 }
 
@@ -94,7 +96,7 @@ function isIssueDraftDirty(current: Required<IssueFormDraft>, base: Required<Iss
 }
 
 export async function renderIssueForm(container: HTMLElement, projectKey: string, editIssueKey: string | null = null) {
-  const meta = state.projectMeta;
+  let meta = state.projectMeta;
   const userId = state.user?.id;
   let existing: ApiData = null;
   let existingParent: ApiData = null;
@@ -154,12 +156,13 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
 
   const savedDraft = await draftStore.load<IssueFormDraft>(userId, draftScope);
   if (savedDraft) {
+    const validCatIds = new Set<number>(meta.categories.map((c: ApiData) => Number(c.id)));
     const merged: Required<IssueFormDraft> = {
       ...baseValues,
       ...savedDraft.data,
       assignee_ids: Array.isArray(savedDraft.data.assignee_ids) ? savedDraft.data.assignee_ids : baseValues.assignee_ids,
       reviewer_ids: Array.isArray(savedDraft.data.reviewer_ids) ? savedDraft.data.reviewer_ids : baseValues.reviewer_ids,
-      category_ids: draftCategoryIds(savedDraft.data, baseValues.category_ids),
+      category_ids: draftCategoryIds(savedDraft.data, baseValues.category_ids, validCatIds),
       related_issue_keys: Array.isArray(savedDraft.data.related_issue_keys)
         ? savedDraft.data.related_issue_keys
         : baseValues.related_issue_keys,
@@ -235,7 +238,11 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
   async function resetToLatestServer(): Promise<void> {
     draftSession?.dispose();
     await draftStore.clear(userId, draftScope);
-    await fetchExisting();
+    const [, freshMeta] = await Promise.all([fetchExisting(), api(`/api/projects/${encodeURIComponent(projectKey)}`)]);
+    if (freshMeta) {
+      state.projectMeta = freshMeta;
+      meta = freshMeta;
+    }
     restoredDraft = null;
     serverChangedSinceDraft = false;
     lockUpdatedAt = existing?.updated_at;
@@ -749,7 +756,8 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
     const catExtra = container.querySelector<HTMLElement>('#form-cat-extra')!;
     const renderExtraCategories = () => {
       const primaryId = Number(catSel.value) || 0;
-      extraCategoryIds = extraCategoryIds.filter((id) => id !== primaryId);
+      const validIds = new Set<number>(meta.categories.map((c: ApiData) => Number(c.id)));
+      extraCategoryIds = extraCategoryIds.filter((id) => id !== primaryId && validIds.has(id));
       catExtra.innerHTML = extraCategoriesHtml(primaryId);
       catExtra.querySelector<HTMLElement>('#form-cat-more')?.addEventListener('click', () => {
         extraCategoriesOpen = true;

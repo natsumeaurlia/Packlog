@@ -111,6 +111,12 @@ describe('multiple categories per issue', () => {
     const onlyA = await call('POST', '/api/projects/TASK/issues', { summary: 'Aのみ', category_ids: [a] });
 
     assert.equal((await call('DELETE', `/api/projects/TASK/categories/${c}`)).status, 200);
+    const staleAfterSecondaryDelete = await call('PATCH', `/api/issues/${both.data.issue.issue_key}`, {
+      summary: '古い版',
+      expected_updated_at: both.data.issue.updated_at,
+    });
+    assert.equal(staleAfterSecondaryDelete.status, 409);
+    assert.deepEqual(staleAfterSecondaryDelete.data.current.category_ids, [a, b]);
     assert.equal((await call('DELETE', `/api/projects/TASK/categories/${a}`)).status, 200);
 
     const bothAfter = (await call('GET', `/api/issues/${both.data.issue.issue_key}`)).data.issue;
@@ -146,7 +152,12 @@ describe('multiple categories per issue', () => {
 
   it('syncs issue_categories on recurring runs, CSV import, and JSON export/import round-trips', async () => {
     const { sqlite, call, addCategory } = await workspace();
-    const [cat1, cat2] = [await addCategory('定例分類'), await addCategory('副分類')];
+    const [cat1, cat2, dup1, dup2] = [
+      await addCategory('定例分類'),
+      await addCategory('副分類'),
+      await addCategory('Review'),
+      await addCategory('Review'),
+    ];
 
     const ruleRes = await call('POST', '/api/projects/TASK/recurring-issues', {
       name: '定期',
@@ -164,9 +175,14 @@ describe('multiple categories per issue', () => {
     const csvRow = sqlite.prepare("SELECT id FROM issues WHERE summary = 'CSV課題'").get() as { id: number };
     assert.equal(sqlite.prepare('SELECT category_id FROM issue_categories WHERE issue_id = ?').all(csvRow.id).length, 1);
 
-    const multi = await call('POST', '/api/projects/TASK/issues', { summary: 'JSON往復', category_ids: [cat2, cat1] });
+    const multi = await call('POST', '/api/projects/TASK/issues', { summary: 'JSON往復', category_ids: [cat2, cat1, dup1, dup2] });
     const exp = await call('GET', '/api/projects/TASK/export/json');
-    assert.deepEqual(exp.data.issues.find((i: Row) => i.issue_key === multi.data.issue.issue_key).category_names, ['副分類', '定例分類']);
+    assert.deepEqual(exp.data.issues.find((i: Row) => i.issue_key === multi.data.issue.issue_key).category_names, [
+      '副分類',
+      'Review',
+      'Review',
+      '定例分類',
+    ]);
 
     const imp = await call('POST', '/api/migration/json/import', exp.data);
     assert.equal(imp.status, 201, JSON.stringify(imp.data));
@@ -176,7 +192,7 @@ describe('multiple categories per issue', () => {
     assert.equal(restored.category_name, '副分類');
     assert.deepEqual(
       restored.categories.map((c: { name: string }) => c.name),
-      ['副分類', '定例分類']
+      ['副分類', 'Review', 'Review', '定例分類']
     );
   });
 });

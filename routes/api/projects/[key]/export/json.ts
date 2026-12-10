@@ -17,6 +17,7 @@ type ExportedIssue = Pick<
   | 'estimated_hours'
   | 'actual_hours'
   | 'assignee_id'
+  | 'category_id'
   | 'created_by'
   | 'created_at'
   | 'resolution_id'
@@ -49,11 +50,11 @@ export const GET = defineHandler(async (c) => {
       env.DB.prepare('SELECT name, color, display_order, is_closed FROM statuses WHERE project_id = ? ORDER BY display_order').bind(
         project.id
       ),
-      env.DB.prepare('SELECT name FROM categories WHERE project_id = ?').bind(project.id),
+      env.DB.prepare('SELECT id, name FROM categories WHERE project_id = ? ORDER BY id ASC').bind(project.id),
       env.DB.prepare('SELECT name, description, start_date, release_due_date FROM milestones WHERE project_id = ?').bind(project.id),
       env.DB.prepare(
         `SELECT i.key_id, i.issue_key, i.summary, i.description, i.priority_id, i.start_date, i.due_date,
-                i.estimated_hours, i.actual_hours, i.assignee_id, i.created_by, i.created_at, i.resolution_id, i.custom_fields_json,
+                i.estimated_hours, i.actual_hours, i.assignee_id, i.category_id, i.created_by, i.created_at, i.resolution_id, i.custom_fields_json,
                 it.name as issue_type_name, st.name as status_name, c.name as category_name, m.name as milestone_name,
                 pi.issue_key as parent_issue_key
          FROM issues i
@@ -83,7 +84,7 @@ export const GET = defineHandler(async (c) => {
          WHERE a.project_id = ?1 AND b.project_id = ?1`
       ).bind(project.id),
       env.DB.prepare(
-        `SELECT i.issue_key, c.name
+        `SELECT i.issue_key, c.id, c.name
          FROM issue_categories ic
          JOIN issues i ON i.id = ic.issue_id
          JOIN categories c ON c.id = ic.category_id
@@ -127,11 +128,12 @@ export const GET = defineHandler(async (c) => {
       created_at: c.created_at,
     });
   }
-  const categoriesByIssue = new Map<string, string[]>();
-  for (const row of issueCategories.results as { issue_key: string; name: string }[]) {
+  const categoriesByIssue = new Map<string, { ref: string; name: string }[]>();
+  for (const row of issueCategories.results as { issue_key: string; id: number; name: string }[]) {
     const list = categoriesByIssue.get(row.issue_key);
-    if (list) list.push(row.name);
-    else categoriesByIssue.set(row.issue_key, [row.name]);
+    const entry = { ref: String(row.id), name: row.name };
+    if (list) list.push(entry);
+    else categoriesByIssue.set(row.issue_key, [entry]);
   }
   const bundleUsers: BundleUser[] = users.results.map((u) => ({
     ref: String(u.id),
@@ -165,14 +167,20 @@ export const GET = defineHandler(async (c) => {
     relations: relations.results,
     issueTypes: issueTypes.results,
     statuses: statuses.results,
-    categories: categories.results,
+    categories: (categories.results as { id: number; name: string }[]).map((c) => ({ ref: String(c.id), name: c.name })),
     milestones: milestones.results,
     users: bundleUsers,
-    issues: (issues.results as ExportedIssue[]).map(({ assignee_id, created_by, custom_fields_json, ...i }) => {
-      const catNames = categoriesByIssue.get(i.issue_key) ?? [];
+    issues: (issues.results as ExportedIssue[]).map(({ category_id, assignee_id, created_by, custom_fields_json, ...i }) => {
+      const catList = categoriesByIssue.get(i.issue_key) ?? [];
+      const primaryRef = category_id === null ? null : String(category_id);
+      const ordered =
+        primaryRef && i.category_name
+          ? [{ ref: primaryRef, name: i.category_name }, ...catList.filter((c) => c.ref !== primaryRef)]
+          : catList;
       return {
         ...i,
-        category_names: i.category_name ? [i.category_name, ...catNames.filter((name) => name !== i.category_name)] : catNames,
+        category_names: ordered.map((c) => c.name),
+        category_refs: ordered.map((c) => c.ref),
         // Keyed by field name, since the field ids of the importing space differ.
         custom_fields: Object.fromEntries(
           Object.entries(safeJsonParse(custom_fields_json, {}) as Record<string, unknown>)

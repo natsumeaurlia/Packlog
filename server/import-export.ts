@@ -240,7 +240,10 @@ export async function importTasklogBundle(
 
   const typesToCreate = Array.isArray(bundle.issueTypes) && bundle.issueTypes.length > 0 ? bundle.issueTypes : DEFAULT_ISSUE_TYPES;
   const statusesToCreate = Array.isArray(bundle.statuses) && bundle.statuses.length > 0 ? bundle.statuses : DEFAULT_STATUSES;
-  const categoriesToCreate = (bundle.categories || []).filter((c: { name?: unknown }) => Boolean(c.name));
+  const categoriesToCreate = (bundle.categories || []).filter((c: { name?: unknown }) => Boolean(c.name)) as {
+    ref?: unknown;
+    name: string;
+  }[];
   const milestonesToCreate = (bundle.milestones || []).filter((m: { name?: unknown }) => Boolean(m.name));
   const seenCfNames = new Set<string>();
   const customFieldsToCreate: RequestBody[] = (Array.isArray(bundle.customFields) ? bundle.customFields : []).filter(
@@ -273,9 +276,10 @@ export async function importTasklogBundle(
         .bind(projectId, s.name, isValidHexColor(s.color) ? s.color : '#3E63DD', i + 1, s.is_closed ? 1 : 0),
     (s) => s.name
   );
+  const catStart = setupStmts.length;
   const getCategoryMap = stageGroup(
     categoriesToCreate,
-    (c: { name: string }) => db.prepare('INSERT INTO categories (project_id, name) VALUES (?, ?)').bind(projectId, c.name),
+    (c) => db.prepare('INSERT INTO categories (project_id, name) VALUES (?, ?)').bind(projectId, c.name),
     (c) => c.name
   );
   const getMilestoneMap = stageGroup(
@@ -310,6 +314,10 @@ export async function importTasklogBundle(
   const typeMap = getTypeMap();
   const statusMap = getStatusMap();
   const categoryMap = getCategoryMap();
+  const categoryByRef = new Map<string, number>();
+  categoriesToCreate.forEach((c, i) => {
+    if (c.ref !== undefined && c.ref !== null) categoryByRef.set(String(c.ref), setupRes[catStart + i].meta.last_row_id);
+  });
   const milestoneMap = getMilestoneMap();
   const customFieldIds = new Map<string, number>(Object.entries(getCustomFieldMap()));
 
@@ -339,18 +347,26 @@ export async function importTasklogBundle(
     return { keyId, issueKey: `${projectKey}-${keyId}` };
   });
   const issueCategoryIds = issueItems.map((item) => {
-    const names: unknown[] = [
-      ...(item.category_name ? [item.category_name] : []),
-      ...(Array.isArray(item.category_names) ? item.category_names : []),
-    ];
     const ids: number[] = [];
     const seen = new Set<number>();
-    for (const rawName of names) {
-      const id = typeof rawName === 'string' ? categoryMap[rawName] : undefined;
+    const addId = (id: number | undefined) => {
       if (id !== undefined && !seen.has(id)) {
         seen.add(id);
         ids.push(id);
       }
+    };
+    if (Array.isArray(item.category_refs)) {
+      for (const rawRef of item.category_refs) {
+        if (rawRef !== null && rawRef !== undefined) addId(categoryByRef.get(String(rawRef)));
+      }
+      return ids;
+    }
+    const names: unknown[] = [
+      ...(item.category_name ? [item.category_name] : []),
+      ...(Array.isArray(item.category_names) ? item.category_names : []),
+    ];
+    for (const rawName of names) {
+      if (typeof rawName === 'string') addId(categoryMap[rawName]);
     }
     return ids;
   });

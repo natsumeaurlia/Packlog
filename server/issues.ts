@@ -571,12 +571,21 @@ export async function applyIssueUpdate(
   let updated: IssueRow = issue;
   if (updates.length > 0 || peopleChanged) {
     updates.push('updated_by = ?', 'updated_at = ?');
-    vals.push(user.id, now, issue.id);
-    const whereClause = expectedUpdatedAt !== null ? 'WHERE id = ? AND updated_at = ?' : 'WHERE id = ?';
-    if (expectedUpdatedAt !== null) vals.push(expectedUpdatedAt);
-    const saved = await env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} ${whereClause} RETURNING *`)
-      .bind(...vals)
-      .first<IssueRow>();
+    vals.push(user.id, now);
+    let where = expectedUpdatedAt !== null ? 'id = ? AND updated_at = ?' : 'id = ?';
+    const whereBinds: (string | number)[] = expectedUpdatedAt !== null ? [issue.id, expectedUpdatedAt] : [issue.id];
+    if (categories && categories.next.length > 0) {
+      where += ' AND (SELECT COUNT(*) FROM categories WHERE id IN (SELECT value FROM json_each(?))) = ?';
+      whereBinds.push(JSON.stringify(categories.next), categories.next.length);
+    }
+    const categoryStmts = categories
+      ? buildCategorySyncStatements(env.DB, issue.id, categories.next, `EXISTS (SELECT 1 FROM issues WHERE ${where})`, whereBinds)
+      : [];
+    const batchRes = await env.DB.batch([
+      ...categoryStmts,
+      env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} WHERE ${where} RETURNING *`).bind(...vals, ...whereBinds),
+    ]);
+    const saved = batchRes.at(-1)?.results[0] as IssueRow | undefined;
     if (!saved) {
       const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
       return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
@@ -592,7 +601,6 @@ export async function applyIssueUpdate(
       },
       now
     );
-    if (categories) syncStmts.push(...buildCategorySyncStatements(env.DB, issue.id, categories.next));
     if (syncStmts.length > 0) await env.DB.batch(syncStmts);
   }
   if (body.description !== undefined) {
@@ -795,7 +803,17 @@ export async function createIssue(
     },
     now
   );
-  if (categoryIds.length > 0) syncStmts.push(...buildCategorySyncStatements(env.DB, issueId, categoryIds));
+  if (categoryIds.length > 0) {
+    syncStmts.push(
+      ...buildCategorySyncStatements(
+        env.DB,
+        issueId,
+        categoryIds,
+        'EXISTS (SELECT 1 FROM issues WHERE id = ? AND category_id = ? AND updated_at = ?)',
+        [issueId, categoryIds[0], created.updated_at]
+      )
+    );
+  }
   if (syncStmts.length > 0) await env.DB.batch(syncStmts);
 
   await upsertSearchIndex(env.DB, {

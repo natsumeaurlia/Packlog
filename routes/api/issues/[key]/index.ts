@@ -1,5 +1,5 @@
 import { defineHandler } from 'void';
-import { hydrateIssuesWithPeople } from '#server/assignees.ts';
+import { applyPeopleHydration, hydrateIssuesWithPeople, peopleHydrationStatements } from '#server/assignees.ts';
 import { apiContext } from '#server/context.ts';
 import { recordActivity } from '#server/db.ts';
 import { deleteStoredFiles } from '#server/files.ts';
@@ -159,6 +159,8 @@ export const GET = defineHandler(async (c) => {
         )
       ) - 1
     : -1;
+  const hydrationStart = stmts.length;
+  stmts.push(...peopleHydrationStatements(env.DB, JSON.stringify([issue.id])));
   stmts.push(
     env.DB.prepare(
       `INSERT INTO recently_viewed (user_id, target_type, target_id, viewed_at)
@@ -180,7 +182,10 @@ export const GET = defineHandler(async (c) => {
   const parent =
     parentIdx !== -1 ? ((batchRes[parentIdx].results[0] as Pick<IssueRow, 'id' | 'issue_key' | 'summary'> | undefined) ?? null) : null;
 
-  const [hydratedDetail, ...hydratedChildren] = await hydrateIssuesWithPeople(env.DB, [detail!, ...children]);
+  const [[hydratedDetail], hydratedChildren] = await Promise.all([
+    applyPeopleHydration(env.DB, [detail!], [batchRes[hydrationStart], batchRes[hydrationStart + 1], batchRes[hydrationStart + 2]]),
+    children.length > 0 ? hydrateIssuesWithPeople(env.DB, children) : Promise.resolve([]),
+  ]);
 
   return json({
     issue: {

@@ -50,17 +50,24 @@ export function parseCategoryIds(body: RequestBody): { ids: number[] | undefined
 
 /** Matches issue `i` when its primary or any joined category is in the JSON id list (bound twice). */
 export const ANY_CATEGORY_SQL =
-  '(i.category_id IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM issue_categories ic WHERE ic.issue_id = i.id AND ic.category_id IN (SELECT value FROM json_each(?))))';
+  'i.id IN (SELECT id FROM issues WHERE category_id IN (SELECT value FROM json_each(?)) UNION SELECT issue_id FROM issue_categories WHERE category_id IN (SELECT value FROM json_each(?)))';
 
-export function buildCategorySyncStatements(db: D1Database, issueId: number, ids: readonly number[]): D1PreparedStatement[] {
-  const stmts = [db.prepare('DELETE FROM issue_categories WHERE issue_id = ?').bind(issueId)];
+export function buildCategorySyncStatements(
+  db: D1Database,
+  issueId: number,
+  ids: readonly number[],
+  guardSql = '1 = 1',
+  guardBinds: readonly (string | number)[] = []
+): D1PreparedStatement[] {
+  const stmts = [db.prepare(`DELETE FROM issue_categories WHERE issue_id = ? AND ${guardSql}`).bind(issueId, ...guardBinds)];
   if (ids.length > 0) {
     stmts.push(
       db
         .prepare(
-          'INSERT OR IGNORE INTO issue_categories (issue_id, category_id) SELECT ?, id FROM categories WHERE id IN (SELECT value FROM json_each(?))'
+          `INSERT OR IGNORE INTO issue_categories (issue_id, category_id)
+           SELECT ?, id FROM categories WHERE id IN (SELECT value FROM json_each(?)) AND ${guardSql}`
         )
-        .bind(issueId, JSON.stringify(ids))
+        .bind(issueId, JSON.stringify(ids), ...guardBinds)
     );
   }
   return stmts;
@@ -126,14 +133,30 @@ export function categoryChangeLog({ current, next }: CategoryChange, nameOf: (ta
   return { field: 'category_id', label: 'カテゴリー', old: names(current), new: names(next) };
 }
 
-/** Promotes the next remaining category to `issues.category_id` before deleting `categoryId` in the same batch. */
-export function promoteNextCategoryStatement(db: D1Database, projectId: number, categoryId: number): D1PreparedStatement {
+/** Promotes the next category when primary and advances `updated_at` on every issue losing `categoryId` before delete. */
+export function promoteNextCategoryStatement(
+  db: D1Database,
+  projectId: number,
+  categoryId: number,
+  userId: number,
+  now: string
+): D1PreparedStatement {
   return db
     .prepare(
-      `UPDATE issues SET category_id = (
-         SELECT c.id FROM issue_categories ic JOIN categories c ON c.id = ic.category_id
-         WHERE ic.issue_id = issues.id AND ic.category_id != ?1 ORDER BY c.name, c.id LIMIT 1)
-       WHERE project_id = ?2 AND category_id = ?1`
+      `UPDATE issues
+          SET category_id = CASE
+                WHEN category_id = ?1 THEN (
+                  SELECT c.id FROM issue_categories ic JOIN categories c ON c.id = ic.category_id
+                  WHERE ic.issue_id = issues.id AND ic.category_id != ?1 ORDER BY c.name, c.id LIMIT 1)
+                ELSE category_id
+              END,
+              updated_by = ?4,
+              updated_at = CASE
+                WHEN updated_at < ?3 THEN ?3
+                ELSE strftime('%Y-%m-%d %H:%M:%f', updated_at, '+0.001 seconds')
+              END
+        WHERE project_id = ?2
+          AND (category_id = ?1 OR EXISTS (SELECT 1 FROM issue_categories ic WHERE ic.issue_id = issues.id AND ic.category_id = ?1))`
     )
-    .bind(categoryId, projectId);
+    .bind(categoryId, projectId, now, userId);
 }

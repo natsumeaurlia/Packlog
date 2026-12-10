@@ -1,7 +1,10 @@
+import { and, eq } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
 import { json, error } from '#server/http.ts';
+import { orm } from '#server/orm.ts';
 import { projectFallback, requireProjectAdmin } from '#server/projects.ts';
+import { projectWebhooks } from '#server/schema.ts';
 import type { ProjectWebhookRow } from '#server/types.ts';
 import { deliverSingleWebhook } from '#server/webhooks.ts';
 
@@ -16,11 +19,14 @@ export const POST = defineHandler(async (c) => {
   // Id 0 is not an id, and this path needs one.
   if (!whId) return apiNotFound(c);
 
-  const hook = await env.DB.prepare('SELECT * FROM project_webhooks WHERE id = ? AND project_id = ?')
-    .bind(whId, project.id)
-    .first<ProjectWebhookRow>();
+  const hook = await orm(env.DB)
+    .select()
+    .from(projectWebhooks)
+    .where(and(eq(projectWebhooks.id, whId), eq(projectWebhooks.project_id, project.id)))
+    .get();
   if (!hook) return error('Webhookが見つかりません', 404);
-  const delivery = await deliverSingleWebhook(env, hook, {
+  // The table's CHECK constraint holds payload_format to the names WebhookPayloadFormat lists.
+  const delivery = await deliverSingleWebhook(env, hook as ProjectWebhookRow, {
     event: 'webhook.test',
     project,
     actor: user,

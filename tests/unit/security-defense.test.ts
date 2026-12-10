@@ -251,7 +251,7 @@ describe('Layer 1 security headers and edge defense', () => {
     const { app } = await createSecurityHarness('https://tasklog.example.com');
     const res = await app.request('/api/auth/login?apiKey=pk_nothing', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' },
+      headers: { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' },
       body: new URLSearchParams({ email: 'admin@tasklog.example', password: PASSWORD }),
     });
     assert.equal(res.status, 403);

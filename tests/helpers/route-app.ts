@@ -40,10 +40,12 @@ export function createRouteApp(env: Env, routes: Record<string, RouteModule>, { 
   return {
     async request(path, options = {}) {
       const headers = { ...options.headers };
-      let body: string | undefined;
-      if (options.body !== undefined) {
+      let body: URLSearchParams | string | undefined;
+      if (options.body instanceof URLSearchParams) {
+        body = options.body;
+      } else if (options.body !== undefined) {
         headers['Content-Type'] ??= 'application/json';
-        body = options.body instanceof URLSearchParams ? String(options.body) : JSON.stringify(options.body);
+        body = JSON.stringify(options.body);
       }
       const res = await app.request(`${origin}${path}`, { method: options.method ?? 'GET', headers, body }, env, executionCtx);
       await background.flush();

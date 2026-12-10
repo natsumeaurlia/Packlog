@@ -1,6 +1,6 @@
 import '../css/drafts-conflict.css';
 import { api, esc, toast, formatDateTime, ICONS, icon, state } from '../api.ts';
-import type { ApiData } from '../api.ts';
+import type { ApiData, ApiError } from '../api.ts';
 import { isConflictError, openConflictModal } from '../conflict-modal.ts';
 import {
   createDraftSession,
@@ -214,12 +214,16 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
     docs = res.documents || [];
     if ((!activeId || !docs.some((d) => d.id === activeId)) && docs.length > 0) activeId = docs[0].id;
     const listed = docs.find((d) => d.id === activeId) || null;
-    const current = listed && {
-      ...listed,
-      ...(await api(`/api/projects/${encodeURIComponent(projectKey)}/documents/${listed.id}`)).document,
-    };
+    const detail =
+      listed &&
+      (await api(`/api/projects/${encodeURIComponent(projectKey)}/documents/${listed.id}`).catch((err: ApiError) => {
+        if (err.status !== 404) throw err;
+      }));
     // Another page was clicked while this one loaded; that click's load renders.
-    if (current && current.id !== activeId) return;
+    if (listed && listed.id !== activeId) return;
+    // The page was deleted after the tree loaded.
+    if (listed && !detail) return load();
+    const current = listed && { ...listed, ...detail.document };
 
     function buildTree(parentId: number | null = null, depth = 0): string {
       return docs

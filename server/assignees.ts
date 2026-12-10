@@ -29,9 +29,10 @@ export type HydratableIssue = {
   assignee_name?: string | null;
   assignee_handle?: string | null;
   assignee_color?: string | null;
+  categories_json?: string | null;
 };
 
-export type HydratedIssue<T extends HydratableIssue> = T & IssuePeopleHydration & IssueCategoryHydration;
+export type HydratedIssue<T extends HydratableIssue> = Omit<T, 'categories_json'> & IssuePeopleHydration & IssueCategoryHydration;
 
 export interface ParsedPeopleInput {
   assigneeIds: number[] | undefined;

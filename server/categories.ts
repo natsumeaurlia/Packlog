@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { safeJsonParse } from './http.ts';
 import type { ChangeLogEntry } from './issues.ts';
 import type { RequestBody } from './types.ts';
 
@@ -73,13 +74,19 @@ export function buildCategorySyncStatements(
   return stmts;
 }
 
-export function mirrorPrimaryCategoryStatement(db: D1Database, issueIds: readonly number[]): D1PreparedStatement {
+export function insertCategoriesByIssueKeyStatement(db: D1Database, issueKey: string, ids: readonly number[]): D1PreparedStatement {
   return db
     .prepare(
-      'INSERT OR IGNORE INTO issue_categories (issue_id, category_id) SELECT id, category_id FROM issues WHERE id IN (SELECT value FROM json_each(?)) AND category_id IS NOT NULL'
+      `INSERT OR IGNORE INTO issue_categories (issue_id, category_id)
+       SELECT i.id, c.id FROM issues i JOIN categories c ON c.id IN (SELECT value FROM json_each(?))
+       WHERE i.issue_key = ?`
     )
-    .bind(JSON.stringify(issueIds));
+    .bind(JSON.stringify(ids), issueKey);
 }
+
+/** Single-column correlated subquery so list/detail reads see categories from the same SQL statement snapshot as `i.*`. */
+export const CATEGORIES_JSON_COLUMN =
+  "COALESCE((SELECT json_group_array(json_object('id', c_agg.id, 'name', c_agg.name) ORDER BY c_agg.id = i.category_id DESC, c_agg.name, c_agg.id) FROM categories c_agg WHERE c_agg.id = i.category_id OR c_agg.id IN (SELECT ic.category_id FROM issue_categories ic WHERE ic.issue_id = i.id)), '[]') AS categories_json";
 
 export function categoryHydrationStatement(db: D1Database, idsJson: string): D1PreparedStatement {
   return db
@@ -101,14 +108,16 @@ function groupBy<R, K extends keyof R, V>(rows: readonly R[], key: K, value: (ro
   return out;
 }
 
-export function attachCategories<T extends { id: number }>(
+export function attachCategories<T extends { id: number; categories_json?: string | null }>(
   issues: T[],
   rows: readonly CategoryHydrationRow[]
-): (T & IssueCategoryHydration)[] {
+): (Omit<T, 'categories_json'> & IssueCategoryHydration)[] {
   const byIssue = groupBy(rows, 'issue_id', ({ id, name }): IssueCategory => ({ id, name }));
   return issues.map((issue) => {
-    const categories = byIssue.get(issue.id) ?? [];
-    return { ...issue, categories, category_ids: categories.map((c) => c.id) };
+    const { categories_json, ...rest } = issue;
+    const parsed = typeof categories_json === 'string' ? safeJsonParse(categories_json, null) : null;
+    const categories: IssueCategory[] = Array.isArray(parsed) ? parsed : (byIssue.get(issue.id) ?? []);
+    return { ...rest, categories, category_ids: categories.map((c) => c.id) };
   });
 }
 

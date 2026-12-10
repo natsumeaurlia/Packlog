@@ -1,6 +1,7 @@
 import { defineHandler } from 'void';
 import { hydrateIssuesWithPeople } from '#server/assignees.ts';
 import { requireAuth } from '#server/auth.ts';
+import { CATEGORIES_JSON_COLUMN } from '#server/categories.ts';
 import { apiContext } from '#server/context.ts';
 import { buildActivityTypeClause } from '#server/dashboard.ts';
 import type { ActivityFeedRow } from '#server/dashboard.ts';
@@ -9,7 +10,10 @@ import { visibleInternalSql, visibleProjects } from '#server/projects.ts';
 import type { IssueRow, ProjectRow } from '#server/types.ts';
 
 type DashboardProject = ProjectRow & { pinned: number | null };
-type MyIssueItem = Pick<IssueRow, 'id' | 'issue_key' | 'summary' | 'priority_id' | 'due_date' | 'start_date' | 'assignee_id'> & {
+type MyIssueItem = Pick<
+  IssueRow,
+  'id' | 'issue_key' | 'summary' | 'priority_id' | 'due_date' | 'start_date' | 'assignee_id' | 'category_id'
+> & {
   project_key: string;
   project_name: string;
   status_id: number | null;
@@ -18,6 +22,7 @@ type MyIssueItem = Pick<IssueRow, 'id' | 'issue_key' | 'summary' | 'priority_id'
   is_closed: number | null;
   issue_type_name: string | null;
   issue_type_color: string | null;
+  categories_json?: string | null;
 };
 
 function addDaysYmd(baseYmd: string, days: number): string {
@@ -146,7 +151,8 @@ export const GET = defineHandler(async (c) => {
   }
 
   const myIssuesStmt = env.DB.prepare(
-    `SELECT i.id, i.issue_key, i.summary, i.priority_id, i.due_date, i.start_date, i.assignee_id,
+    `SELECT i.id, i.issue_key, i.summary, i.priority_id, i.due_date, i.start_date, i.assignee_id, i.category_id,
+              ${CATEGORIES_JSON_COLUMN},
               p.project_key, p.name as project_name,
               st.id as status_id, st.name as status_name, st.color as status_color, st.is_closed,
               it.name as issue_type_name, it.color as issue_type_color

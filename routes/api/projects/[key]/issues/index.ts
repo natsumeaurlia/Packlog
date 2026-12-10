@@ -1,6 +1,6 @@
 import { defineHandler } from 'void';
 import { hydrateIssuesWithPeople } from '#server/assignees.ts';
-import { ANY_CATEGORY_SQL } from '#server/categories.ts';
+import { ANY_CATEGORY_SQL, CATEGORIES_JSON_COLUMN } from '#server/categories.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody, csvEscape, safeJsonParse } from '#server/http.ts';
 import { PRIORITY_MAP, checkIssueInput, createIssue, mergeCustomFields } from '#server/issues.ts';
@@ -20,6 +20,7 @@ type IssueListItem = IssueRow & {
   assignee_color: string | null;
   creator_name: string | null;
   category_name: string | null;
+  categories_json?: string | null;
   milestone_name: string | null;
   child_count: number;
   child_closed_count: number;
@@ -184,6 +185,7 @@ export const GET = defineHandler(async (c) => {
                 u.name as assignee_name, u.user_id as assignee_handle, u.avatar_color as assignee_color,
                 cu.name as creator_name,
                 c.name as category_name,
+                ${CATEGORIES_JSON_COLUMN},
                 m.name as milestone_name,
                 0 as child_count, 0 as child_closed_count, 0 as comment_count, 0 as attachment_count, 0 as star_count
            FROM issues i
@@ -275,6 +277,7 @@ export const GET = defineHandler(async (c) => {
               u.name as assignee_name, u.user_id as assignee_handle, u.avatar_color as assignee_color,
               cu.name as creator_name,
               c.name as category_name,
+              ${CATEGORIES_JSON_COLUMN},
               m.name as milestone_name,
               COALESCE(chc.child_count, 0) as child_count,
               COALESCE(chc.child_closed_count, 0) as child_closed_count,

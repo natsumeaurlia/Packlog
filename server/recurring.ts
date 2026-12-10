@@ -1,6 +1,6 @@
 import * as v from 'valibot';
 import { buildPeopleSyncStatements } from './assignees.ts';
-import { buildCategorySyncStatements } from './categories.ts';
+import { insertCategoriesByIssueKeyStatement } from './categories.ts';
 import { notifyUsersAndEmail, recordActivity } from './db.ts';
 import type { BackgroundContext } from './db.ts';
 import { extractMentions } from './http.ts';
@@ -470,46 +470,49 @@ async function createIssueFromRule(
   const issueKey = `${project.project_key}-${nextSeq}`;
   const actorId = options.actor?.id ?? rule.created_by ?? null;
 
-  const created = (await db
-    .prepare(
-      `INSERT INTO issues (
-        project_id, key_id, issue_key, issue_type_id, summary, description,
-        status_id, priority_id, assignee_id, category_id, milestone_id,
-        start_date, due_date, custom_fields_json,
-        created_by, updated_by, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '{}', ?, ?, ?, ?)
-      RETURNING *`
-    )
-    .bind(
-      project.id,
-      nextSeq,
-      issueKey,
-      issueTypeId,
-      summary,
-      description,
-      statusId,
-      rule.priority_id,
-      rule.assignee_id,
-      rule.category_id,
-      rule.milestone_id,
-      dueDate,
-      actorId,
-      actorId,
-      nowStr,
-      nowStr
-    )
-    .first<IssueRow>())!;
-
-  const syncStmts = rule.assignee_id
-    ? buildPeopleSyncStatements(
-        db,
-        created.id,
-        { assigneeIds: [rule.assignee_id], reviewerIds: undefined, ballHolderId: undefined },
-        nowStr
+  const createStmts: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `INSERT INTO issues (
+          project_id, key_id, issue_key, issue_type_id, summary, description,
+          status_id, priority_id, assignee_id, category_id, milestone_id,
+          start_date, due_date, custom_fields_json,
+          created_by, updated_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '{}', ?, ?, ?, ?)
+        RETURNING *`
       )
-    : [];
-  if (rule.category_id) syncStmts.push(...buildCategorySyncStatements(db, created.id, [rule.category_id]));
-  if (syncStmts.length > 0) await db.batch(syncStmts);
+      .bind(
+        project.id,
+        nextSeq,
+        issueKey,
+        issueTypeId,
+        summary,
+        description,
+        statusId,
+        rule.priority_id,
+        rule.assignee_id,
+        rule.category_id,
+        rule.milestone_id,
+        dueDate,
+        actorId,
+        actorId,
+        nowStr,
+        nowStr
+      ),
+  ];
+  if (rule.category_id) createStmts.push(insertCategoriesByIssueKeyStatement(db, issueKey, [rule.category_id]));
+  const createRes = await db.batch(createStmts);
+  const created = createRes[0].results[0] as IssueRow;
+
+  if (rule.assignee_id) {
+    const syncStmts = buildPeopleSyncStatements(
+      db,
+      created.id,
+      { assigneeIds: [rule.assignee_id], reviewerIds: undefined, ballHolderId: undefined },
+      nowStr
+    );
+    if (syncStmts.length > 0) await db.batch(syncStmts);
+  }
   await upsertSearchIndex(db, {
     entityType: 'issue',
     entityId: created.id,

@@ -1,7 +1,7 @@
 import { defineHandler } from 'void';
 import { applyPeopleHydration, peopleHydrationStatements } from '#server/assignees.ts';
 import type { HydratedIssue } from '#server/assignees.ts';
-import { ANY_CATEGORY_SQL } from '#server/categories.ts';
+import { ANY_CATEGORY_SQL, CATEGORIES_JSON_COLUMN } from '#server/categories.ts';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json } from '#server/http.ts';
@@ -39,6 +39,7 @@ type GanttIssue = Pick<
   milestone_name: string | null;
   category_id: number | null;
   category_name: string | null;
+  categories_json?: string | null;
   child_count: number;
 };
 
@@ -108,7 +109,8 @@ export const GET = defineHandler(async (c) => {
               it.id as issue_type_id, it.name as issue_type_name, it.color as issue_type_color,
               u.id as assignee_id, u.user_id as assignee_handle, u.name as assignee_name, u.avatar_color as assignee_color,
               m.id as milestone_id, m.name as milestone_name,
-              c.id as category_id, c.name as category_name`;
+              c.id as category_id, c.name as category_name,
+              ${CATEGORIES_JSON_COLUMN}`;
   const joins = `FROM issues i
        JOIN projects p ON p.id = i.project_id
        LEFT JOIN statuses st ON st.id = i.status_id

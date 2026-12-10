@@ -113,6 +113,7 @@ describe('multiple categories per issue', () => {
     assert.equal((await call('DELETE', `/api/projects/TASK/categories/${c}`)).status, 200);
     const staleAfterSecondaryDelete = await call('PATCH', `/api/issues/${both.data.issue.issue_key}`, {
       summary: '古い版',
+      category_ids: [a, b, c],
       expected_updated_at: both.data.issue.updated_at,
     });
     assert.equal(staleAfterSecondaryDelete.status, 409);

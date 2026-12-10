@@ -1,5 +1,6 @@
 import { defineHandler } from 'void';
 import { applyPeopleHydration, hydrateIssuesWithPeople, peopleHydrationStatements } from '#server/assignees.ts';
+import { CATEGORIES_JSON_COLUMN } from '#server/categories.ts';
 import { apiContext } from '#server/context.ts';
 import { recordActivity } from '#server/db.ts';
 import { deleteStoredFiles } from '#server/files.ts';
@@ -29,6 +30,7 @@ type IssueDetail = IssueRow &
     creator_handle: string | null;
     creator_color: string | null;
     category_name: string | null;
+    categories_json?: string | null;
     milestone_name: string | null;
   };
 
@@ -47,6 +49,7 @@ type ChildIssueItem = IssueRow &
     assignee_color: string | null;
     creator_name: string | null;
     category_name: string | null;
+    categories_json?: string | null;
     milestone_name: string | null;
   };
 
@@ -72,6 +75,7 @@ export const GET = defineHandler(async (c) => {
               u.name as assignee_name, u.user_id as assignee_handle, u.avatar_color as assignee_color,
               cu.name as creator_name, cu.user_id as creator_handle, cu.avatar_color as creator_color,
               c.name as category_name,
+              ${CATEGORIES_JSON_COLUMN},
               m.name as milestone_name
        FROM issues i
        JOIN projects p ON p.id = i.project_id
@@ -101,7 +105,7 @@ export const GET = defineHandler(async (c) => {
       `SELECT i.*, st.name as status_name, st.color as status_color, st.is_closed,
               it.name as issue_type_name, it.color as issue_type_color,
               u.name as assignee_name, u.user_id as assignee_handle, u.avatar_color as assignee_color,
-              cu.name as creator_name, c.name as category_name, m.name as milestone_name
+              cu.name as creator_name, c.name as category_name, ${CATEGORIES_JSON_COLUMN}, m.name as milestone_name
        FROM issues i
        LEFT JOIN statuses st ON st.id = i.status_id
        LEFT JOIN issue_types it ON it.id = i.issue_type_id

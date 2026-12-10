@@ -1,5 +1,4 @@
 import { defineHandler } from 'void';
-import { mirrorPrimaryCategoryStatement } from '#server/categories.ts';
 import { apiContext } from '#server/context.ts';
 import { RESOLUTIONS } from '#server/db.ts';
 import { json, error, parseBody, nowSql } from '#server/http.ts';
@@ -207,19 +206,32 @@ export const POST = defineHandler(async (c) => {
       .bind(prepared.length, now, project.id)
       .first<Pick<ProjectRow, 'issue_seq'>>();
     let seq = reserved!.issue_seq - prepared.length;
-    const insertRes = await db.batch(
-      prepared.map((row) => {
-        seq++;
-        return db
+    const insertedKeys: string[] = [];
+    const insertStmts = prepared.map((row) => {
+      seq++;
+      const issueKey = `${project.project_key}-${seq}`;
+      insertedKeys.push(issueKey);
+      return db
+        .prepare(
+          `INSERT INTO issues (project_id, key_id, issue_key, issue_type_id, summary, description, status_id, priority_id, resolution_id,
+             assignee_id, category_id, milestone_id, start_date, due_date, estimated_hours, actual_hours, custom_fields_json,
+             created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(project.id, seq, issueKey, ...row.values, user.id, user.id, now, now);
+    });
+    if (insertedKeys.length > 0) {
+      insertStmts.push(
+        db
           .prepare(
-            `INSERT INTO issues (project_id, key_id, issue_key, issue_type_id, summary, description, status_id, priority_id, resolution_id,
-               assignee_id, category_id, milestone_id, start_date, due_date, estimated_hours, actual_hours, custom_fields_json,
-               created_by, updated_by, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            `INSERT OR IGNORE INTO issue_categories (issue_id, category_id)
+             SELECT id, category_id FROM issues
+             WHERE issue_key IN (SELECT value FROM json_each(?)) AND category_id IS NOT NULL`
           )
-          .bind(project.id, seq, `${project.project_key}-${seq}`, ...row.values, user.id, user.id, now, now);
-      })
-    );
+          .bind(JSON.stringify(insertedKeys))
+      );
+    }
+    const insertRes = await db.batch(insertStmts);
     prepared.forEach((row, idx) => {
       row.id = insertRes[idx].meta.last_row_id;
       if (row.oldKey) newIds.set(row.oldKey, row.id);
@@ -254,14 +266,6 @@ export const POST = defineHandler(async (c) => {
       continue;
     }
     parentUpdates.push(db.prepare('UPDATE issues SET parent_issue_id = ? WHERE id = ?').bind(parentId, row.id));
-  }
-  if (prepared.length > 0) {
-    parentUpdates.push(
-      mirrorPrimaryCategoryStatement(
-        db,
-        prepared.map((r) => r.id)
-      )
-    );
   }
   if (parentUpdates.length > 0) await db.batch(parentUpdates);
 

@@ -1,3 +1,4 @@
+import { insertCategoriesByIssueKeyStatement } from './categories.ts';
 import { DEFAULT_ISSUE_TYPES, DEFAULT_STATUSES } from './db.ts';
 import { isValidHexColor, nowSql, sanitizeProjectKey } from './http.ts';
 import type { AuthUser, RequestBody, UserRole, UserRow } from './types.ts';
@@ -371,8 +372,8 @@ export async function importTasklogBundle(
     return ids;
   });
   const issueInsertRes = issueItems.length
-    ? await db.batch(
-        issueItems.map((item, i) => {
+    ? await db.batch([
+        ...issueItems.map((item, i) => {
           const { keyId, issueKey } = issueKeys[i];
           const creatorId = author(item.created_by_ref) ?? userId;
           return db
@@ -406,8 +407,11 @@ export async function importTasklogBundle(
               item.created_at || now,
               now
             );
-        })
-      )
+        }),
+        ...issueCategoryIds.flatMap((cids, i) =>
+          cids.length > 0 ? [insertCategoriesByIssueKeyStatement(db, issueKeys[i].issueKey, cids)] : []
+        ),
+      ])
     : [];
 
   let importedComments = 0;
@@ -417,13 +421,6 @@ export async function importTasklogBundle(
     if (item.issue_key) oldKeyToNewId[item.issue_key] = newIssueId;
     oldKeyToNewId[issueKeys[idx].issueKey] = newIssueId;
     if (item.parent_issue_key) parentLinks.push({ issueId: newIssueId, parentKey: item.parent_issue_key });
-    if (issueCategoryIds[idx].length > 0) {
-      followUpStmts.push(
-        db
-          .prepare('INSERT OR IGNORE INTO issue_categories (issue_id, category_id) SELECT ?, value FROM json_each(?)')
-          .bind(newIssueId, JSON.stringify(issueCategoryIds[idx]))
-      );
-    }
 
     for (const cm of item.comments || []) {
       const changeLog = Array.isArray(cm.change_log) ? cm.change_log : [];

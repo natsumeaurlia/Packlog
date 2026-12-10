@@ -108,11 +108,20 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
   let serverChangedSinceDraft = false;
   let lockUpdatedAt: string | undefined;
 
+  function mergeExistingCategories(): void {
+    const existingCategories = existing?.categories;
+    if (!Array.isArray(existingCategories) || existingCategories.length === 0) return;
+    const known = new Set((meta.categories || []).map((cat: ApiData) => Number(cat.id)));
+    const extra = existingCategories.filter((cat: ApiData) => !known.has(Number(cat.id)));
+    if (extra.length > 0) meta = { ...meta, categories: [...(meta.categories || []), ...extra] };
+  }
+
   async function fetchExisting(): Promise<void> {
     if (!editIssueKey) return;
     const res = await api(`/api/issues/${encodeURIComponent(editIssueKey)}`);
     existing = res.issue;
     existingParent = res.parent || null;
+    mergeExistingCategories();
   }
 
   await fetchExisting();
@@ -243,6 +252,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
       state.projectMeta = freshMeta;
       meta = freshMeta;
     }
+    mergeExistingCategories();
     restoredDraft = null;
     serverChangedSinceDraft = false;
     lockUpdatedAt = existing?.updated_at;

@@ -277,7 +277,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
                  data-start="${esc(formatYmd(sDt))}"
                  data-end="${esc(formatYmd(eDt))}"
                  style="left:${leftPx}px;width:${widthPx}px;background:${barBg};border:1px solid ${esc(accentColor)};--bar-accent:${esc(accentColor)};"
-                 title="${esc(iss.issue_key)} ${esc(iss.summary)} (${esc(formatDateWithTime(formatYmd(sDt), iss.start_date ? iss.start_time : ''))} 〜 ${esc(formatDateWithTime(formatYmd(eDt), iss.due_date ? iss.due_time : ''))}) ドラッグで移動・端ドラッグで期間変更">
+                 title="${esc(iss.issue_key)} ${esc(iss.summary)} (${esc(formatDateWithTime(formatYmd(sDt), iss.start_time))} 〜 ${esc(formatDateWithTime(formatYmd(eDt), iss.due_time))}) ドラッグで移動・端ドラッグで期間変更">
               <div class="gantt-bar-handle left" data-resize="left"></div>
               <span class="gantt-bar-label">${esc(iss.issue_key)} ${esc(iss.summary)}</span>
               <div class="gantt-bar-handle right" data-resize="right"></div>

@@ -33,7 +33,7 @@ export function resolveTimes(
       return { error: { code: 'INVALID_TIME', message: '時刻は HH:MM の形式で入力してください（例: 09:30）' } };
     }
     const nextDate = String((body[date] !== undefined ? body[date] : current[date]) || '');
-    const nextTime = asked !== undefined ? String(asked) : nextDate ? current[time] || '' : '';
+    const nextTime = asked !== undefined ? asked : nextDate ? current[time] || '' : '';
     if (nextTime && !isIssueDate(nextDate)) {
       return { error: { code: 'TIME_WITHOUT_DATE', message: `${label}時刻を付けるには${label}日を入力してください` } };
     }

@@ -75,9 +75,14 @@ function isCsrfExemptPath(pathname: string): boolean {
   );
 }
 
-function hasNonCookieAuth(request: Request): boolean {
-  const url = new URL(request.url);
-  return Boolean(request.headers.get('X-API-Key') || request.headers.get('Authorization') || url.searchParams.get('apiKey'));
+/**
+ * Only headers count: a form on another site can put `?apiKey=` in its URL but cannot set a header.
+ * The session cookie cancels them, since resolveRequestGate signs in with it when the key or token does not work.
+ * It is matched on the raw header because parseCookies throws on a value it cannot decode.
+ */
+function hasAuthHeaderWithoutSession(request: Request): boolean {
+  const header = request.headers.get('X-API-Key') || request.headers.get('Authorization');
+  return Boolean(header) && !/(?:^|;)\s*tasklog_session\s*=/.test(request.headers.get('Cookie') ?? '');
 }
 
 function isTrustedOrigin(origin: string, requestUrl: string): boolean {
@@ -118,7 +123,7 @@ async function enforceCsrf(c: Context, next: () => Promise<unknown>): Promise<Re
   if (SAFE_METHODS.has(request.method)) return invokeNext(next);
 
   const url = new URL(request.url);
-  if (!url.pathname.startsWith('/api/') || isCsrfExemptPath(url.pathname) || hasNonCookieAuth(request)) {
+  if (!url.pathname.startsWith('/api/') || isCsrfExemptPath(url.pathname) || hasAuthHeaderWithoutSession(request)) {
     return invokeNext(next);
   }
 

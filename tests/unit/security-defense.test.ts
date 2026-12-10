@@ -14,11 +14,13 @@ import * as healthRoute from '../../routes/api/health.ts';
 import * as shareApproveRoute from '../../routes/api/share/[token]/approve.ts';
 import * as shareCommentRoute from '../../routes/api/share/[token]/comments.ts';
 import * as shareGetRoute from '../../routes/api/share/[token]/index.ts';
+import * as issueRoute from '../../routes/api/issues/[key]/index.ts';
 import * as issuesRoute from '../../routes/api/projects/[key]/issues/index.ts';
 import { consumeRateLimit, isRateLimited, pruneExpiredRateLimits } from '../../server/rate-limit.ts';
 import { isBlockedEdgeProbe } from '../../server/security.ts';
 import type { Env } from '../../server/types.ts';
 import { createMemoryBucket, createMemoryDb, seededApiKey } from '../helpers/memory-db.ts';
+import { sessionCookieFor, userIdOf } from '../helpers/org.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
 
 const PASSWORD = ['tasklog', '123'].join('');
@@ -37,6 +39,7 @@ async function createSecurityHarness(origin = 'http://localhost:8787') {
       '/api/auth/password-reset': resetRoute,
       '/api/auth/password-reset/confirm': resetConfirmRoute,
       '/api/projects/:key/issues': issuesRoute,
+      '/api/issues/:key': issueRoute,
       '/api/attachments/:id/download': attachmentDownloadRoute,
       '/api/share/:token': shareGetRoute,
       '/api/share/:token/comments': shareCommentRoute,
@@ -205,6 +208,63 @@ describe('Layer 1 security headers and edge defense', () => {
       body: { summary: 'api key issue' },
     });
     assert.equal(keyRes.status, 201);
+
+    const scriptRes = await app.request(`/api/projects/TASK/issues?apiKey=${apiKey}`, {
+      method: 'POST',
+      body: { summary: 'script issue' },
+    });
+    assert.equal(scriptRes.status, 201);
+
+    const bearerRes = await app.request('/api/projects/TASK/issues', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cookie.split('=')[1]}`, Origin: 'https://external-client.example' },
+      body: { summary: 'bearer session issue' },
+    });
+    assert.equal(bearerRes.status, 201);
+  });
+
+  for (const [credential, path, headers, gap] of [
+    ['an apiKey parameter', '/api/issues/TASK-2?apiKey=pk_nothing', {}, ''],
+    ['an X-API-Key header', '/api/issues/TASK-2', { 'X-API-Key': 'pk_nothing' }, ''],
+    ['an Authorization header', '/api/issues/TASK-2', { Authorization: 'Bearer nothing' }, ''],
+    ['an X-API-Key header', '/api/issues/TASK-2', { 'X-API-Key': 'pk_nothing' }, ' '],
+    ['an Authorization header', '/api/issues/TASK-2', { Authorization: 'Bearer nothing' }, ' '],
+    ['an X-API-Key header', '/api/issues/TASK-2', { 'X-API-Key': 'pk_nothing' }, '\t'],
+    ['an Authorization header', '/api/issues/TASK-2', { Authorization: 'Bearer nothing' }, '\t'],
+  ] as const) {
+    it(`rejects a cross-site request with the cookie ${JSON.stringify(`tasklog_session${gap}=`)} and an unusable key in ${credential}`, async () => {
+      const { app, sqlite } = await createSecurityHarness('https://tasklog.example.com');
+      const cookie = sessionCookieFor(sqlite, userIdOf(sqlite, 'sato')).replace('=', `${gap}=`);
+      const res = await app.request(path, {
+        method: 'DELETE',
+        headers: { ...headers, Cookie: cookie, Origin: 'https://other.example.com', 'Sec-Fetch-Site': 'same-site' },
+      });
+      assert.equal(res.status, 403);
+      assert.equal(res.data.error.code, 'CSRF_REJECTED');
+      assert.ok(sqlite.prepare("SELECT 1 FROM issues WHERE issue_key = 'TASK-2'").get());
+    });
+  }
+
+  it('refuses a sign-in form from another site that adds an apiKey parameter', async () => {
+    const { app } = await createSecurityHarness('https://tasklog.example.com');
+    const res = await app.request('/api/auth/login?apiKey=pk_nothing', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' },
+      body: new URLSearchParams({ email: 'admin@tasklog.example', password: PASSWORD }).toString(),
+    });
+    assert.equal(res.status, 403);
+    assert.equal(res.data.error.code, 'CSRF_REJECTED');
+    assert.deepEqual(res.headers.getSetCookie(), []);
+  });
+
+  it('accepts an API key sent with a cookie that does not decode', async () => {
+    const { app, sqlite } = await createSecurityHarness('https://tasklog.example.com');
+    const res = await app.request('/api/projects/TASK/issues', {
+      method: 'POST',
+      headers: { 'X-API-Key': seededApiKey(sqlite, 'admin'), Cookie: 'x=%', Origin: 'https://external-client.example' },
+      body: { summary: 'api key issue' },
+    });
+    assert.equal(res.status, 201);
   });
 
   it('enforces the 2MB body limit on standard API routes', async () => {

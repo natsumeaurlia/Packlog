@@ -14,7 +14,7 @@ export interface RouteResponse {
 }
 
 export interface RouteApp {
-  /** Sends a request and waits for the background work it scheduled before returning. */
+  /** Sends a request, with a string body as is and any other body as JSON, and waits for the background work it scheduled. */
   request(path: string, options?: { method?: string; body?: unknown; headers?: Record<string, string> }): Promise<RouteResponse>;
 }
 
@@ -43,7 +43,7 @@ export function createRouteApp(env: Env, routes: Record<string, RouteModule>, { 
       let body: string | undefined;
       if (options.body !== undefined) {
         headers['Content-Type'] ??= 'application/json';
-        body = JSON.stringify(options.body);
+        body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
       }
       const res = await app.request(`${origin}${path}`, { method: options.method ?? 'GET', headers, body }, env, executionCtx);
       await background.flush();

@@ -12,7 +12,18 @@ import {
 import type { CurrentIssuePeople, HydratedIssue, ParsedPeopleInput } from './assignees.ts';
 import { requireAuth } from './auth.ts';
 import { apiContext, rawParam } from './context.ts';
-import { CONFLICT_MESSAGE, conflict, error, extractMentions, json, nextUpdatedAt, nowSql, parseBody, safeJsonParse } from './http.ts';
+import {
+  asText,
+  CONFLICT_MESSAGE,
+  conflict,
+  error,
+  extractMentions,
+  json,
+  nextUpdatedAt,
+  nowSql,
+  parseBody,
+  safeJsonParse,
+} from './http.ts';
 import { recordActivity, notifyUsersAndEmail, PRIORITIES, RESOLUTIONS } from './db.ts';
 import type { BackgroundContext } from './db.ts';
 import { claimInlineAttachments } from './files.ts';
@@ -83,11 +94,15 @@ export function checkCustomFields(fields: CustomFieldRow[], input: unknown, curr
   for (const [key, raw] of Object.entries(given as Record<string, unknown>)) {
     const field = fields.find((f) => String(f.id) === key);
     if (!field) return fail(`このプロジェクトにないカスタム属性です: ${key}`);
-    if (raw === null || raw === undefined || String(raw).trim() === '') {
+    if (raw !== null && typeof raw === 'object') {
+      return fail(`「${field.name}」の値が正しくありません`);
+    }
+    const rawText = asText(raw);
+    if (!rawText.trim()) {
       delete merged[key];
       continue;
     }
-    const text = String(raw).trim();
+    const text = rawText.trim();
     if (field.field_type === 'number') {
       const n = Number(text);
       if (!Number.isFinite(n)) return fail(`「${field.name}」には数値を入力してください`);
@@ -100,7 +115,7 @@ export function checkCustomFields(fields: CustomFieldRow[], input: unknown, curr
       if (!options.map(String).includes(text)) return fail(`「${field.name}」の選択肢にない値です: ${text}`);
       merged[key] = text;
     } else {
-      merged[key] = field.field_type === 'textarea' ? String(raw) : text;
+      merged[key] = field.field_type === 'textarea' ? rawText : text;
     }
   }
   const missing = fields.find((f) => f.required && merged[f.id] === undefined);
@@ -325,7 +340,7 @@ const TEXT_FIELD_SPECS: { field: keyof IssueRow; label: string }[] = [
 ];
 
 const NULLABLE_NUM_FIELDS: { field: keyof IssueRow; label: string; format?: (v: unknown) => unknown }[] = [
-  { field: 'resolution_id', label: '完了理由', format: (v) => (v == null ? '未設定' : RESOLUTION_MAP[v as number] || String(v)) },
+  { field: 'resolution_id', label: '完了理由', format: (v) => (v == null ? '未設定' : RESOLUTION_MAP[v as number] || asText(v)) },
   { field: 'estimated_hours', label: '予定時間' },
   { field: 'actual_hours', label: '実績時間' },
 ];
@@ -398,7 +413,7 @@ export async function applyIssueUpdate(
     const rawOld = issue[field];
     const normNew = newVal === '' ? null : newVal;
     const normOld = rawOld === '' ? null : rawOld;
-    if (String(normNew ?? '') !== String(normOld ?? '')) {
+    if (asText(normNew) !== asText(normOld)) {
       updates.push(`${field} = ?`);
       vals.push(storeVal);
       pendingChanges.push({ field, label, oldVal: normOld, newVal: normNew, ...opts });
@@ -406,7 +421,13 @@ export async function applyIssueUpdate(
   };
 
   for (const { field, label } of TEXT_FIELD_SPECS) {
-    if (body[field] !== undefined) stageChange(field, label, body[field], String(body[field] || ''));
+    const v = body[field];
+    if (v === undefined) continue;
+    if (v !== null && typeof v !== 'string') {
+      return { error: `${label}は文字列で指定してください`, issue: null, changeLog: null, commentId: null };
+    }
+    const next = v ?? '';
+    stageChange(field, label, next, next);
   }
   for (const { field, label, table } of FK_FIELD_SPECS) {
     if (body[field] !== undefined) {
@@ -463,7 +484,7 @@ export async function applyIssueUpdate(
 
   const lookupKeys = new Map<string, { table: LookupTable; id: unknown }>();
   const queueLookup = (table: LookupTable, id: unknown) => {
-    if (id) lookupKeys.set(`${table}:${String(id)}`, { table, id });
+    if (id) lookupKeys.set(`${table}:${asText(id)}`, { table, id });
   };
   for (const ch of pendingChanges) {
     if (ch.table) {
@@ -516,7 +537,7 @@ export async function applyIssueUpdate(
     });
   }
 
-  const resolveFk = (table: LookupTable, v: unknown) => (v ? (nameMap.get(`${table}:${String(v)}`) ?? String(v)) : '未設定');
+  const resolveFk = (table: LookupTable, v: unknown) => (v ? (nameMap.get(`${table}:${asText(v)}`) ?? asText(v)) : '未設定');
   const changeLog: ChangeLogEntry[] = [
     ...pendingChanges.map((ch) => ({
       field: ch.field,

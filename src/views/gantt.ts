@@ -1,9 +1,11 @@
 import {
   api,
+  asText,
   state,
   esc,
   safeColor,
   toast,
+  refreshView,
   openModal,
   avatarHtml,
   ICONS,
@@ -16,7 +18,7 @@ import type { ApiData } from '../api.ts';
 
 function parseYmd(s: unknown): Date | null {
   if (!s) return null;
-  const parts = String(s).slice(0, 10).split('-').map(Number);
+  const parts = asText(s).slice(0, 10).split('-').map(Number);
   if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
   return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
 }
@@ -442,34 +444,34 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
     // Bind controls
     container.querySelector<HTMLElement>('#g-toggle-filter')!.onclick = () => {
       filterOpen = !filterOpen;
-      load();
+      void load();
     };
     container.querySelector<HTMLInputElement>('#g-start-date')!.onchange = (e: Event) => {
       const parsed = parseYmd((e.target as HTMLInputElement).value);
       if (parsed) {
         rangeStart = parsed;
-        load();
+        void load();
       }
     };
     container.querySelector<HTMLElement>('#g-prev')!.onclick = () => {
       rangeStart = addDaysDate(rangeStart, scale === 'month' ? -30 : -14);
-      load();
+      void load();
     };
     container.querySelector<HTMLElement>('#g-next')!.onclick = () => {
       rangeStart = addDaysDate(rangeStart, scale === 'month' ? 30 : 14);
-      load();
+      void load();
     };
     container.querySelector<HTMLElement>('#g-today')!.onclick = () => {
       rangeStart = addDaysDate(todayUtc, -10);
-      load();
+      void load();
     };
     container.querySelector<HTMLSelectElement>('#g-scale')!.onchange = (e: Event) => {
       scale = (e.target as HTMLSelectElement).value;
-      load();
+      void load();
     };
     container.querySelector<HTMLSelectElement>('#g-group')!.onchange = (e: Event) => {
       grouping = (e.target as HTMLSelectElement).value;
-      load();
+      void load();
     };
     container.querySelector<HTMLElement>('#g-undated-btn')!.onclick = () => openUndatedModal(undatedIssues, data.undatedCount || 0);
 
@@ -478,7 +480,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
       if (el)
         el.onchange = (e: Event) => {
           setter((e.target as HTMLSelectElement).value);
-          load();
+          void load();
         };
     };
     bindOpt('#g-type', (v: string) => {
@@ -502,7 +504,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
       meBtn.onclick = () => {
         const myId = String(state.user?.id || '');
         assigneeId = String(assigneeId) === myId ? '' : myId;
-        load();
+        void load();
       };
     }
 
@@ -510,13 +512,13 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
     if (hideBtn)
       hideBtn.onclick = () => {
         hideLeft = true;
-        load();
+        void load();
       };
     const showBtn = container.querySelector<HTMLElement>('#g-show-left');
     if (showBtn)
       showBtn.onclick = () => {
         hideLeft = false;
-        load();
+        void load();
       };
 
     container.querySelectorAll<HTMLElement>('[data-toggle-proj]').forEach((b) => {
@@ -524,14 +526,14 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
         const key = b.dataset.toggleProj!;
         if (selectedProjects.includes(key)) selectedProjects = selectedProjects.filter((k) => k !== key);
         else selectedProjects.push(key);
-        load();
+        void load();
       };
     });
 
     container.querySelectorAll<HTMLElement>('.gantt-row[data-row-key]').forEach((row) => {
       row.onclick = (e: MouseEvent) => {
         if ((e.target as HTMLElement | null)?.closest('a')) return;
-        loadSidePanel(row.dataset.rowKey!);
+        void loadSidePanel(row.dataset.rowKey!);
       };
     });
 
@@ -566,7 +568,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
           window.removeEventListener('mousemove', onMove);
           window.removeEventListener('mouseup', onUp);
           if (!moved) {
-            loadSidePanel(bar.dataset.barKey!);
+            await loadSidePanel(bar.dataset.barKey!);
             return;
           }
           const deltaDays = Math.round((ev.clientX - startX) / dayWidth);
@@ -591,11 +593,10 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
               body: { start_date: formatYmd(newStart), due_date: formatYmd(newEnd) },
             });
             toast(`${bar.dataset.barKey} の日程を更新しました (${formatYmd(newStart)} 〜 ${formatYmd(newEnd)})`);
-            load();
           } catch (err) {
             toast((err as Error).message, 'error');
-            load();
           }
+          await refreshView(load);
         };
 
         window.addEventListener('mousemove', onMove);
@@ -603,7 +604,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
       };
     });
 
-    if (sideIssueKey) loadSidePanel(sideIssueKey);
+    if (sideIssueKey) void loadSidePanel(sideIssueKey);
   }
 
   await load();

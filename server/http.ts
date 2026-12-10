@@ -85,8 +85,15 @@ export function extractMentions(text: string | null | undefined): string[] {
   return [...new Set(matches)];
 }
 
+/** Converts a primitive value to text; nullish values and objects become `''` instead of `[object Object]`. */
+export function asText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') return String(value);
+  return '';
+}
+
 export function csvEscape(val: unknown): string {
-  const s = val == null ? '' : String(val);
+  const s = asText(val);
   if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
@@ -94,7 +101,7 @@ export function csvEscape(val: unknown): string {
 }
 
 export function sanitizeProjectKey(raw: unknown): string {
-  return String(raw || '')
+  return asText(raw)
     .toUpperCase()
     .replace(/[^A-Z0-9_]/g, '')
     .slice(0, 20);

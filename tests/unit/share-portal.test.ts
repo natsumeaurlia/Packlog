@@ -635,3 +635,117 @@ describe('wiki history a guest sees', () => {
     for (const guest of guests) assert.equal((await w.app.request(`/api/projects/TASK/wikis/${id}`, { headers: guest })).status, 404);
   });
 });
+
+describe('activity a guest sees in the feeds', () => {
+  type FeedActivity = { wiki_id: number | null; content: { version?: number; comment?: string } };
+
+  async function setupFeeds() {
+    const w = await setupWorkspace();
+    const sato = w.as('sato');
+    const guests = [w.as('client_guest'), w.as('proj_guest')];
+    const create = async (name: string, isInternal: boolean) => {
+      const res = await w.app.request('/api/projects/TASK/wikis', {
+        method: 'POST',
+        headers: sato,
+        body: { name, content: '一版', is_internal: isInternal },
+      });
+      assert.equal(res.status, 201);
+      return res.data.wiki.id as number;
+    };
+    const save = async (id: number, body: Record<string, unknown>) => {
+      const res = await w.app.request(`/api/projects/TASK/wikis/${id}`, { method: 'PATCH', headers: sato, body });
+      assert.equal(res.status, 200);
+    };
+    const publishAfterInternal = async () => {
+      const id = await create('INTERNAL_ERA_NAME', true);
+      await save(id, { content: '社内の二版' });
+      await save(id, { name: '公開後の名前', content: '公開版', is_internal: false });
+      return id;
+    };
+    const comment = async (content: string, isInternal: boolean) => {
+      const res = await w.app.request('/api/issues/TASK-1/comments', {
+        method: 'POST',
+        headers: sato,
+        body: { content, is_internal: isInternal },
+      });
+      assert.equal(res.status, 200);
+      return res.data.commentId as number;
+    };
+    const feeds = async (headers: Record<string, string>) => {
+      const responses = [await w.app.request('/api/projects/TASK/home', { headers }), await w.app.request('/api/dashboard', { headers })];
+      for (const res of responses) assert.equal(res.status, 200);
+      return responses.map((res) => res.data as { activities: FeedActivity[] });
+    };
+    const wikiVersions = (data: { activities: FeedActivity[] }, id: number) =>
+      data.activities
+        .filter((a) => a.wiki_id === id)
+        .map((a) => a.content.version ?? 1)
+        .sort((a, b) => a - b);
+    const appearsOnlyToMembers = async (text: string) => {
+      for (const data of await feeds(sato)) assert.ok(JSON.stringify(data.activities).includes(text));
+      for (const guest of guests) for (const data of await feeds(guest)) assert.ok(!JSON.stringify(data).includes(text));
+    };
+    return { w, sato, guests, create, save, publishAfterInternal, comment, feeds, wikiVersions, appearsOnlyToMembers };
+  }
+
+  it('hides from a guest the activity recorded while a page was internal, and shows the save that made it public', async () => {
+    const { guests, publishAfterInternal, feeds, wikiVersions } = await setupFeeds();
+    const id = await publishAfterInternal();
+    for (const guest of guests) {
+      for (const data of await feeds(guest)) {
+        assert.deepEqual(wikiVersions(data, id), [3]);
+        assert.ok(!JSON.stringify(data).includes('INTERNAL_ERA_NAME'));
+      }
+    }
+  });
+
+  it('shows members and administrators every activity of that page', async () => {
+    const { w, sato, publishAfterInternal, feeds, wikiVersions } = await setupFeeds();
+    const id = await publishAfterInternal();
+    for (const headers of [sato, w.as('admin')]) {
+      for (const data of await feeds(headers)) assert.deepEqual(wikiVersions(data, id), [1, 2, 3]);
+    }
+  });
+
+  it('hides from a guest every activity of a page that is internal now, including one recorded while it was public', async () => {
+    const { sato, guests, create, save, feeds, wikiVersions } = await setupFeeds();
+    const id = await create('今は社内', false);
+    await save(id, { is_internal: true });
+    for (const data of await feeds(sato)) assert.deepEqual(wikiVersions(data, id), [1, 2]);
+    for (const guest of guests) {
+      for (const data of await feeds(guest)) assert.deepEqual(wikiVersions(data, id), []);
+    }
+  });
+
+  it('hides from a guest the activity of an internal comment after the comment is deleted', async () => {
+    const { w, sato, comment, appearsOnlyToMembers } = await setupFeeds();
+    const id = await comment('DELETED_INTERNAL_NOTE', true);
+    assert.equal((await w.app.request(`/api/issues/TASK-1/comments/${id}`, { method: 'DELETE', headers: sato })).status, 200);
+    await appearsOnlyToMembers('DELETED_INTERNAL_NOTE');
+  });
+
+  it('hides from a guest the activity of an internal page after the page is deleted', async () => {
+    const { w, sato, create, appearsOnlyToMembers } = await setupFeeds();
+    const id = await create('DELETED_INTERNAL_PAGE', true);
+    assert.equal((await w.app.request(`/api/projects/TASK/wikis/${id}`, { method: 'DELETE', headers: sato })).status, 200);
+    await appearsOnlyToMembers('DELETED_INTERNAL_PAGE');
+  });
+
+  it('leaves the issue and comment activities a guest sees as they were', async () => {
+    const { guests, publishAfterInternal, comment, feeds } = await setupFeeds();
+    await comment('公開の連絡', false);
+    await comment('社内のメモ INTERNAL_NOTE', true);
+    const nonWiki = async () => {
+      const lists = [];
+      for (const guest of guests) for (const data of await feeds(guest)) lists.push(data.activities.filter((a) => a.wiki_id === null));
+      return lists;
+    };
+    const before = await nonWiki();
+    for (const list of before) {
+      assert.ok(list.some((a) => a.content.comment === '公開の連絡'));
+      assert.ok(!JSON.stringify(list).includes('INTERNAL_NOTE'));
+    }
+    await publishAfterInternal();
+    assert.deepEqual(await nonWiki(), before);
+  });
+});

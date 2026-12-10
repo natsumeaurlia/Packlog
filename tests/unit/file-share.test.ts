@@ -126,6 +126,8 @@ describe('file share links', () => {
       [[link.link.id, 2]]
     );
     assert.ok(!JSON.stringify(members.data).includes(link.token));
+    const otherProject = await w.shares('GET', '', undefined, w.sato, 'WEB');
+    assert.deepEqual([otherProject.status, otherProject.data], [200, { links: [] }], 'a member of WEB sees no link of TASK');
   });
 
   it('serves only safe inline types on public share links and sanitizes Content-Type parameters', async () => {
@@ -259,7 +261,8 @@ describe('file share links', () => {
       );
     }
     const issued = sent.Cookie.split('=')[1].split('.')[0];
-    assert.deepEqual((await link.get('', { Cookie: `tasklog_fshare=${issued}.${'0'.repeat(64)}` })).data, { locked: true });
+    const withoutPassword = createHash('sha256').update(`${link.token}:${issued}`).digest('hex');
+    assert.deepEqual((await link.get('', { Cookie: `tasklog_fshare=${issued}.${withoutPassword}` })).data, { locked: true });
 
     for (const offsetMs of [12 * 60 * 60 * 1000 + 1000, -120 * 1000]) {
       setSystemTime(new Date(Date.now() + offsetMs));

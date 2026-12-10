@@ -256,11 +256,11 @@ export async function importTasklogBundle(
     const start = setupStmts.length;
     items.forEach((item, i) => setupStmts.push(build(item, i)));
     return () => {
-      const byName: Record<string, number> = {};
+      const byName = new Map<string, number>();
       const byRef = new Map<string, number>();
       items.forEach((item, i) => {
         const id = setupRes[start + i].meta.last_row_id;
-        byName[keyOf(item)] = id;
+        byName.set(keyOf(item), id);
         if ('ref' in item && item.ref !== undefined && item.ref !== null) byRef.set(String(item.ref), id);
       });
       return { byName, byRef };
@@ -329,7 +329,7 @@ export async function importTasklogBundle(
   const { byName: statusMap, byRef: statusRefs } = getStatusMap();
   const { byName: categoryMap, byRef: categoryRefs } = getCategoryMap();
   const { byName: milestoneMap } = getMilestoneMap();
-  const customFieldIds = new Map<string, number>(Object.entries(getCustomFieldMap().byName));
+  const customFieldIds = getCustomFieldMap().byName;
 
   const customFieldValues = (raw: unknown) =>
     JSON.stringify(
@@ -340,8 +340,8 @@ export async function importTasklogBundle(
       )
     );
 
-  const defaultTypeId = Object.values(typeMap)[0] || null;
-  const defaultStatusId = Object.values(statusMap)[0] || null;
+  const defaultTypeId = typeMap.values().next().value ?? null;
+  const defaultStatusId = statusMap.values().next().value ?? null;
 
   // Issues & comments
   let maxKeyId = 0;
@@ -373,17 +373,17 @@ export async function importTasklogBundle(
               projectId,
               keyId,
               issueKey,
-              (item.issue_type_name && typeMap[item.issue_type_name]) || defaultTypeId,
+              (item.issue_type_name && typeMap.get(item.issue_type_name)) || defaultTypeId,
               String(item.summary || '(件名なし)'),
               String(item.description || ''),
               (item.status_ref != null && statusRefs.get(String(item.status_ref))) ||
-                (item.status_name && statusMap[item.status_name]) ||
+                (item.status_name && statusMap.get(item.status_name)) ||
                 defaultStatusId,
               Number(item.priority_id) || 3,
               (item.category_ref != null && categoryRefs.get(String(item.category_ref))) ||
-                (item.category_name && categoryMap[item.category_name]) ||
+                (item.category_name && categoryMap.get(item.category_name)) ||
                 null,
-              (item.milestone_name && milestoneMap[item.milestone_name]) || null,
+              (item.milestone_name && milestoneMap.get(item.milestone_name)) || null,
               linked(item.assignee_ref) ?? null,
               String(item.start_date || ''),
               String(item.due_date || ''),
@@ -416,8 +416,12 @@ export async function importTasklogBundle(
         const e = entry as Record<string, unknown>;
         if (e.field !== 'status_id') return entry;
         const next = { ...e };
-        if (next.old_id != null && statusRefs.has(String(next.old_id))) next.old_id = statusRefs.get(String(next.old_id));
-        if (next.new_id != null && statusRefs.has(String(next.new_id))) next.new_id = statusRefs.get(String(next.new_id));
+        for (const idKey of ['old_id', 'new_id'] as const) {
+          if (next[idKey] === undefined) continue;
+          const mapped = next[idKey] != null ? statusRefs.get(String(next[idKey])) : undefined;
+          if (mapped !== undefined) next[idKey] = mapped;
+          else delete next[idKey];
+        }
         return next;
       });
       const hasAuthorRef = cm.author_ref !== null && cm.author_ref !== undefined && String(cm.author_ref).trim() !== '';

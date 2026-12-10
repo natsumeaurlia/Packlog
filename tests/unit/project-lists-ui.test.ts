@@ -161,6 +161,16 @@ describe('settings list interactions', () => {
       assert.equal(box.checked, true);
       assert.equal(box.disabled, false);
       assert.ok(refreshes >= 1);
+
+      // Resetting DOM checked while a false->true request fails still restores committed=false (not !box.checked).
+      toggleAttempt = 1;
+      render();
+      const box2 = host.querySelector('[data-status-hidden="5"]');
+      box2.checked = true;
+      box2.onchange(new win.Event('change'));
+      box2.checked = false;
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(box2.checked, false);
     });
   });
 });
@@ -195,9 +205,9 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
     const emptyOrder = await call('PUT', '/api/projects/TASK/statuses/order', {});
     assert.deepEqual([emptyOrder.status, emptyOrder.data.error?.message], [400, 'ids に並べる順の ID を重複なく指定してください']);
     assert.equal((await call('POST', '/api/projects/TASK/statuses', { name: 'ヌル', is_closed: null })).data.status.is_closed, 0);
-    assert.equal((await call('POST', '/api/projects/TASK/issue-types', { name: '調査', is_closed: 'on' })).status, 201);
+    assert.equal((await call('POST', '/api/projects/TASK/issue-types', { name: '調査', is_closed: 'yes' })).status, 201);
 
-    // Burndown stays accurate after renaming a closed status.
+    // Name-only logs (60 comments) get stamped atomically before rename, even when Done -> Open collides with Open.
     const today = new Date().toISOString().slice(0, 10);
     const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
     const ms = sqlite
@@ -205,15 +215,32 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
       .get(yesterday, today) as { id: number };
     const iss = await call('POST', '/api/projects/MKT/issues', { summary: 'A', milestone_id: ms.id });
     sqlite.prepare('UPDATE issues SET created_at = ? WHERE id = ?').run(`${yesterday} 09:00:00`, iss.data.issue.id);
+    const openId = (sqlite.prepare("SELECT id FROM statuses WHERE project_id = 3 AND name = '未対応'").get() as { id: number }).id;
     const closedId = (sqlite.prepare("SELECT id FROM statuses WHERE project_id = 3 AND name = '完了'").get() as { id: number }).id;
     await call('PATCH', `/api/issues/${iss.data.issue.issue_key}`, { status_id: closedId });
-    await call('PATCH', `/api/projects/MKT/statuses/${closedId}`, { name: 'Done' });
+    const legacyLog = JSON.stringify([{ field: 'status_id', label: '状態', old: '未対応', new: '完了' }]);
+    for (let k = 0; k < 60; k++) {
+      sqlite
+        .prepare('INSERT INTO issue_comments (issue_id, content, change_log_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .run(iss.data.issue.id, '', legacyLog, `${today} 00:00:00`, `${today} 00:00:00`);
+    }
+    await call('PATCH', `/api/projects/MKT/statuses/${closedId}`, { name: '未対応' });
+    const stamped = sqlite.prepare('SELECT change_log_json FROM issue_comments WHERE issue_id = ?').all(iss.data.issue.id) as {
+      change_log_json: string;
+    }[];
+    assert.equal(stamped.length, 61);
+    assert.ok(
+      stamped.every((r) => {
+        const e = JSON.parse(r.change_log_json)[0] as { old_id?: number; new_id?: number };
+        return e.old_id === openId && e.new_id === closedId;
+      })
+    );
     assert.deepEqual(
       ((await call('GET', '/api/projects/MKT/home')).data.burndown.series as { remaining: number }[]).map((p) => p.remaining),
       [1, 0]
     );
 
-    // Colliding status and category names keep their exact issue associations via refs on export/import.
+    // Colliding status/category names keep issue associations via refs, and import remaps mapped IDs while clearing unmapped ones.
     const stOpen = await call('POST', '/api/projects/TASK/statuses', {
       name: '重複',
       color: '#3E63DD',
@@ -239,7 +266,16 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
       category_id: catB.data.category.id,
     });
 
-    const imported = await call('POST', '/api/migration/json/import', (await call('GET', '/api/projects/TASK/export/json')).data);
+    const bundle = (await call('GET', '/api/projects/TASK/export/json')).data;
+    bundle.issues[0].comments.push({
+      content: '',
+      created_at: `${today} 00:00:00`,
+      change_log: [
+        { field: 'status_id', label: '状態', old: '未対応', new: '重複', old_id: stOpen.data.status.id, new_id: stHide.data.status.id },
+        { field: 'status_id', label: '状態', old: '消えた状態', new: '消えた完了', old_id: 99999, new_id: 88888 },
+      ],
+    });
+    const imported = await call('POST', '/api/migration/json/import', bundle);
     assert.equal(imported.status, 201);
     const copyIssues = (await call('GET', `/api/projects/${imported.data.project.project_key}/issues`)).data.issues as {
       key_id: number;
@@ -248,5 +284,28 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
     }[];
     const [a, b] = [i1.data.issue.key_id, i2.data.issue.key_id].map((k) => copyIssues.find((i) => i.key_id === k)!);
     assert.deepEqual([a.is_closed, a.category_color, b.is_closed, b.category_color], [0, '#00836B', 1, '#E5484D']);
+
+    const copyComments = sqlite
+      .prepare('SELECT cm.change_log_json FROM issue_comments cm JOIN issues i ON i.id = cm.issue_id WHERE i.project_id = ?')
+      .all(imported.data.project.id) as { change_log_json: string }[];
+    const importedEntries = copyComments.flatMap(
+      (c) => JSON.parse(c.change_log_json) as { old?: string; old_id?: number; new_id?: number }[]
+    );
+    const mappedEntry = importedEntries.find((e) => e.old === '未対応' && e.new_id !== undefined)!;
+    const unmappedEntry = importedEntries.find((e) => e.old === '消えた状態')!;
+    assert.ok(mappedEntry.old_id !== stOpen.data.status.id && mappedEntry.new_id !== stHide.data.status.id);
+    assert.deepEqual(['old_id' in unmappedEntry, 'new_id' in unmappedEntry], [false, false]);
+
+    // A bundle without refs accepts `__proto__` category name cleanly.
+    const protoImport = await call('POST', '/api/migration/json/import', {
+      project: { project_key: 'PROTO', name: 'Proto' },
+      categories: [{ name: '__proto__' }],
+      issues: [{ key_id: 1, summary: 'P', category_name: '__proto__' }],
+    });
+    assert.equal(protoImport.status, 201);
+    assert.equal(
+      (await call('GET', `/api/projects/${protoImport.data.project.project_key}/issues`)).data.issues[0].category_name,
+      '__proto__'
+    );
   });
 });

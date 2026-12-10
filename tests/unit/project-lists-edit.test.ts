@@ -75,8 +75,13 @@ describe('project status and category editing', () => {
     });
     const meta = (await call('GET', '/api/projects/TASK')).data.statuses as { id: number; is_closed: number; hidden_on_board: number }[];
     assert.deepEqual(
-      [created.status, meta.find((s) => s.id === id)?.is_closed, meta.find((s) => s.id === created.data.status.id)?.hidden_on_board],
-      [201, 1, 1]
+      [
+        created.status,
+        created.data.status.is_closed,
+        meta.find((s) => s.id === id)?.is_closed,
+        meta.find((s) => s.id === created.data.status.id)?.hidden_on_board,
+      ],
+      [201, 1, 1, 1]
     );
 
     for (const bad of [{ name: ' ' }, { color: 'red' }, { color: '' }, {}])

@@ -4,7 +4,7 @@ import * as v from 'valibot';
 import { requireAuth } from './auth.ts';
 import { apiContext, apiNotFound, digitsParam, rawParam } from './context.ts';
 import { getProjectByKeyOrId } from './db.ts';
-import { error, isValidHexColor, json, parseBody, safeJsonParse } from './http.ts';
+import { error, isValidHexColor, json, parseBody } from './http.ts';
 import type { AuthUser, ProjectRow, RequestBody, UserRole } from './types.ts';
 
 /**
@@ -241,50 +241,35 @@ export async function createColorOrderedResource(
   });
 }
 
-async function stampStatusRenameHistory(
-  db: D1Database,
-  projectId: number,
-  statusId: number,
-  oldName: string
-): Promise<D1PreparedStatement[]> {
-  const { results } = await db
-    .prepare(
-      `SELECT cm.id, cm.change_log_json
-         FROM issue_comments cm
-         JOIN issues i ON i.id = cm.issue_id
-        WHERE i.project_id = ? AND cm.change_log_json LIKE '%"status_id"%'`
-    )
-    .bind(projectId)
-    .all<{ id: number; change_log_json: string }>();
-
-  const updates: D1PreparedStatement[] = [];
-  for (const row of results) {
-    const entries = safeJsonParse(row.change_log_json, null);
-    if (!Array.isArray(entries)) continue;
-    let changed = false;
-    const nextEntries: unknown[] = [];
-    for (const entry of entries) {
-      if (!entry || typeof entry !== 'object' || (entry as Record<string, unknown>).field !== 'status_id') {
-        nextEntries.push(entry);
-        continue;
-      }
-      const next = { ...(entry as Record<string, unknown>) };
-      if (next.old_id === undefined && next.old === oldName) {
-        next.old_id = statusId;
-        changed = true;
-      }
-      if (next.new_id === undefined && next.new === oldName) {
-        next.new_id = statusId;
-        changed = true;
-      }
-      nextEntries.push(next);
-    }
-    if (changed) {
-      updates.push(db.prepare('UPDATE issue_comments SET change_log_json = ? WHERE id = ?').bind(JSON.stringify(nextEntries), row.id));
-    }
-  }
-  return updates;
-}
+const BACKFILL_STATUS_HISTORY_SQL = `UPDATE issue_comments
+SET change_log_json = (
+  SELECT json_group_array(
+    CASE
+      WHEN json_extract(j.value, '$.field') = 'status_id'
+        THEN json_set(
+          j.value,
+          '$.old_id', COALESCE(
+            json_extract(j.value, '$.old_id'),
+            (SELECT s.id FROM statuses s WHERE s.project_id = ?1 AND s.name = json_extract(j.value, '$.old') ORDER BY s.id LIMIT 1)
+          ),
+          '$.new_id', COALESCE(
+            json_extract(j.value, '$.new_id'),
+            (SELECT s.id FROM statuses s WHERE s.project_id = ?1 AND s.name = json_extract(j.value, '$.new') ORDER BY s.id LIMIT 1)
+          )
+        )
+      ELSE json(j.value)
+    END
+  )
+  FROM json_each(issue_comments.change_log_json) j
+)
+WHERE issue_id IN (SELECT id FROM issues WHERE project_id = ?1)
+  AND change_log_json LIKE '%"status_id"%'
+  AND json_valid(change_log_json)
+  AND EXISTS (
+    SELECT 1 FROM json_each(issue_comments.change_log_json) e
+    WHERE json_extract(e.value, '$.field') = 'status_id'
+      AND (json_type(e.value, '$.old_id') IS NULL OR json_type(e.value, '$.new_id') IS NULL)
+  )`;
 
 export async function updateProjectResource(
   c: CloudContext,
@@ -299,33 +284,25 @@ export async function updateProjectResource(
     const parsed = v.safeParse(patchSchemas[table](emptyNameError), defined, { abortEarly: true });
     if (!parsed.success) return error(parsed.issues[0].message, 400);
 
-    const statusId = Number(id);
-    const existing = await env.DB.prepare(`SELECT id, name FROM ${table} WHERE id = ? AND project_id = ?`)
-      .bind(statusId, project.id)
-      .first<{ id: number; name: string }>();
-    if (!existing) return apiNotFound(c);
-
-    const renameHistory =
-      table === 'statuses' && parsed.output.name !== undefined && parsed.output.name !== existing.name
-        ? await stampStatusRenameHistory(env.DB, project.id, statusId, existing.name)
-        : [];
-
+    const resourceId = Number(id);
     const entries = Object.entries(parsed.output);
     const cols = entries.map(([col]) => col);
     const vals = entries.map(([, val]) => val);
-    const [, read] = await env.DB.batch([
+    // Stamp pre-rename status IDs onto name-only logs in the same transaction before the status name changes.
+    const stmts: D1PreparedStatement[] =
+      table === 'statuses' && parsed.output.name !== undefined ? [env.DB.prepare(BACKFILL_STATUS_HISTORY_SQL).bind(project.id)] : [];
+    const updateIdx = stmts.length;
+    stmts.push(
       env.DB.prepare(`UPDATE ${table} SET ${cols.map((col) => `${col} = ?`).join(', ')} WHERE id = ? AND project_id = ?`).bind(
         ...vals,
-        statusId,
+        resourceId,
         project.id
       ),
-      env.DB.prepare(`SELECT * FROM ${table} WHERE id = ? AND project_id = ?`).bind(statusId, project.id),
-      ...renameHistory.slice(0, 48),
-    ]);
-    for (let i = 48; i < renameHistory.length; i += 50) {
-      await env.DB.batch(renameHistory.slice(i, i + 50));
-    }
-    return json({ [key]: read.results[0] });
+      env.DB.prepare(`SELECT * FROM ${table} WHERE id = ? AND project_id = ?`).bind(resourceId, project.id)
+    );
+    const res = await env.DB.batch(stmts);
+    if (res[updateIdx].meta.changes === 0) return apiNotFound(c);
+    return json({ [key]: res[updateIdx + 1].results[0] });
   });
 }
 

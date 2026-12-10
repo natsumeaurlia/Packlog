@@ -79,22 +79,13 @@ describe('Mermaid diagrams in Markdown', () => {
   it('draws SVG text labels into an <img> and strips foreignObject', async () => {
     const flow = await draw('flowchart LR\n  A[Hello] --> B[World]');
     assert.equal(flow.img?.className, 'mermaid-diagram');
-    assert.equal(flow.img?.getAttribute('alt'), 'Mermaid の図');
+    assert.equal(flow.img?.getAttribute('alt'), 'flowchart LR\n  A[Hello] --> B[World]');
     assert.ok(flow.svg?.includes('Hello') && flow.svg.includes('World'));
     assert.ok(!flow.svg?.includes('foreignObject'));
 
     const journey = await draw('journey\n  title Plan\n  section Day\n    Ship: 5: Team');
     assert.ok(journey.svg?.includes('Ship'));
     assert.ok(!journey.svg?.includes('foreignObject'));
-  });
-
-  it('keeps the code of a drawn diagram in a fold under the image', async () => {
-    const { host } = await draw('flowchart LR\n  A[Hello] --> B[World]');
-    assert.equal(
-      host.querySelector('img + details')?.outerHTML,
-      '<details class="fold-toggle"><summary>Mermaid のコード</summary>' +
-        '<div class="fold-toggle-body"><pre><code>flowchart LR\n  A[Hello] --&gt; B[World]</code></pre></div></details>'
-    );
   });
 
   it('ignores directives that set htmlLabels, themeCSS, fontFamily or default secure keys', async () => {

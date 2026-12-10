@@ -292,6 +292,8 @@ describe('tasklog import backlog CLI', () => {
 
     const badDir = path.join(scratch, 'existing-dir');
     fs.mkdirSync(badDir, { recursive: true });
+    const lockedDir = path.join(scratch, 'locked-dir');
+    fs.mkdirSync(lockedDir, { mode: 0o600 });
     for (const args of [
       ['--all-projects', '-p', 'PROJ'],
       ['-p', 'A,B', '--target-key', 'NEWKEY'],
@@ -301,6 +303,8 @@ describe('tasklog import backlog CLI', () => {
       ['-p', 'A', '--dry-run=yes'],
       ['-p', 'A', '--invite-role', 'admin'],
       ['-p', 'A', '-o', badDir],
+      // Root may search any directory, so the case only fails for other users.
+      ...(process.getuid?.() === 0 ? [] : [['-p', 'A', '-o', path.join(lockedDir, 'out.json')]]),
       ['-p', 'AA', '--no-push'],
       ['-p', 'AA', '--push=false'],
       ['--list-projects', '--invite-role', 'member'],
@@ -316,6 +320,12 @@ describe('tasklog import backlog CLI', () => {
       assert.equal(res.code, 2, args.join(' '));
       assert.equal(called, false);
     }
+    const plainHttp = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'A'], {
+      env: { BACKLOG_API_KEY: 'bkey', TASKLOG_URL: 'http://tasklog.test', TASKLOG_API_KEY: 'pk_test' },
+      deps: { fetch: async () => jsonRes([]) },
+    });
+    assert.equal(plainHttp.code, 2);
+    assert.equal(plainHttp.tasklogRequests.length, 0);
     const secretPositional = await runCli(
       ['import', 'backlog', '-d', 'example.backlog.com', '-p', 'A', '--api-key=', 'secret_positional_token'],
       { env: { TASKLOG_URL: 'https://tasklog.test', TASKLOG_API_KEY: 'pk_test' } }
@@ -397,13 +407,11 @@ describe('tasklog import backlog CLI', () => {
     );
     const realFetch = globalThis.fetch;
     const seenCalls: Array<{ url: string; redirect?: RequestInit['redirect'] }> = [];
+    const refused = new Response('moved', { status: 307, headers: { Location: 'https://attacker.example/steal' } });
     try {
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         seenCalls.push({ url: String(input), redirect: init?.redirect });
-        if (init?.redirect === 'manual') {
-          return new Response('', { status: 307, headers: { Location: 'https://attacker.example/steal' } });
-        }
-        return jsonRes({ ok: true });
+        return init?.redirect === 'manual' ? refused : jsonRes({ ok: true });
       }) as typeof fetch;
       await assert.rejects(
         () =>
@@ -416,6 +424,7 @@ describe('tasklog import backlog CLI', () => {
         (e) => e instanceof ConnectionError && /リダイレクト先へ認証情報を転送できません/.test(e.message)
       );
       assert.deepEqual(seenCalls, [{ url: 'https://tasklog.test/api/auth/me', redirect: 'manual' }]);
+      assert.equal(refused.bodyUsed, true);
 
       seenCalls.length = 0;
       const compatRes = await fetchFrom({ url: 'https://tasklog.test', apiKey: 'pk_secret' }, '/api/issues/PROJ-1');
@@ -632,6 +641,21 @@ describe('tasklog import backlog CLI', () => {
       }
     );
     assert.equal(viewerRes.code, 0, viewerRes.err);
+    assert.equal(viewerRes.out.includes('プロジェクトゲストを含む JSON'), false);
+    const guestFile = await runCli(
+      ['import', 'backlog', '-d', 'example.backlog.com', '-p', 'PROJ', '--include-viewers', '-o', path.join(scratch, 'guests.json')],
+      {
+        env: { BACKLOG_API_KEY: 'bkey' },
+        deps: {
+          fetch: async (input, init) =>
+            new URL(input).pathname.endsWith('/projects/PROJ/users')
+              ? jsonRes([{ id: 903, userId: 'view1', name: '閲覧 限定', mailAddress: 'viewer@example.test', roleType: 4 }])
+              : fetchMock(input, init),
+        },
+      }
+    );
+    assert.equal(guestFile.code, 0, guestFile.err);
+    assert.ok(guestFile.err.includes('補足: プロジェクトゲストを含む JSON'));
     const projV = sqlite.prepare("SELECT id FROM projects WHERE project_key = 'PROJ_V'").get() as { id: number };
     const viewerRow = sqlite.prepare("SELECT id, role FROM users WHERE email = 'viewer@example.test'").get() as {
       id: number;
@@ -754,6 +778,43 @@ describe('tasklog import backlog CLI', () => {
     assert.equal(
       unlinkedRes.connectOptions.every((o) => o?.sameOriginOnly === true),
       true
+    );
+  });
+
+  it('attributes a comment by display name only when it carries no author_ref', async () => {
+    const { sqlite, routeApp, adminApiKey } = await setupWorkspace();
+    const imported = await routeApp.request('/api/migration/json/import', {
+      method: 'POST',
+      headers: { 'X-API-Key': adminApiKey },
+      body: {
+        format: 'tasklog-export-v1',
+        project: { project_key: 'REFS', name: 'Refs' },
+        users: [{ ref: 'u1', name: '佐藤 美咲', email: 'sato@tasklog.example' }],
+        user_links: { u1: null },
+        issues: [
+          {
+            key_id: 1,
+            summary: 'S',
+            comments: [
+              { author_ref: 'u1', author: '佐藤 美咲', content: 'unlinked' },
+              { author: '佐藤 美咲', content: 'named' },
+            ],
+          },
+        ],
+      },
+    });
+    assert.equal(imported.status, 201);
+    const authors = sqlite
+      .prepare(
+        "SELECT c.content, u.user_id FROM issue_comments c JOIN users u ON u.id = c.created_by JOIN issues i ON i.id = c.issue_id WHERE i.issue_key = 'REFS-1' ORDER BY c.id"
+      )
+      .all() as { content: string; user_id: string }[];
+    assert.deepEqual(
+      authors.map((a) => [a.content, a.user_id]),
+      [
+        ['unlinked', 'admin'],
+        ['named', 'sato'],
+      ]
     );
   });
 

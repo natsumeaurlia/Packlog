@@ -39,6 +39,8 @@ export async function fetchFrom(
     if (!sameOriginOnly) return res;
     const location = res.headers.get('Location');
     if (res.status < 300 || res.status >= 400 || !location) return res;
+    // An unread body keeps the connection from being reused.
+    await res.body?.cancel();
     let next: URL;
     try {
       next = new URL(location, target);

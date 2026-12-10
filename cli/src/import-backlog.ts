@@ -137,6 +137,7 @@ export function redactSecret(text: string, apiKey: string): string {
 }
 
 const isLoopback = (h: string): boolean => h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
+const isHttpsOrLocal = (url: URL): boolean => url.protocol === 'https:' || (url.protocol === 'http:' && isLoopback(url.hostname));
 const isStdHost = (h: string): boolean =>
   ['backlog.com', 'backlog.jp', 'backlogtool.com'].some((d) => h === d || h.endsWith(`.${d}`)) || isLoopback(h);
 
@@ -150,8 +151,7 @@ export function normalizeBacklogOrigin(raw: string): { origin: string; host: str
   } catch {
     throw new UsageError(`Backlog のドメイン形式が正しくありません: ${trimmed}`);
   }
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback(url.hostname)))
-    throw new UsageError('Backlog のドメインには https://（または localhost）を指定してください');
+  if (!isHttpsOrLocal(url)) throw new UsageError('Backlog のドメインには https://（または localhost）を指定してください');
   if (url.username || url.password || url.search || url.hash || (url.pathname !== '/' && url.pathname !== ''))
     throw new UsageError('ドメインにはパスやクエリを含めず、example.backlog.com のように指定してください');
   return { origin: url.origin, host: url.host, hostname: url.hostname };
@@ -943,22 +943,20 @@ export async function importBacklog(argv: readonly string[], io: Io, deps: Backl
   const { origin, host, hostname } = normalizeBacklogOrigin(flagValue(parsed, 'domain') ?? io.env.BACKLOG_DOMAIN ?? '');
   if (outPath !== undefined && outPath !== '-') {
     const resolved = path.resolve(outPath);
-    if (
-      outPath.endsWith('/') ||
-      (path.sep !== '/' && outPath.endsWith(path.sep)) ||
-      statSync(resolved, { throwIfNoEntry: false })?.isDirectory()
-    ) {
-      throw new UsageError(`出力先にディレクトリは指定できません: ${outPath}`);
-    }
+    let isDir = outPath.endsWith('/') || (path.sep !== '/' && outPath.endsWith(path.sep));
     try {
-      mkdirSync(path.dirname(resolved), { recursive: true });
+      isDir ||= Boolean(statSync(resolved, { throwIfNoEntry: false })?.isDirectory());
+      if (!isDir) mkdirSync(path.dirname(resolved), { recursive: true });
     } catch (err) {
       throw new UsageError(`出力先へ書き込めません: ${outPath}（${err instanceof Error ? err.message : String(err)}）`);
     }
+    if (isDir) throw new UsageError(`出力先にディレクトリは指定できません: ${outPath}`);
   }
 
   const shouldPush = !listProjects && !dryRun && !pushExplicitFalse && (pushFlag || outPath === undefined);
   const connection = shouldPush ? requireConnection(io.env) : undefined;
+  if (connection && !(URL.canParse(connection.url) && isHttpsOrLocal(new URL(connection.url))))
+    throw new UsageError('Tasklog の接続先 URL には https://（または localhost）を指定してください');
   let importerRole = '';
   let importerEmail = '';
   let supportsProjectGuest = false;
@@ -1081,6 +1079,11 @@ export async function importBacklog(argv: readonly string[], io: Io, deps: Backl
       notes.push(`${actualKey}: 他プロジェクトで管理者の roleType 2 ユーザー（${promoted}名）は新規招待時に member として作成します`);
   }
 
+  const hasProjectGuest = bundles.some((b) => b.users.some((u) => u.project_role === 'guest'));
+  if (hasProjectGuest && outPath !== undefined)
+    notes.push(
+      'プロジェクトゲストを含む JSON です。未対応の古い Tasklog に取り込むと、すでにスペースメンバーの人は通常メンバーになり、内部向けコメントや Wiki が見えます'
+    );
   const exportedAt = new Date(deps.now()).toISOString();
   for (const b of bundles) b.exported_at = exportedAt;
   for (const w of warnings) io.err(`警告: ${w}`);
@@ -1131,7 +1134,7 @@ export async function importBacklog(argv: readonly string[], io: Io, deps: Backl
   let pushResult:
     { split: boolean; projects: ReturnType<typeof parseImportResult>[]; users: { linked: number | null; invited: number } } | undefined;
   if (connection) {
-    if (!supportsProjectGuest && bundles.some((b) => b.users.some((u) => u.project_role === 'guest'))) {
+    if (!supportsProjectGuest && hasProjectGuest) {
       if (outPath === undefined) saveRecovery(bundles, exportedAt, origin, io, deps.now());
       throw new ApiError(
         400,

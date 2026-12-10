@@ -4,6 +4,7 @@ import { notifyUsersAndEmail, recordActivity } from './db.ts';
 import type { BackgroundContext } from './db.ts';
 import { extractMentions } from './http.ts';
 import { upsertSearchIndex } from './jp-search.ts';
+import { orm } from './orm.ts';
 import type {
   AuthUser,
   Env,
@@ -500,13 +501,13 @@ async function createIssueFromRule(
     .first<IssueRow>())!;
 
   if (rule.assignee_id) {
-    const syncStmts = buildPeopleSyncStatements(
+    const [first, ...rest] = buildPeopleSyncStatements(
       db,
       created.id,
       { assigneeIds: [rule.assignee_id], reviewerIds: undefined, ballHolderId: undefined },
       nowStr
     );
-    if (syncStmts.length > 0) await db.batch(syncStmts);
+    await orm(db).batch([first, ...rest]);
   }
   await upsertSearchIndex(db, {
     entityType: 'issue',

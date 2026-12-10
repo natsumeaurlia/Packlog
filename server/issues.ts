@@ -1,3 +1,4 @@
+import { and, eq, exists } from 'drizzle-orm';
 import type { CloudContext } from 'void';
 import {
   buildPeopleSyncStatements,
@@ -14,11 +15,13 @@ import { requireAuth } from './auth.ts';
 import { apiContext, rawParam } from './context.ts';
 import { CONFLICT_MESSAGE, conflict, error, extractMentions, json, nextUpdatedAt, nowSql, parseBody, safeJsonParse } from './http.ts';
 import { recordActivity, notifyUsersAndEmail, PRIORITIES, RESOLUTIONS } from './db.ts';
-import type { BackgroundContext, WriteGuard } from './db.ts';
+import type { BackgroundContext } from './db.ts';
 import { claimInlineAttachments } from './files.ts';
 import { reindexIssue, touchIssueSearchUpdatedAt, upsertSearchIndex } from './jp-search.ts';
 import { gatherIssueParticipants } from './notification-prefs.ts';
+import { orm } from './orm.ts';
 import { isGuestRole, isProjectGuest, parseBoolFlag, projectRole } from './projects.ts';
+import { issues } from './schema.ts';
 import { dispatchProjectWebhooks } from './webhooks.ts';
 import type {
   AuthUser,
@@ -376,8 +379,8 @@ export async function applyIssueUpdate(
     if (parentError) return { error: parentError, issue: null, changeLog: null, commentId: null };
   }
 
-  const updates: string[] = [];
-  const vals: unknown[] = [];
+  // Keyed by IssueRow, so a field staged below has to be a column: Drizzle leaves out of the UPDATE a key it does not know.
+  const set: Partial<Pick<typeof issues.$inferInsert, keyof IssueRow>> = {};
   const pendingChanges: {
     field: keyof IssueRow;
     label: string;
@@ -399,8 +402,7 @@ export async function applyIssueUpdate(
     const normNew = newVal === '' ? null : newVal;
     const normOld = rawOld === '' ? null : rawOld;
     if (String(normNew ?? '') !== String(normOld ?? '')) {
-      updates.push(`${field} = ?`);
-      vals.push(storeVal);
+      Object.assign(set, { [field]: storeVal });
       pendingChanges.push({ field, label, oldVal: normOld, newVal: normNew, ...opts });
     }
   };
@@ -433,8 +435,7 @@ export async function applyIssueUpdate(
   const ballChanged = people.ballHolderId !== undefined && currentPeople.ballHolderId !== people.ballHolderId;
   const nextPrimaryAssigneeId = nextAssigneeIds[0] ?? null;
   if (people.assigneeIds !== undefined && nextPrimaryAssigneeId !== issue.assignee_id) {
-    updates.push('assignee_id = ?');
-    vals.push(nextPrimaryAssigneeId);
+    set.assignee_id = nextPrimaryAssigneeId;
   }
 
   const extraCustomLogs: ChangeLogEntry[] = [];
@@ -450,8 +451,7 @@ export async function applyIssueUpdate(
       }
     }
     if (JSON.stringify(merged.values) !== JSON.stringify(current)) {
-      updates.push('custom_fields_json = ?');
-      vals.push(JSON.stringify(merged.values));
+      set.custom_fields_json = JSON.stringify(merged.values);
     }
   }
 
@@ -530,30 +530,31 @@ export async function applyIssueUpdate(
 
   const now = nextUpdatedAt(issue.updated_at);
   let updated: IssueRow = issue;
-  if (updates.length > 0 || peopleChanged) {
-    updates.push('updated_by = ?', 'updated_at = ?');
-    vals.push(user.id, now);
-    const whereBinds: (string | number)[] = expectedUpdatedAt !== null ? [issue.id, expectedUpdatedAt] : [issue.id];
-    const where = `id = ?${expectedUpdatedAt !== null ? ' AND updated_at = ?' : ''}`;
+  const written = Object.keys(set).length > 0 || peopleChanged;
+  if (written) {
+    const db = orm(env.DB);
+    const where = and(eq(issues.id, issue.id), expectedUpdatedAt !== null ? eq(issues.updated_at, expectedUpdatedAt) : undefined);
     // The lists go first, each under the condition the row is updated on, and the row last: in one batch they all
     // apply, or none do when the issue changed in the meantime or a statement fails.
-    const guard: WriteGuard = { sql: `EXISTS (SELECT 1 FROM issues WHERE ${where})`, binds: whereBinds };
-    const listStmts = buildPeopleSyncStatements(
-      env.DB,
-      issue.id,
-      {
-        assigneeIds: assigneesChanged ? nextAssigneeIds : undefined,
-        reviewerIds: reviewersChanged ? nextReviewerIds : undefined,
-        ballHolderId: ballChanged ? nextBallHolderId : undefined,
-      },
-      now,
-      guard
-    );
-    const written = await env.DB.batch([
-      ...listStmts,
-      env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} WHERE ${where} RETURNING *`).bind(...vals, ...whereBinds),
-    ]);
-    const saved = (written[written.length - 1].results[0] as IssueRow | undefined) ?? null;
+    const [first, ...rest] = [
+      ...buildPeopleSyncStatements(
+        env.DB,
+        issue.id,
+        {
+          assigneeIds: assigneesChanged ? nextAssigneeIds : undefined,
+          reviewerIds: reviewersChanged ? nextReviewerIds : undefined,
+          ballHolderId: ballChanged ? nextBallHolderId : undefined,
+        },
+        now,
+        exists(db.select({ id: issues.id }).from(issues).where(where))
+      ),
+      db
+        .update(issues)
+        .set({ ...set, updated_by: user.id, updated_at: now })
+        .where(where)
+        .returning(),
+    ];
+    const [saved] = (await db.batch([first, ...rest])).at(-1) as [IssueRow?];
     if (!saved) {
       const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
       return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
@@ -662,7 +663,7 @@ export async function applyIssueUpdate(
   const textChanged = body.summary !== undefined || body.description !== undefined || Boolean(commentText);
   if (textChanged) {
     await reindexIssue(env.DB, issue.id);
-  } else if (updates.length > 0) {
+  } else if (written) {
     await touchIssueSearchUpdatedAt(env.DB, issue.id, now);
   }
 
@@ -759,7 +760,10 @@ export async function createIssue(
     },
     now
   );
-  if (syncStmts.length > 0) await env.DB.batch(syncStmts);
+  if (syncStmts.length > 0) {
+    const [first, ...rest] = syncStmts;
+    await orm(env.DB).batch([first, ...rest]);
+  }
 
   await upsertSearchIndex(env.DB, {
     entityType: 'issue',

@@ -451,11 +451,13 @@ describe('file share links', () => {
       ];
       const pendingCreates: ((res: Response) => void)[] = [];
       const logouts: ((res: Response) => void)[] = [];
+      const listings: ((res: Response) => void)[] = [];
       globalThis.fetch = ((url: string, init?: RequestInit) => {
         if (url === '/api/bootstrap') return Promise.resolve(Response.json({ user: state.user, mfaSetupRequired: true }));
         if (url === '/api/users/me/mfa/setup') return Promise.resolve(new Response(null, { status: 404 }));
         if (init?.method === 'POST')
           return new Promise<Response>((resolve) => (url === '/api/auth/logout' ? logouts : pendingCreates).push(resolve));
+        if (url.endsWith('/files/shares')) return new Promise<Response>((resolve) => listings.push(resolve));
         return Promise.resolve(Response.json({ items: files, recentFiles: [] }));
       }) as unknown as typeof fetch;
 
@@ -489,12 +491,34 @@ describe('file share links', () => {
       await import(appPath);
       while (!window.document.querySelector('#forced-mfa-enrolment')?.childElementCount) await tick();
       const { onclick: signOut } = window.document.querySelector('#forced-mfa-logout') as unknown as { onclick: () => Promise<void> };
+      const assertSignedOut = (label: string) => {
+        // The files view stands in for #app here, which the login screen replaces in the app.
+        const shown = [...window.document.body.children]
+          .filter((el) => el !== container)
+          .map((el) => el.textContent)
+          .join('');
+        const inputs = [...window.document.querySelectorAll('input')].map((el) => (el as unknown as { value: string }).value);
+        assert.deepEqual(
+          [
+            window.document.querySelectorAll('dialog[open]').length,
+            files.map((f) => f.filename).filter((name) => shown.includes(name)),
+            inputs.filter((value) => value.includes('/share/files/')),
+          ],
+          [0, [], []],
+          label
+        );
+      };
       for (const createFirst of [true, false]) {
         state.user = { id: 1, role: 'admin' };
         await submitOne(0, true);
         const signedOut = signOut();
+        click(container.querySelector('#file-share-links'));
         const answers = [
           () => pendingCreates.at(-1)!(Response.json({ share_path: '#/share/files/' + 'c'.repeat(48) }, { status: 201 })),
+          () =>
+            listings.at(-1)!(
+              Response.json({ links: [{ id: 1, filenames: files.map((f) => f.filename), has_password: true, created_at: '2026-01-01' }] })
+            ),
           () => logouts.at(-1)!(Response.json({ ok: true })),
         ];
         for (const answer of createFirst ? answers : answers.reverse()) {
@@ -502,13 +526,15 @@ describe('file share links', () => {
           await tick();
         }
         await signedOut;
-        const inputs = [...window.document.querySelectorAll('input')].map((el) => (el as unknown as { value: string }).value);
-        assert.deepEqual(
-          [window.document.querySelector('#fshare-result-dialog'), inputs.filter((value) => value.includes('/share/files/'))],
-          [null, []],
-          createFirst ? 'the create answer came first' : 'the sign-out answer came first'
-        );
+        assertSignedOut(createFirst ? 'the create and list answers came first' : 'the sign-out answer came first');
       }
+      state.user = { id: 1, role: 'admin' };
+      window.document.querySelector('#toast-root')!.textContent = `${files[0].filename} をアップロードしました`;
+      const signedOut = signOut();
+      click(container.querySelector('.file-act-share'));
+      logouts.at(-1)!(Response.json({ ok: true }));
+      await signedOut;
+      assertSignedOut('the create form and a toast were open');
     } finally {
       Object.assign(state, savedState);
       for (const [key, descriptor] of saved) {

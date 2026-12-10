@@ -300,7 +300,6 @@ function renderResetPasswordScreen() {
 async function signOut() {
   await api('/api/auth/logout', { method: 'POST' });
   state.user = null;
-  document.querySelector('#fshare-result-dialog')?.remove();
   state.projects = [];
   state.projectMeta = null;
   state.currentProject = null;
@@ -310,6 +309,9 @@ async function signOut() {
   mfaSetupRequired = false;
   closeDropdowns();
   await renderAuthScreen();
+  // Last, because the old screen can still open a dialog or a toast while the steps above wait.
+  document.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach((dlg) => dlg.close());
+  document.getElementById('toast-root')?.replaceChildren();
 }
 
 /** Shown instead of the app while the organization requires two-step verification this user has not set up. */

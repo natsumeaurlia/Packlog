@@ -521,6 +521,20 @@ describe('wiki pages', () => {
     assert.equal(page.data.wiki.name, '親/子/孫/ひ孫');
   });
 
+  it('list tags in plain page-name order, apart from the nested order of the pages', async () => {
+    const { app, as } = await workspace();
+    const admin = as('admin');
+    for (const [name, tags] of [
+      ['Guide/Setup', 'setup'],
+      ['Guide 2', 'overview'],
+    ])
+      await app.request('/api/projects/WEB/wikis', { method: 'POST', headers: admin, body: { name, tags } });
+    const tagNames = async (query: string) =>
+      (await app.request(`/api/projects/WEB/wikis${query}`, { headers: admin })).data.tags.map((t: { name: string }) => t.name);
+    assert.deepEqual(await tagNames(''), ['ドキュメント', 'overview', 'setup']);
+    assert.deepEqual((await tagNames('?q=Guide')).sort(), ['overview', 'setup', 'ドキュメント']);
+  });
+
   it('open a page whose name is a number by its name', async () => {
     const { app, as } = await workspace();
     const admin = as('admin');

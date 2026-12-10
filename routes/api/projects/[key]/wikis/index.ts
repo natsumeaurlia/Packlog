@@ -58,18 +58,17 @@ export const GET = defineHandler(async (c) => {
   }
   // char(1) for `/` sorts a page's descendants before siblings such as `a-b` and `a b`.
   sql += " ORDER BY CASE WHEN w.name = 'Home' OR w.name GLOB 'Home/*' THEN 0 ELSE 1 END, replace(w.name, '/', char(1)) ASC";
+  // Tags follow plain page-name order with Home first, not the nested order of the list.
+  const tagOrder = q || tag ? '' : " ORDER BY CASE WHEN name = 'Home' THEN 0 ELSE 1 END, name";
 
-  const needsFullTagScan = Boolean(q || tag);
-  const stmts: D1PreparedStatement[] = [env.DB.prepare(sql).bind(...params)];
-  if (needsFullTagScan) {
-    stmts.push(env.DB.prepare(`SELECT tags_json FROM wikis WHERE project_id = ? ${guest ? 'AND is_internal = 0' : ''}`).bind(project.id));
-  }
-  const batchRes = await env.DB.batch(stmts);
-  const allWikis = (batchRes[0].results as WikiListItem[]).map((w) => ({ ...w, tags: safeJsonParse(w.tags_json, []) }));
-  const tagSource: Pick<WikiRow, 'tags_json'>[] = needsFullTagScan ? (batchRes[1].results as Pick<WikiRow, 'tags_json'>[]) : allWikis;
+  const [list, tagRows] = await env.DB.batch([
+    env.DB.prepare(sql).bind(...params),
+    env.DB.prepare(`SELECT tags_json FROM wikis WHERE project_id = ? ${guest ? 'AND is_internal = 0' : ''}${tagOrder}`).bind(project.id),
+  ]);
+  const allWikis = (list.results as WikiListItem[]).map((w) => ({ ...w, tags: safeJsonParse(w.tags_json, []) }));
 
   const tagCounts: Record<string, number> = {};
-  for (const r of tagSource) {
+  for (const r of tagRows.results as Pick<WikiRow, 'tags_json'>[]) {
     for (const t of safeJsonParse(r.tags_json, [])) {
       tagCounts[t] = (tagCounts[t] || 0) + 1;
     }

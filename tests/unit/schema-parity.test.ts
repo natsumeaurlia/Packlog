@@ -40,22 +40,25 @@ function declaredDefault(c: SQLiteColumn): string | null {
 test('every Drizzle table matches the migrated database column for column', () => {
   const { sqlite } = createMemoryDb();
   for (const table of Object.values(schema)) {
-    const { name } = getTableConfig(table);
+    const { name, primaryKeys } = getTableConfig(table);
+    const composite = primaryKeys[0]?.columns.map((c) => c.name) ?? [];
     const declared = Object.entries(getTableColumns(table)).map(([key, c]) => ({
       key,
       name: c.name,
       type: c.columnType as string,
-      notNull: c.notNull,
-      pk: c.primary,
+      notNull: c.primary ? null : c.notNull,
+      pk: c.primary ? 1 : composite.indexOf(c.name) + 1,
       default: declaredDefault(c),
     }));
-    // SQLite reports an INTEGER PRIMARY KEY as nullable; Drizzle, like the rowid behind it, as not.
-    const actual = (sqlite.prepare(`PRAGMA table_info(${name})`).all() as unknown as PragmaColumn[]).map((c) => ({
+    const rows = sqlite.prepare(`PRAGMA table_info(${name})`).all() as unknown as PragmaColumn[];
+    const singlePk = rows.filter((c) => c.pk).length === 1;
+    // SQLite reports a single-column primary key as nullable whatever holds it; Drizzle as not null.
+    const actual = rows.map((c) => ({
       key: c.name,
       name: c.name,
       type: UNCONVERTED[c.type],
-      notNull: !!c.notnull || !!c.pk,
-      pk: !!c.pk,
+      notNull: c.pk && singlePk ? null : !!c.notnull,
+      pk: c.pk,
       default: c.dflt_value === null || DEFAULT_DEPENDS_ON_DB_AGE.has(`${name}.${c.name}`) ? null : unwrap(c.dflt_value),
     }));
     expect({ table: name, columns: declared }).toEqual({ table: name, columns: actual });

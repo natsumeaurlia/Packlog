@@ -3,7 +3,7 @@
 // Drizzle writes a declared DEFAULT itself, so a column whose DEFAULT differs in older databases is declared without
 // one (see DEFAULT_DEPENDS_ON_DB_AGE in tests/unit/schema-parity.test.ts).
 import { sql } from 'drizzle-orm';
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 const now = sql`(datetime('now'))`;
 
@@ -43,3 +43,35 @@ export const projects = sqliteTable('projects', {
   updated_at: text().notNull().default(now),
   theme: text().notNull(),
 });
+
+export const issueTemplates = sqliteTable('issue_templates', {
+  id: integer().primaryKey({ autoIncrement: true }),
+  project_id: integer().notNull(),
+  issue_type_id: integer(),
+  name: text().notNull(),
+  summary_template: text().default(''),
+  description_template: text().default(''),
+  default_priority_id: integer().default(3),
+  default_assignee_id: integer(),
+  created_at: text().notNull().default(now),
+});
+
+export const issueTypes = sqliteTable('issue_types', {
+  id: integer().primaryKey({ autoIncrement: true }),
+  project_id: integer().notNull(),
+  name: text().notNull(),
+  color: text().notNull(),
+  display_order: integer().notNull().default(0),
+});
+
+export const projectMembers = sqliteTable(
+  'project_members',
+  {
+    project_id: integer().notNull(),
+    user_id: integer().notNull(),
+    role: text().notNull().default('member'),
+    pinned: integer().notNull().default(0),
+    created_at: text().notNull().default(now),
+  },
+  (t) => [primaryKey({ columns: [t.project_id, t.user_id] })]
+);

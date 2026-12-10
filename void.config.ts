@@ -13,6 +13,8 @@ export default defineConfig({
         'Referrer-Policy: strict-origin-when-cross-origin',
         'Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()',
       ],
+      // The CLI sign-in page carries the one-time code in its URL: keep the path/query out of Referer headers, caches and search indexes without tainting same-origin POST Origin.
+      '/cli-auth': ['Referrer-Policy: strict-origin', 'Cache-Control: no-store', 'X-Robots-Tag: noindex'],
     },
   },
   worker: {

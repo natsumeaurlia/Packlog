@@ -210,10 +210,16 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
 
   async function load() {
     disposeEditorBindings();
-    const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/documents`);
+    const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/documents?summary=1`);
     docs = res.documents || [];
     if ((!activeId || !docs.some((d) => d.id === activeId)) && docs.length > 0) activeId = docs[0].id;
-    const current = docs.find((d) => d.id === activeId) || null;
+    const listed = docs.find((d) => d.id === activeId) || null;
+    const current = listed && {
+      ...listed,
+      ...(await api(`/api/projects/${encodeURIComponent(projectKey)}/documents/${listed.id}`)).document,
+    };
+    // Another page was clicked while this one loaded; that click's load renders.
+    if (current && current.id !== activeId) return;
 
     function buildTree(parentId: number | null = null, depth = 0): string {
       return docs

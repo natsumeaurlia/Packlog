@@ -1,5 +1,6 @@
 import { defineHandler } from 'void';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
+import { hasOthersBelow, parentProblem } from '#server/documents.ts';
 import { conflict, error, json, nextUpdatedAt, parseBody } from '#server/http.ts';
 import { pruneProjectDocumentSearchIndex, upsertSearchIndex } from '#server/jp-search.ts';
 import { projectFallback, requireProject } from '#server/projects.ts';
@@ -53,13 +54,23 @@ export const PATCH = defineHandler(async (c) => {
     return conflict(await loadDocumentConflictSnapshot(env.DB, docId, existing));
   }
 
+  const parentId = body.parent_id !== undefined ? (body.parent_id ? Number(body.parent_id) : null) : existing.parent_id;
+  if (parentId !== existing.parent_id) {
+    // Where a document sits decides what deleting the one above takes with it.
+    if (user.role === 'guest' && existing.created_by !== user.id) {
+      return error('ゲストは他のメンバーが作成したドキュメントを移動できません', 403);
+    }
+    const problem = parentId === null ? null : await parentProblem(env.DB, project.id, parentId, docId);
+    if (problem) return error(problem, 400);
+  }
+
   const now = nextUpdatedAt(existing.updated_at);
   const whereClause = expectedUpdatedAt !== null ? 'WHERE id = ? AND updated_at = ?' : 'WHERE id = ?';
   const binds: unknown[] = [
     body.title !== undefined ? String(body.title).trim() || existing.title : existing.title,
     body.content !== undefined ? String(body.content) : existing.content,
     body.icon !== undefined ? String(body.icon) : existing.icon,
-    body.parent_id !== undefined ? (body.parent_id ? Number(body.parent_id) : null) : existing.parent_id,
+    parentId,
     user.id,
     now,
     docId,
@@ -100,6 +111,9 @@ export const DELETE = defineHandler(async (c) => {
   if (!existing) return error('ドキュメントが見つかりません', 404);
   if (user.role === 'guest' && existing.created_by !== user.id) {
     return error('ゲストは他のメンバーが作成したドキュメントを削除できません', 403);
+  }
+  if (user.role === 'guest' && (await hasOthersBelow(env.DB, docId, user.id))) {
+    return error('配下に他のメンバーが作成したドキュメントがあるため、ゲストは削除できません', 403);
   }
 
   await env.DB.prepare('DELETE FROM documents WHERE id = ? AND project_id = ?').bind(docId, project.id).run();

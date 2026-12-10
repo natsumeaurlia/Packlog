@@ -6,6 +6,7 @@ import * as loginRoute from '../../routes/api/auth/login.ts';
 import * as mfaLoginRoute from '../../routes/api/auth/mfa.ts';
 import { hashPassword, verifyPassword } from '../../server/auth.ts';
 import { rateLimitSubject } from '../../server/ip-guard.ts';
+import { consumeMfaChallenge, reserveMfaAttempt } from '../../server/mfa.ts';
 import type { Env } from '../../server/types.ts';
 import { createMemoryDb } from '../helpers/memory-db.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
@@ -20,7 +21,7 @@ async function harness() {
   const login = (email: string, password: string, ip = '203.0.113.7') =>
     app.request('/api/auth/login', { method: 'POST', body: { email, password }, headers: { 'CF-Connecting-IP': ip } });
   const idOf = (handle: string) => (sqlite.prepare('SELECT id FROM users WHERE user_id = ?').get(handle) as { id: number }).id;
-  return { app, sqlite, login, idOf };
+  return { app, DB, sqlite, login, idOf };
 }
 
 describe('rate-limit buckets', () => {
@@ -98,12 +99,17 @@ describe('password sign-in limits', () => {
 });
 
 describe('two-step verification at sign-in', () => {
-  it('pauses sign-in for a day once a user has entered 30 wrong codes, whatever happened to the challenges', async () => {
+  async function harnessWithMfa() {
     const h = await harness();
     const recoveryHash = createHash('sha256').update('abcde12345').digest('hex');
     h.sqlite
       .prepare("UPDATE users SET mfa_secret = 'JBSWY3DPEHPK3PXP', mfa_enabled_at = datetime('now'), mfa_recovery_json = ? WHERE id = ?")
       .run(JSON.stringify([recoveryHash]), h.idOf('sato'));
+    return h;
+  }
+
+  it('pauses sign-in for a day once a user has entered 30 wrong codes, whatever happened to the challenges', async () => {
+    const h = await harnessWithMfa();
     h.sqlite
       .prepare("INSERT INTO rate_limits (bucket_key, count, reset_at) VALUES (?, 29, datetime('now', '+1 day'))")
       .run(`mfa:fail-day:${h.idOf('sato')}`);
@@ -117,5 +123,19 @@ describe('two-step verification at sign-in', () => {
     const res = await h.login(SATO, PASSWORD);
     assert.equal(res.status, 429);
     assert.equal(res.data.error.code, 'MFA_LOCKED');
+  });
+
+  it('never counts a valid code as wrong, even one that came second to the same challenge', async () => {
+    const h = await harnessWithMfa();
+    const token: string = (await h.login(SATO, PASSWORD)).data.mfa_token;
+    const first = await reserveMfaAttempt(h.DB, token);
+    const second = await reserveMfaAttempt(h.DB, token);
+    assert.ok(first.ok && second.ok);
+    assert.equal(await consumeMfaChallenge(h.DB, first.challenge), true);
+    assert.equal(await consumeMfaChallenge(h.DB, second.challenge), false);
+    const day = h.sqlite.prepare('SELECT count FROM rate_limits WHERE bucket_key = ?').get(`mfa:fail-day:${h.idOf('sato')}`) as {
+      count: number;
+    };
+    assert.equal(day.count, 0);
   });
 });

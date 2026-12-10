@@ -194,7 +194,9 @@ export async function reserveMfaAttempt(db: D1Database, token: unknown): Promise
 /** Uses a challenge up after a valid code, removing the pre-reserved attempt count. */
 export async function consumeMfaChallenge(db: D1Database, challenge: MfaChallenge): Promise<boolean> {
   const res = await db.prepare('DELETE FROM mfa_challenges WHERE id = ?').bind(challenge.id).run();
-  if (!res.meta.changes) return false;
-  await refundRateLimits(db, [{ key: dailyFailureKey(challenge.user_id), resetAt: challenge.dailyResetAt }]);
-  return true;
+  // The code is already used up, so a failed refund must not stop the sign-in: it only leaves one wrong code counted.
+  await refundRateLimits(db, [{ key: dailyFailureKey(challenge.user_id), resetAt: challenge.dailyResetAt }]).catch((err: unknown) =>
+    console.error('A valid code could not be taken off the wrong-code count:', err)
+  );
+  return res.meta.changes > 0;
 }

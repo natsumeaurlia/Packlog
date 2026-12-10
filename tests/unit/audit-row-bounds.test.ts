@@ -40,6 +40,12 @@ describe('audit rows', () => {
     assert.deepEqual({ ...sqlite.prepare('SELECT target FROM audit_logs').get() }, { target: 'y'.repeat(511) });
   });
 
+  it('keep the text after a NUL in the list', async () => {
+    const { DB, get } = await harness();
+    await recordAuditLog(DB, { action: 'ログイン失敗', target: 'visible\0suffix' });
+    assert.equal((await get('')).data.logs[0].target, 'visible\u{FFFD}suffix');
+  });
+
   it('still get written when a caller passes a number as the target', async () => {
     const { DB, sqlite } = await harness();
     await recordAuditLog(DB, { action: 'AIアシスタントに質問', target: 1 as unknown as string });

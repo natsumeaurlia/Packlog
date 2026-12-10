@@ -34,9 +34,13 @@ export interface AuditLogInput {
 // Rows are kept for good and anyone can add one (a failed sign-in records the login typed), so free text is cut to this.
 export const AUDIT_TEXT_MAX_LENGTH = 512;
 
-// A cut between the two halves of an emoji would leave a lone surrogate, which D1 stores as invalid UTF-8.
+// The audit log list reads these columns through SQLite's substr, which stops at a NUL. A cut between the two
+// halves of an emoji would leave a lone surrogate, which D1 stores as invalid UTF-8.
 function cut(text: string): string {
-  return text.slice(0, AUDIT_TEXT_MAX_LENGTH).replace(/[\uD800-\uDBFF]$/, '');
+  return text
+    .replaceAll('\0', '\u{FFFD}')
+    .slice(0, AUDIT_TEXT_MAX_LENGTH)
+    .replace(/[\uD800-\uDBFF]$/, '');
 }
 
 /** "City, CC" from the edge data Cloudflare attaches to a request, or '' when the request carries none. */

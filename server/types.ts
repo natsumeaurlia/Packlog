@@ -367,15 +367,6 @@ export interface NotificationSnoozeRow {
   created_at: string;
 }
 
-export interface SavedFilterRow {
-  id: number;
-  user_id: number;
-  project_id: number | null;
-  name: string;
-  query_json: string;
-  created_at: string;
-}
-
 export interface RecentlyViewedRow {
   user_id: number;
   target_type: 'issue' | 'wiki' | 'project';

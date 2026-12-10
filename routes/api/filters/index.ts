@@ -1,27 +1,24 @@
+import { desc, eq, getTableColumns } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody, safeJsonParse } from '#server/http.ts';
+import { orm } from '#server/orm.ts';
 import { projectRole } from '#server/projects.ts';
-import type { SavedFilterRow } from '#server/types.ts';
-
-type SavedFilterListItem = SavedFilterRow & { project_key: string | null; project_name: string | null };
+import { projects, savedFilters } from '#server/schema.ts';
 
 export const GET = defineHandler(async (c) => {
   const { env } = apiContext(c);
   const { denied, user } = requireAuth(c.get('currentUser'));
   if (denied) return denied;
-  const { results } = await env.DB.prepare(
-    `SELECT f.*, p.project_key, p.name as project_name
-       FROM saved_filters f
-       LEFT JOIN projects p ON p.id = f.project_id
-       WHERE f.user_id = ?
-       ORDER BY f.created_at DESC`
-  )
-    .bind(user.id)
-    .all<SavedFilterListItem>();
+  const filters = await orm(env.DB)
+    .select({ ...getTableColumns(savedFilters), project_key: projects.project_key, project_name: projects.name })
+    .from(savedFilters)
+    .leftJoin(projects, eq(projects.id, savedFilters.project_id))
+    .where(eq(savedFilters.user_id, user.id))
+    .orderBy(desc(savedFilters.created_at));
   return json({
-    filters: results.map((f) => ({ ...f, query: safeJsonParse(f.query_json, {}) })),
+    filters: filters.map((f) => ({ ...f, query: safeJsonParse(f.query_json, {}) })),
   });
 });
 
@@ -33,8 +30,9 @@ export const POST = defineHandler(async (c) => {
   if (!body.name) return error('フィルタ名を入力してください', 400);
   const projectId = body.project_id ? Number(body.project_id) : null;
   if (projectId !== null && !(await projectRole(env.DB, user, projectId))) return error('プロジェクトが見つかりません', 404, 'NOT_FOUND');
-  const res = await env.DB.prepare('INSERT INTO saved_filters (user_id, project_id, name, query_json) VALUES (?, ?, ?, ?)')
-    .bind(user.id, projectId, String(body.name).trim(), JSON.stringify(body.query || {}))
-    .run();
-  return json({ id: res.meta.last_row_id, name: body.name, query: body.query || {} }, 201);
+  const [{ id }] = await orm(env.DB)
+    .insert(savedFilters)
+    .values({ user_id: user.id, project_id: projectId, name: String(body.name).trim(), query_json: JSON.stringify(body.query || {}) })
+    .returning({ id: savedFilters.id });
+  return json({ id, name: body.name, query: body.query || {} }, 201);
 });

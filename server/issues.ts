@@ -397,8 +397,10 @@ export async function applyIssueUpdate(
   const currentPeople = await readCurrentIssuePeople(env.DB, issue);
   const read = await readCategoryChange(env.DB, issue, body);
   if (read.error !== null) return { error: read.error, issue: null, changeLog: null, commentId: null };
-  // An edit that landed before the categories were read can leave this one nothing to change, and then no write checks the version.
-  if (expectedUpdatedAt !== null && read.readAt !== undefined && read.readAt !== expectedUpdatedAt) {
+  // An edit that landed before the categories were read can leave this one nothing to change, and then no write checks
+  // the version. So can a deletion, which is not an issue without categories.
+  const { readAt } = read;
+  if (readAt === null || (readAt !== undefined && expectedUpdatedAt !== null && readAt !== expectedUpdatedAt)) {
     const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
     return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
   }

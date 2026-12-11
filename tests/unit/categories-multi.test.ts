@@ -505,5 +505,12 @@ describe('multiple categories per issue', () => {
         assert.deepEqual([late.status, late.data.current.category_ids, comments.n], [409, [catB], 0]);
       }
     );
+    // A deletion in between is not an issue without categories: clearing them is refused, with or without a version.
+    const gone = (await call('POST', '/api/projects/TASK/issues', { summary: '削除', category_id: catA })).data.issue;
+    await asWritten(
+      /^SELECT i\.id AS issue_id, c\.id, c\.name/,
+      () => sqlite.prepare('DELETE FROM issues WHERE id = ?').run(gone.id),
+      async () => assert.equal((await call('PATCH', `/api/issues/${gone.issue_key}`, { category_id: null, comment: '同時' })).status, 409)
+    );
   });
 });

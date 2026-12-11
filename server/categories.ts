@@ -139,17 +139,17 @@ export async function readCategoryChange(
   db: D1Database,
   issue: { id: number },
   body: RequestBody
-): Promise<{ error: string; change: null } | { error: null; change: CategoryChange | null; readAt?: string }> {
+): Promise<{ error: string; change: null } | { error: null; change: CategoryChange | null; readAt?: string | null }> {
   const parsed = parseCategoryIds(body);
   if (parsed.error !== null) return { error: parsed.error, change: null };
   const next = parsed.ids;
   if (next === undefined) return { error: null, change: null };
-  // Read in one batch, so the version is the one the list was read at.
+  // Read in one batch, so the version is the one the list was read at. It is null when the issue is gone.
   const [{ results }, version] = await db.batch<CategoryHydrationRow & { updated_at: string }>([
     categoryHydrationStatement(db, JSON.stringify([issue.id])),
     db.prepare('SELECT updated_at FROM issues WHERE id = ?').bind(issue.id),
   ]);
-  const readAt = version.results[0]?.updated_at;
+  const readAt = version.results[0]?.updated_at ?? null;
   const current = results.map((row) => row.id);
   const sameList = current[0] === next[0] && current.length === next.length && current.every((id) => next.includes(id));
   // The first one listed is the primary, unless an old Worker cleared the primary: then it is one of the others, and

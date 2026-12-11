@@ -1,7 +1,10 @@
+import { and, eq } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
 import { json } from '#server/http.ts';
+import { orm } from '#server/orm.ts';
+import { notifications } from '#server/schema.ts';
 
 export const POST = defineHandler(async (c) => {
   const id = digitsParam(c, 'id');
@@ -9,6 +12,9 @@ export const POST = defineHandler(async (c) => {
   const { env } = apiContext(c);
   const { denied, user } = requireAuth(c.get('currentUser'));
   if (denied) return denied;
-  await env.DB.prepare('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?').bind(Number(id), user.id).run();
+  await orm(env.DB)
+    .update(notifications)
+    .set({ is_read: 1 })
+    .where(and(eq(notifications.id, Number(id)), eq(notifications.user_id, user.id)));
   return json({ ok: true });
 });

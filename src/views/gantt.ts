@@ -149,6 +149,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
   }
 
   let loadSeq = 0;
+  let shownSeq = 0;
   async function load() {
     const seq = ++loadSeq;
     const q = new URLSearchParams();
@@ -165,8 +166,10 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
       isCrossProject && selectedProjects.length === 0
         ? { issues: [], undatedIssues: [], undatedCount: 0, milestones: [], truncated: false }
         : await api(`/api/gantt?${q.toString()}`);
-    // Ignore answers overtaken by a newer request.
-    if (seq === loadSeq) render(data);
+    // An answer is left out once a later request has answered. A later one that failed leaves this one to show.
+    if (seq < shownSeq) return;
+    shownSeq = seq;
+    render(data);
   }
 
   /** Draws `data`. Folding an issue's items redraws from the same data, keeping the side panel and scroll. */

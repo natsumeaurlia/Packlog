@@ -644,6 +644,29 @@ describe('Gantt view markup and row click behavior', () => {
         await flushAsync();
         assert.deepEqual([patchCalls[3].body, failGets, bar().dataset.end], [{ due_date: '2026-12-12' }, 0, '2026-12-10']);
 
+        // A read asked for during a save answers after the read that followed the save failed. What it brought is
+        // drawn: only the answer of a later request leaves an earlier one out.
+        holdNextPatch = true;
+        releasePatch = null;
+        const slow = dragBar(bar(), 56);
+        await waitFor(() => releasePatch !== null);
+        holdNextGet = true;
+        harness.getControl('#g-items')!.onchange!({ target: { value: 'show' } });
+        await waitFor(() => deferredGets.length === 1);
+        holdNextGet = false;
+        failGets = 1;
+        releasePatch!();
+        await slow;
+        await flushAsync();
+        const saved = bar().dataset.end;
+        items.find((item) => item.id === 99)!.due_date = '2026-12-20';
+        deferredGets.splice(0).forEach((fn) => fn());
+        await flushAsync();
+        assert.deepEqual(
+          [patchCalls[4].body, failGets, saved, bar().dataset.end],
+          [{ due_date: '2026-12-12' }, 0, '2026-12-12', '2026-12-20']
+        );
+
         // A refused save, with the read after it failing too, draws the bar again where it was.
         const before = bar();
         failNextPatch = true;
@@ -652,7 +675,7 @@ describe('Gantt view markup and row click behavior', () => {
         harness.events.length = 0;
         await dragBar(bar(), 56);
         await flushAsync();
-        assert.deepEqual([patchCalls.length, bar(), harness.events], [5, before, ['replaceWith', 'scrollLeft=140']]);
+        assert.deepEqual([patchCalls.length, bar(), harness.events], [6, before, ['replaceWith', 'scrollLeft=140']]);
 
         // Month-scale 1-day bar inward resize clamps to no date change, sends no PATCH, and restores 14px width.
         harness.getControl('#g-scale')!.onchange!({ target: { value: 'month' } });
@@ -660,7 +683,7 @@ describe('Gantt view markup and row click behavior', () => {
         const monthBar = parseBar(harness.container.innerHTML, 99);
         await dragBar(monthBar, -28, 'right');
         await flushAsync();
-        assert.equal(patchCalls.length, 5);
+        assert.equal(patchCalls.length, 6);
         assert.equal(monthBar.style.width, '14px');
 
         // Out-of-order responses from show/hide toggles keep the latest selection, then hiding drops items while keeping toggle.

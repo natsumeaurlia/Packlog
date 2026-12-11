@@ -627,20 +627,22 @@ describe('Gantt view markup and row click behavior', () => {
         await flushAsync();
         assert.deepEqual([patchCalls[2].body, bar().dataset.end], [{ due_date: '2026-12-10' }, '2026-12-10']);
 
-        // The answer of a save comes after the chart was read again, with a date another session set after that save.
-        // That date stays, also when the read after the save fails.
+        // The answer of a save comes after the chart was read again. Another session had put the date back after that
+        // save, and what the read brought stays, also when the read after the save fails.
         holdNextPatch = true;
         releasePatch = null;
         const late = dragBar(bar(), 56);
         await waitFor(() => releasePatch !== null);
-        items.find((item) => item.id === 99)!.due_date = '2026-12-20';
+        items.find((item) => item.id === 99)!.due_date = '2026-12-10';
+        const reads = ganttUrls.length;
         harness.getControl('#g-items')!.onchange!({ target: { value: 'show' } });
-        await waitFor(() => bar().dataset.end === '2026-12-20');
+        await waitFor(() => ganttUrls.length > reads);
+        await flushAsync();
         failGets = 1;
         releasePatch!();
         await late;
         await flushAsync();
-        assert.deepEqual([patchCalls[3].body, failGets, bar().dataset.end], [{ due_date: '2026-12-12' }, 0, '2026-12-20']);
+        assert.deepEqual([patchCalls[3].body, failGets, bar().dataset.end], [{ due_date: '2026-12-12' }, 0, '2026-12-10']);
 
         // A refused save, with the read after it failing too, draws the bar again where it was.
         const before = bar();

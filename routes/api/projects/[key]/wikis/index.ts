@@ -4,7 +4,7 @@ import { recordActivity } from '#server/db.ts';
 import { json, error, parseBody, nowSql, safeJsonParse } from '#server/http.ts';
 import { claimInlineAttachments } from '#server/files.ts';
 import { buildFtsQuery, containsLikePattern, ensureSearchIndexBackfilled, upsertSearchIndex } from '#server/jp-search.ts';
-import { featureDisabled, isGuestRole, parseBoolFlag, requireProject } from '#server/projects.ts';
+import { featureDisabled, isGuestRole, parseBoolFlag, requireProject, wikiNameProblem } from '#server/projects.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
 import type { WikiRow } from '#server/types.ts';
 
@@ -89,11 +89,14 @@ export const POST = defineHandler(async (c) => {
 
   const body = await parseBody(request);
   const isInternal = parseBoolFlag(body.is_internal);
-  if (isInternal && isGuestRole(user, role)) {
+  const guest = isGuestRole(user, role);
+  if (isInternal && guest) {
     return error('ゲストユーザーは社内限定Wikiを作成できません', 403, 'FORBIDDEN');
   }
   const name = String(body.name || '').trim();
   if (!name) return error('Wikiページ名を入力してください', 400);
+  const problem = wikiNameProblem(name, guest);
+  if (problem) return error(problem, 400);
 
   const exists = await env.DB.prepare('SELECT id FROM wikis WHERE project_id = ? AND name = ?')
     .bind(project.id, name)

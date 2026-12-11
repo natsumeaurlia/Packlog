@@ -1,5 +1,5 @@
 import { defineHandler } from 'void';
-import { callCloudflareOrExternalLLM, handleLlmFailure } from '#server/ai.ts';
+import { callCloudflareOrExternalLLM, handleLlmFailure, spendAiRequest } from '#server/ai.ts';
 import { recordAuditLog } from '#server/audit.ts';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
@@ -36,6 +36,8 @@ export const POST = defineHandler(async (c) => {
     .first<SummarizedIssue>();
   const role = issue ? await projectRole(env.DB, user, issue.project_id) : null;
   if (!issue || !role) return error('課題が見つかりません', 404);
+  const spent = await spendAiRequest(env.DB, user.id);
+  if (spent) return spent;
   const commentFilter = isGuestRole(user, role) ? 'AND cm.is_internal = 0' : '';
 
   const [commentsRes, orgRes] = await env.DB.batch([
@@ -48,7 +50,8 @@ export const POST = defineHandler(async (c) => {
   ]);
   const comments = commentsRes.results as SummarizedComment[];
   const org = (orgRes.results[0] as OrgSettingsRow | undefined) ?? null;
-  const contextText = `課題: ${issue.issue_key} ${issue.summary}\n状態: ${issue.status_name}\n担当: ${issue.assignee_name || '未設定'}\n期限: ${issue.due_date || '未設定'}\n詳細:\n${issue.description || '(なし)'}\n\nコメント(${comments.length}件):\n${comments.map((c) => `- ${c.user_name}: ${c.content}`).join('\n')}`;
+  const dueText = issue.due_date ? `${issue.due_date}${issue.due_time ? ` ${issue.due_time}` : ''}` : '未設定';
+  const contextText = `課題: ${issue.issue_key} ${issue.summary}\n状態: ${issue.status_name}\n担当: ${issue.assignee_name || '未設定'}\n期限: ${dueText}\n詳細:\n${issue.description || '(なし)'}\n\nコメント(${comments.length}件):\n${comments.map((c) => `- ${c.user_name}: ${c.content}`).join('\n')}`;
 
   const llm = await callCloudflareOrExternalLLM(
     env,

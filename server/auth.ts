@@ -48,8 +48,14 @@ export async function hashPassword(password: string): Promise<string> {
   return `pbkdf2_sha256$${salt}$${toHex(bits)}`;
 }
 
+const NO_PASSWORD_HASH = `pbkdf2_sha256$${'0'.repeat(32)}$${'0'.repeat(64)}`;
+
 export async function verifyPassword(password: string, storedHash: string | null | undefined): Promise<boolean> {
-  if (!storedHash || !storedHash.startsWith('pbkdf2_sha256$')) return false;
+  if (!storedHash?.startsWith('pbkdf2_sha256$')) {
+    // An unknown or password-less account takes as long to refuse as a wrong password, so timing does not reveal which accounts exist.
+    await verifyPassword(password, NO_PASSWORD_HASH);
+    return false;
+  }
   const parts = storedHash.split('$');
   if (parts.length !== 3) return false;
   const [, salt, expectedHex] = parts;

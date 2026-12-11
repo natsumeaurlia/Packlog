@@ -32,7 +32,8 @@ function askHidden(question: string): Promise<string> {
   });
 }
 
-async function ask(question: string, hidden = false): Promise<string> {
+async function ask(text: string, hidden = false): Promise<string> {
+  const question = printable(text);
   if (hidden) return askHidden(question);
   const prompt = createInterface({ input: process.stdin, output: process.stderr });
   try {
@@ -70,6 +71,14 @@ function openBrowser(url: string): Promise<boolean> {
   });
 }
 
+/**
+ * Text from the server as a terminal should show it, so a title or a file name cannot move the cursor, clear lines or
+ * write the clipboard. Output to a file or a pipe is data and is written as sent.
+ */
+export function printable(text: string): string {
+  return text.replace(/\r\n/g, '\n').replace(/[^\P{Cc}\t\n]/gu, '\ufffd');
+}
+
 function run(program: string, args: readonly string[], capture: boolean, env?: Readonly<Record<string, string>>): Ran {
   // Windows starts npx through a shell, which would split an argument at its spaces.
   if (process.platform === 'win32')
@@ -89,8 +98,8 @@ export function terminalIo(): Io {
   });
   return {
     env: process.env,
-    out: (text) => void process.stdout.write(`${text}\n`),
-    err: (text) => void process.stderr.write(`${text}\n`),
+    out: (text) => void process.stdout.write(`${process.stdout.isTTY ? printable(text) : text}\n`),
+    err: (text) => void process.stderr.write(`${process.stderr.isTTY ? printable(text) : text}\n`),
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
     canPrompt: Boolean(process.stdin.isTTY && (process.stdout.isTTY || process.stderr.isTTY)),
     async readInput() {

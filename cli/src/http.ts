@@ -51,7 +51,8 @@ export async function fetchFrom(
 ): Promise<Response> {
   const base = new URL(connection.url);
   const start = new URL(path, connection.url);
-  if (start.origin !== base.origin) throw toAnotherOrigin(base, start);
+  // A path such as `//other.example/x` names another host, and the API key goes only to the configured one.
+  if (start.origin !== base.origin) throw new ConnectionError(start.origin, new Error('設定したサーバー以外には送りません'));
   if (base.username || base.password || start.username || start.password) {
     throw new ConnectionError(start.origin, new Error('URL に認証情報が含まれています'));
   }

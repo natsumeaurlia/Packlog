@@ -353,4 +353,57 @@ describe('issue checklists', () => {
       assert.equal(bad.status, 400);
     }
   });
+
+  it('imports each item under its own checklist, a repeated ref by its first row, and a ref that is no text as nobody', async () => {
+    const { DB, sqlite, req, userId } = await workspace();
+    const bundle = (key: string, checklists: unknown[]) => ({
+      project: { project_key: key, name: key },
+      users: [
+        { ref: 'u1', name: '田中', email: 'tanaka@tasklog.example', role: 'member', project_role: null },
+        { ref: 'u1', name: '佐藤', email: 'sato@tasklog.example', role: 'member', project_role: 'member' },
+      ],
+      issues: [{ key_id: 1, summary: 'a', checklists }],
+    });
+    let batches = 0;
+    const batch = DB.batch.bind(DB);
+    DB.batch = (statements) => (batches++, batch(statements));
+    assert.equal((await req('/api/migration/json/import', 'POST', bundle('PLAIN', []))).status, 201);
+    const plain = batches;
+    batches = 0;
+    const imp = await req(
+      '/api/migration/json/import',
+      'POST',
+      bundle('LISTS', [
+        { title: '前', position: 0, items: [{ content: 'i1', assignee_ref: 'u1' }, { content: 'i2' }] },
+        { title: '後', position: 0, items: [{ content: 'i3', assignee_ref: { toString: null } }] },
+      ])
+    );
+    assert.equal(imp.status, 201);
+    assert.equal(batches, plain);
+
+    const lists = (await req('/api/issues/LISTS-1')).data.checklists as {
+      title: string;
+      items: { content: string; assignee_id: number | null }[];
+    }[];
+    assert.deepEqual(
+      lists.map((l) => [l.title, l.items.map((i) => [i.content, i.assignee_id])]),
+      [
+        [
+          '前',
+          [
+            ['i1', userId('tanaka')],
+            ['i2', null],
+          ],
+        ],
+        ['後', [['i3', null]]],
+      ]
+    );
+    const members = sqlite
+      .prepare('SELECT u.user_id FROM project_members pm JOIN users u ON u.id = pm.user_id WHERE pm.project_id = ?')
+      .all(imp.data.project.id) as { user_id: string }[];
+    assert.deepEqual(
+      members.map((m) => m.user_id),
+      ['admin']
+    );
+  });
 });

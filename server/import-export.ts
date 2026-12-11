@@ -31,12 +31,14 @@ export interface UserLinks {
   invited: number;
 }
 
-/** Reads the `users` of one project bundle. Entries without a ref are dropped. */
+/** Reads the `users` of one project bundle. Entries without a ref are dropped; of entries sharing a ref the first stands. */
 export function parseBundleUsers(raw: unknown): BundleUser[] {
   if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
   return raw.flatMap((u: RequestBody | null) => {
     const ref = String(u?.ref ?? '').trim();
-    if (!u || !ref) return [];
+    if (!u || !ref || seen.has(ref)) return [];
+    seen.add(ref);
     return [
       {
         ref,
@@ -111,10 +113,7 @@ export async function linkBundleUsers(
   const pendingByEmail = new Map<string, number>();
   const pendingRefLinks: [number, string, number][] = [];
   userGroups.forEach((users, groupIdx) => {
-    const seenRefs = new Set<string>();
     for (const u of users) {
-      if (seenRefs.has(u.ref)) continue;
-      seenRefs.add(u.ref);
       const choice = choices[u.ref];
       if (choice === null) continue;
       if (typeof choice === 'number') {
@@ -248,7 +247,7 @@ async function populateImportedProject(
   projName: string
 ): Promise<ImportedProject> {
   const userId = importer.id;
-  const linked = (ref: unknown) => (ref === null || ref === undefined ? undefined : byRef.get(String(ref)));
+  const linked = (ref: unknown) => (typeof ref === 'string' || typeof ref === 'number' ? byRef.get(String(ref)) : undefined);
   // A record says who wrote it. Only a space administrator's import may say that of other people; in anyone else's,
   // what the bundle gives to others is recorded as written by the importer.
   const author = (ref: unknown) => {
@@ -412,7 +411,6 @@ async function populateImportedProject(
 
   let importedComments = 0;
   const followUpStmts: D1PreparedStatement[] = [];
-  const checklistStage: { stmt: D1PreparedStatement; items: NormalizedImportChecklist['items'] }[] = [];
   issueItems.forEach((item, idx) => {
     const newIssueId = issueInsertRes[idx].meta.last_row_id;
     if (item.issue_key) oldKeyToNewId[item.issue_key] = newIssueId;
@@ -420,12 +418,30 @@ async function populateImportedProject(
     if (item.parent_issue_key) parentLinks.push({ issueId: newIssueId, parentKey: item.parent_issue_key });
 
     for (const cl of parsedChecklists[idx]) {
-      checklistStage.push({
-        stmt: db
-          .prepare('INSERT INTO issue_checklists (issue_id, title, position) VALUES (?, ?, ?)')
-          .bind(newIssueId, cl.title, cl.position),
-        items: cl.items,
-      });
+      followUpStmts.push(
+        db.prepare('INSERT INTO issue_checklists (issue_id, title, position) VALUES (?, ?, ?)').bind(newIssueId, cl.title, cl.position)
+      );
+      // The batch runs in order and the issue is new, so the newest checklist of the issue is the one just added.
+      for (const ci of cl.items) {
+        followUpStmts.push(
+          db
+            .prepare(
+              `INSERT INTO issue_checklist_items (checklist_id, content, checked, assignee_id, start_date, due_date, start_time, due_time, position)
+               VALUES ((SELECT MAX(id) FROM issue_checklists WHERE issue_id = ?), ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+            .bind(
+              newIssueId,
+              ci.content,
+              ci.checked,
+              linked(ci.assignee_ref) ?? null,
+              ci.start_date,
+              ci.due_date,
+              ci.start_time,
+              ci.due_time,
+              ci.position
+            )
+        );
+      }
     }
 
     for (const cm of item.comments || []) {
@@ -497,31 +513,6 @@ async function populateImportedProject(
         )
         .bind(projectId, `# ${projName}\n\nインポートされたプロジェクトです。`, userId, userId)
     );
-  }
-  if (checklistStage.length > 0) {
-    const clRes = await db.batch(checklistStage.map((c) => c.stmt));
-    checklistStage.forEach(({ items }, idx) => {
-      const checklistId = clRes[idx].meta.last_row_id;
-      for (const ci of items) {
-        followUpStmts.push(
-          db
-            .prepare(
-              'INSERT INTO issue_checklist_items (checklist_id, content, checked, assignee_id, start_date, due_date, start_time, due_time, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-            )
-            .bind(
-              checklistId,
-              ci.content,
-              ci.checked,
-              linked(ci.assignee_ref) ?? null,
-              ci.start_date,
-              ci.due_date,
-              ci.start_time,
-              ci.due_time,
-              ci.position
-            )
-        );
-      }
-    });
   }
   await db.batch(followUpStmts);
 

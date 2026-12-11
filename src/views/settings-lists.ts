@@ -74,15 +74,19 @@ export function categorySettingsHtml(categories: ApiData[]): string {
 // A save may still be on its way when the settings page is drawn again, or the settings of another project open. What
 // has to outlive a page is kept here, for each project: the project as last read, its line of saves and reads, and the
 // rows waiting in that line.
-const metas = new Map<string, ApiData>();
-const lines = new Map<string, Promise<unknown>>();
+const metas = new Map<number, ApiData>();
+const lines = new Map<number, Promise<unknown>>();
 const waiting = new Set<string>();
 
-/** Runs `job` after everything asked of the project before it. Another project does not wait for it. */
-function inLine<T>(projectKey: string, job: () => Promise<T>): Promise<T> {
-  const done = (lines.get(projectKey) ?? Promise.resolve()).then(job);
+/**
+ * Runs `job` after everything asked of the project before it. Another project does not wait for it. The line is the
+ * project's by its ID: a URL may name it in another case or by its number, and a line per name would let a later
+ * move be overwritten by an earlier one.
+ */
+function inLine<T>(projectId: number, job: () => Promise<T>): Promise<T> {
+  const done = (lines.get(projectId) ?? Promise.resolve()).then(job);
   lines.set(
-    projectKey,
+    projectId,
     done.catch(() => undefined)
   );
   return done;
@@ -92,16 +96,16 @@ function inLine<T>(projectKey: string, job: () => Promise<T>): Promise<T> {
  * Reads a project for the page in its line of saves. Read beside a save, the answer could be from before that save and
  * drawn after it, or already hold the row the save is about to add.
  */
-export function readProject(projectKey: string): Promise<ApiData> {
-  return inLine(projectKey, async () => {
+export function readProject(projectKey: string, projectId: number): Promise<ApiData> {
+  return inLine(projectId, async () => {
     const meta = await api(`/api/projects/${encodeURIComponent(projectKey)}`);
-    metas.set(projectKey, meta);
+    metas.set(projectId, meta);
     return meta;
   });
 }
 
-type List = { projectKey: string; kind: ListKind; url: string };
-const itemsOf = ({ projectKey, kind }: List): ApiData[] => metas.get(projectKey)?.[LISTS[kind].key] ?? [];
+type List = { projectId: number; kind: ListKind; url: string };
+const itemsOf = ({ projectId, kind }: List): ApiData[] => metas.get(projectId)?.[LISTS[kind].key] ?? [];
 const idOf = (row: HTMLElement) => Number(row.dataset.row!.split(':')[1]);
 const lock = (row: Element, on: boolean) =>
   row.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input').forEach((el) => (el.disabled = on));
@@ -113,11 +117,11 @@ const lock = (row: Element, on: boolean) =>
  */
 function draw(list: List) {
   const shown = document.querySelectorAll<HTMLElement>(`[data-list="${list.kind}"]`);
-  const body = [...shown].find((el) => el.dataset.project === list.projectKey);
+  const body = [...shown].find((el) => el.dataset.project === String(list.projectId));
   if (!body) return;
   const kept = new Map<string | undefined, HTMLElement>();
   for (const row of [...body.children] as HTMLElement[]) {
-    const held = waiting.has(`${list.projectKey}:${row.dataset.row}`);
+    const held = waiting.has(`${list.projectId}:${row.dataset.row}`);
     if (!held && !row.querySelector('[data-edit-form]')) row.remove();
     else {
       kept.set(row.dataset.row, row);
@@ -146,12 +150,12 @@ function draw(list: List) {
  * over `row` takes no other change, also on a page drawn again meanwhile.
  */
 function save(list: List, row: HTMLElement | null, job: () => Promise<string | undefined>) {
-  const key = `${list.projectKey}:${row?.dataset.row}`;
+  const key = `${list.projectId}:${row?.dataset.row}`;
   if (row) {
     waiting.add(key);
     lock(row, true);
   }
-  void inLine(list.projectKey, () =>
+  void inLine(list.projectId, () =>
     job()
       .then(
         (done) => done && toast(done),
@@ -260,13 +264,13 @@ function edit(list: List, row: HTMLElement, item: ApiData) {
 }
 
 /** Wires the lists of a page drawn from what `readProject` answered. */
-export function bindSettingsLists(container: HTMLElement, projectKey: string) {
+export function bindSettingsLists(container: HTMLElement, projectKey: string, projectId: number) {
   for (const kind of ['status', 'cat'] as const) {
-    const list: List = { projectKey, kind, url: `/api/projects/${encodeURIComponent(projectKey)}/${LISTS[kind].key}` };
+    const list: List = { projectId, kind, url: `/api/projects/${encodeURIComponent(projectKey)}/${LISTS[kind].key}` };
     const body = container.querySelector<HTMLElement>(`[data-list="${kind}"]`);
     const addForm = container.querySelector<HTMLFormElement>(LISTS[kind].addForm);
     if (!body || !addForm) continue;
-    body.dataset.project = projectKey;
+    body.dataset.project = String(projectId);
     // Rows are made again after every save, so the list listens for them.
     body.onchange = (e) => {
       const box = e.target as HTMLInputElement;

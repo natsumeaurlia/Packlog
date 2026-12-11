@@ -30,16 +30,10 @@ const PROJECT_FEATURES: [string, string][] = [
   ['git_enabled', 'Git（GitHub連携）を使用する'],
 ];
 
-/**
- * The one name the settings of a project open under. They keep a line of saves per name, and a URL may name the project
- * in another case or by its number. The server reads a name of digits only as an ID, so a project whose key is digits
- * only goes by its ID, and every other by the key it spells.
- */
-export const settingsKey = (project: ApiData): string => (/^\d+$/.test(project.project_key) ? String(project.id) : project.project_key);
-
 export async function renderProjectSettings(
   container: HTMLElement,
   projectKey: string,
+  projectId: number,
   reloadMeta: (() => Promise<unknown>) | null | undefined,
   initialTab = 'general'
 ) {
@@ -62,7 +56,7 @@ export async function renderProjectSettings(
 
   async function load() {
     const [meta, allUsersRes, teamsRes, whRes] = await Promise.all([
-      readProject(projectKey),
+      readProject(projectKey, projectId),
       tab === 'members' ? api('/api/users') : Promise.resolve({ users: [] }),
       tab === 'members' ? api('/api/teams') : Promise.resolve({ teams: [] }),
       tab === 'integrations' ? api(`/api/projects/${encodeURIComponent(projectKey)}/webhooks`) : Promise.resolve({ webhooks: [] }),
@@ -669,7 +663,7 @@ export async function renderProjectSettings(
     };
     bindDel('rm-mem', `/api/projects/${encodeURIComponent(projectKey)}/members`);
     bindDel('del-type', `/api/projects/${encodeURIComponent(projectKey)}/issue-types`);
-    bindSettingsLists(container, projectKey);
+    bindSettingsLists(container, projectKey, projectId);
     bindDel('del-ms', `/api/projects/${encodeURIComponent(projectKey)}/milestones`);
     bindDel('del-cf', `/api/projects/${encodeURIComponent(projectKey)}/custom-fields`);
     bindDel('del-tpl', `/api/projects/${encodeURIComponent(projectKey)}/templates`);

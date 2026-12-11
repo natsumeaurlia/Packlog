@@ -1550,11 +1550,12 @@ async function route() {
       } else if (section === 'settings' && !canManageProject(meta.project)) {
         content.innerHTML = forbiddenHtml('プロジェクト設定はプロジェクト管理者のみ変更できます。');
       } else if (section === 'settings') {
-        const { renderProjectSettings, settingsKey } = await import('./views/settings.ts');
+        const { renderProjectSettings } = await import('./views/settings.ts');
         if (seq !== navSeq) return;
         await renderProjectSettings(
           content,
-          settingsKey(meta.project),
+          projKey,
+          meta.project.id,
           async () => {
             const refreshed = await api(`/api/projects/${encodeURIComponent(projKey)}`);
             state.projectMeta = refreshed;

@@ -121,6 +121,8 @@ describe('settings list interactions', () => {
   };
   const row = (id: number, name: string): Row => ({ id, name, color: '#3a9', is_closed: 0, hidden_on_board: 0 });
   const settle = () => new Promise((r) => setTimeout(r, 0));
+  // TASK is project 1 under any name a URL may give it; OTHER is project 2.
+  const projectIdOf = (key: string) => (key === 'OTHER' ? 2 : 1);
   const names = (host: Page['body']) =>
     [...host.querySelectorAll('[data-list="status"] [data-row] td:first-child')].map((td: { textContent: string }) => td.textContent);
 
@@ -138,7 +140,8 @@ describe('settings list interactions', () => {
         if (await gates.shift()) return Response.json({ error: { message: '失敗' } }, { status: 500 });
         if (call.method === 'GET') {
           const key = call.url.split('/').at(-1);
-          return Response.json({ project: { project_key: key }, statuses: key === 'TASK' ? rows : [], categories: [] });
+          const id = projectIdOf(key!);
+          return Response.json({ project: { id, project_key: id === 1 ? 'TASK' : key }, statuses: id === 1 ? rows : [], categories: [] });
         }
         const target = rows.find((r) => call.url.endsWith(`/statuses/${r.id}`));
         if (call.method === 'PATCH') Object.assign(target!, call.body);
@@ -153,9 +156,9 @@ describe('settings list interactions', () => {
         return Response.json({ statuses: rows });
       }) as typeof fetch;
       const render = async (key = 'TASK', into = host) => {
-        const meta = await readProject(key);
+        const meta = await readProject(key, projectIdOf(key));
         into.innerHTML = `<form id="add-status-form"><input name="name" /><input name="color" value="#687076" /></form>${statusTableHtml(meta.statuses)}`;
-        bindSettingsLists(into, key);
+        bindSettingsLists(into, key, projectIdOf(key));
         return meta;
       };
       const hold = () => {
@@ -467,8 +470,8 @@ describe('settings list interactions', () => {
           );
         return Response.json({ statuses: [], categories: [...cats].sort((x, y) => x.name.localeCompare(y.name)) });
       }) as typeof fetch;
-      host.innerHTML = categorySettingsHtml((await readProject('CATS')).categories);
-      bindSettingsLists(host, 'CATS');
+      host.innerHTML = categorySettingsHtml((await readProject('CATS', 1)).categories);
+      bindSettingsLists(host, 'CATS', 1);
       const shown = () => [...host.querySelectorAll('[data-list="cat"] [data-row] td:first-child')].map((td) => td.textContent.trim());
 
       host.querySelector('[data-row="cat:1"] [data-edit]').click();
@@ -553,16 +556,22 @@ describe('settings list interactions', () => {
     });
   });
 
-  it('opens the settings of a project under one name: the key it spells, or its ID when that key is digits only', async () => {
-    const { settingsKey } = await import(settingsModulePath);
-    assert.deepEqual(
-      [
-        { id: 3, project_key: 'TASK' },
-        { id: 4, project_key: '99' },
-        { id: 4, project_key: '04' },
-      ].map((project) => settingsKey(project)),
-      ['TASK', '4', '4']
-    );
+  it('keeps one line of saves for a project under every name a URL gives it', async () => {
+    await withLists([row(1, 'A'), row(2, 'B'), row(3, 'C')], async (lists) => {
+      await lists.render('1');
+      const answer = lists.hold();
+      lists.host.querySelector('[data-row="status:1"] [data-move="1"]').click();
+      const page = lists.render('task');
+      await settle();
+      assert.deepEqual(
+        lists.calls.slice(1).map((c) => c.url),
+        ['/api/projects/1/statuses/order'],
+        'the read under the other name waits for the save'
+      );
+      answer();
+      await page;
+      assert.deepEqual([lists.calls.at(-1)!.url, names(lists.host)], ['/api/projects/task', ['B', 'A', 'C']]);
+    });
   });
 
   it('draws the settings and sets the project in view, but not once the settings were left', async () => {
@@ -570,13 +579,13 @@ describe('settings list interactions', () => {
       const [{ renderProjectSettings }, { state }] = await Promise.all([import(settingsModulePath), import(apiModulePath)]);
       const before = state.projectMeta;
       try {
-        await renderProjectSettings(lists.host, 'TASK', null, 'statuses');
+        await renderProjectSettings(lists.host, 'TASK', 1, null, 'statuses');
         assert.deepEqual([names(lists.host), state.projectMeta.project.project_key], [['A'], 'TASK']);
 
         // The read waits for a save, and the page is left before its turn comes.
         const inView = { project: { project_key: 'OTHER' } };
         const read = lists.hold();
-        const page = renderProjectSettings(lists.host, 'TASK', null, 'statuses');
+        const page = renderProjectSettings(lists.host, 'TASK', 1, null, 'statuses');
         lists.host.remove();
         state.projectMeta = inView;
         read();

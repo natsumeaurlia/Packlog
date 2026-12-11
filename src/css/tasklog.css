@@ -1966,6 +1966,10 @@ textarea.form-control {
 .filter-field > .form-control {
   display: block;
 }
+/* `display: block` above would otherwise show the select that a searchable box replaces. */
+.filter-field > .form-control[hidden] {
+  display: none;
+}
 .assignee-filter-wrap {
   display: flex;
   align-items: center;
@@ -2383,6 +2387,16 @@ textarea.form-control {
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+.issue-time-input {
+  flex: 0 0 auto;
+  width: 104px;
+}
+/* With times shown, start and due each take a row, so the pair needs no more width than the two dates did. */
+.issue-meta-row.has-times .issue-meta-val {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  row-gap: 6px;
 }
 
 .issue-subtasks-toggle {

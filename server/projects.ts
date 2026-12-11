@@ -22,6 +22,10 @@ export async function projectRole(db: D1Database, user: AuthUser, projectId: num
   return user.role === 'guest' ? 'member' : row.role;
 }
 
+// Every project page loads its milestones and categories whole, and any member can add to them.
+export const MAX_NAME_LENGTH = 100;
+export const MAX_LIST_ROWS_PER_PROJECT = 300;
+
 /** Parses a boolean flag from JSON or form payloads (`true`, `1`, `'1'`, `'true'`, `'on'`). */
 export function parseBoolFlag(value: unknown): boolean {
   if (typeof value === 'boolean') return value;
@@ -204,11 +208,13 @@ export async function createColorOrderedResource(
   }: { table: 'issue_types' | 'statuses' | 'categories'; key: string; emptyNameError: string; defaultColor: string; withClosed?: boolean }
 ): Promise<Response> {
   return withProjectBody(c, guard, async ({ env, project, body }) => {
+    // Any member can add a category, so its name and its list are bounded as a milestone's are.
+    const bounded = table === 'categories';
     const parsed = v.safeParse(
       v.object(
         {
           name: trimmedNameSchema(emptyNameError),
-          color: v.optional(hexColorSchema(table === 'categories', defaultColor), defaultColor),
+          color: v.optional(hexColorSchema(bounded, defaultColor), defaultColor),
         },
         emptyNameError
       ),
@@ -216,25 +222,31 @@ export async function createColorOrderedResource(
       { abortEarly: true }
     );
     if (!parsed.success) return error(parsed.issues[0].message, 400);
+    const { name, color } = parsed.output;
+    if (bounded && name.length > MAX_NAME_LENGTH) return error(`カテゴリー名は${MAX_NAME_LENGTH}文字以内で入力してください`, 400);
     const flags = withClosed ? v.safeParse(StatusCreateFlagsSchema, body, { abortEarly: true }) : null;
     if (flags && !flags.success) return error(flags.issues[0].message, 400);
 
     // Categories list by name until someone orders them by hand, so a new one joins the end only of a hand-made order.
-    const orderSubquery =
-      table === 'categories'
-        ? `(SELECT CASE WHEN MAX(display_order) > 0 THEN MAX(display_order) + 1 ELSE 0 END FROM ${table} WHERE project_id = ?)`
-        : `(SELECT COALESCE(MAX(display_order), 0) + 1 FROM ${table} WHERE project_id = ?)`;
-    const { name, color } = parsed.output;
+    const orderSubquery = bounded
+      ? `(SELECT CASE WHEN MAX(display_order) > 0 THEN MAX(display_order) + 1 ELSE 0 END FROM ${table} WHERE project_id = ?)`
+      : `(SELECT COALESCE(MAX(display_order), 0) + 1 FROM ${table} WHERE project_id = ?)`;
     const isClosed = flags ? flags.output.is_closed : 0;
     const hiddenOnBoard = flags ? flags.output.hidden_on_board : 0;
+    // Counting in the INSERT itself keeps parallel requests from passing the limit together.
+    const room = bounded ? ` WHERE (SELECT COUNT(*) FROM ${table} WHERE project_id = ?) < ?` : '';
     const sql = withClosed
-      ? `INSERT INTO ${table} (project_id, name, color, display_order, is_closed, hidden_on_board) VALUES (?, ?, ?, ${orderSubquery}, ?, ?)`
-      : `INSERT INTO ${table} (project_id, name, color, display_order) VALUES (?, ?, ?, ${orderSubquery})`;
+      ? `INSERT INTO ${table} (project_id, name, color, display_order, is_closed, hidden_on_board) SELECT ?, ?, ?, ${orderSubquery}, ?, ?${room}`
+      : `INSERT INTO ${table} (project_id, name, color, display_order) SELECT ?, ?, ?, ${orderSubquery}${room}`;
     const binds: (string | number)[] = [project.id, name, color, project.id];
     if (withClosed) binds.push(isClosed, hiddenOnBoard);
+    if (bounded) binds.push(project.id, MAX_LIST_ROWS_PER_PROJECT);
     const res = await env.DB.prepare(sql)
       .bind(...binds)
       .run();
+    if (!res.meta.changes) {
+      return error(`カテゴリーは1プロジェクトに${MAX_LIST_ROWS_PER_PROJECT}件まで登録できます`, 400, 'LIMIT_EXCEEDED');
+    }
     const item: Record<string, unknown> = { id: res.meta.last_row_id, project_id: project.id, name, color };
     if (withClosed) Object.assign(item, { is_closed: isClosed, hidden_on_board: hiddenOnBoard });
     return json({ [key]: item }, 201);
@@ -353,4 +365,12 @@ export async function deleteProjectResource(
   if (id === null || (checkZeroId && !Number(id))) return apiNotFound(c);
   await c.env.DB.prepare(`DELETE FROM ${table} WHERE ${idCol} = ? AND project_id = ?`).bind(Number(id), guard.project.id).run();
   return json({ ok: true });
+}
+
+// `.` and `..` are read as path steps in a page URL. Pages are looked up by name before id, so a guest's
+// digits-only name would answer for the page that has that id.
+export function wikiNameProblem(name: string, guest: boolean): string | null {
+  if (name === '.' || name === '..') return 'Wikiページ名に「.」「..」は使えません';
+  if (guest && /^\d+$/.test(name)) return 'ゲストユーザーは数字だけのWikiページ名を付けられません';
+  return null;
 }

@@ -5,7 +5,7 @@ import { recordActivity } from '#server/db.ts';
 import { claimInlineAttachments, deleteStoredFiles } from '#server/files.ts';
 import { conflict, error, json, nextUpdatedAt, nowSql, parseBody, safeJsonParse } from '#server/http.ts';
 import { deleteSearchIndex, upsertSearchIndex } from '#server/jp-search.ts';
-import { featureDisabled, isGuestRole, parseBoolFlag, requireProject } from '#server/projects.ts';
+import { featureDisabled, isGuestRole, parseBoolFlag, requireProject, wikiNameProblem } from '#server/projects.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
 import type { AttachmentRow, AuthUser, ProjectRow, UserRole, UserRow, WikiRevisionRow, WikiRow } from '#server/types.ts';
 
@@ -124,6 +124,8 @@ export const PATCH = defineHandler(async (c) => {
   }
   const nextName = body.name !== undefined ? String(body.name).trim() || wiki.name : wiki.name;
   if (nextName !== wiki.name) {
+    const problem = wikiNameProblem(nextName, isGuestRole(user, role));
+    if (problem) return error(problem, 400);
     const dup = await env.DB.prepare('SELECT 1 FROM wikis WHERE project_id = ? AND name = ? AND id != ?')
       .bind(project.id, nextName, wiki.id)
       .first();

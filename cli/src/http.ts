@@ -23,7 +23,9 @@ export async function fetchFrom(
   options?: { sameOriginOnly?: boolean }
 ): Promise<Response> {
   let target = new URL(path, connection.url);
-  const origin = target.origin;
+  const { origin } = new URL(connection.url);
+  // A path such as `//other.example/x` names another host, and the API key goes only to the configured one.
+  if (target.origin !== origin) throw new ConnectionError(target.origin, new Error('設定したサーバー以外には送りません'));
   const sameOriginOnly = Boolean(options?.sameOriginOnly);
   for (let hops = 0; ; hops++) {
     let res: Response;

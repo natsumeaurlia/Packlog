@@ -31,8 +31,17 @@ export interface AuditLogInput {
   request?: Request | null;
 }
 
-// A User-Agent header has no length limit of its own; this keeps one row from carrying an arbitrary blob.
-const USER_AGENT_MAX_LENGTH = 512;
+// Rows are kept for good and anyone can add one (a failed sign-in records the login typed), so free text is cut to this.
+export const AUDIT_TEXT_MAX_LENGTH = 512;
+
+// The audit log list reads these columns through SQLite's substr, which stops at a NUL. A cut between the two
+// halves of an emoji would leave a lone surrogate, which D1 stores as invalid UTF-8.
+function cut(text: string): string {
+  return text
+    .replaceAll('\0', '\u{FFFD}')
+    .slice(0, AUDIT_TEXT_MAX_LENGTH)
+    .replace(/[\uD800-\uDBFF]$/, '');
+}
 
 /** "City, CC" from the edge data Cloudflare attaches to a request, or '' when the request carries none. */
 function requestLocation(request: Request | null): string {
@@ -47,7 +56,6 @@ export async function recordAuditLog(
 ): Promise<void> {
   try {
     const ip = request?.headers.get('CF-Connecting-IP') || request?.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() || '127.0.0.1';
-    const userAgent = (request?.headers.get('User-Agent') ?? '').slice(0, USER_AGENT_MAX_LENGTH);
     await db
       .prepare(
         `INSERT INTO audit_logs (actor_id, actor_name, actor_email, action, category, target, details_json, ip_address, user_agent, location, created_at)
@@ -55,14 +63,15 @@ export async function recordAuditLog(
       )
       .bind(
         user?.id || null,
-        user?.name || 'System',
-        user?.email || '',
-        action,
-        category,
-        target,
+        cut(user?.name || 'System'),
+        cut(user?.email || ''),
+        cut(action),
+        cut(category),
+        // Some callers pass a request field as is, so the target can be a number (AI chat's projectKey).
+        cut(String(target)),
         JSON.stringify(details),
         ip,
-        userAgent,
+        cut(request?.headers.get('User-Agent') ?? ''),
         requestLocation(request),
         nowSql()
       )

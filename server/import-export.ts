@@ -1,7 +1,10 @@
 import { DEFAULT_ISSUE_TYPES, DEFAULT_STATUSES } from './db.ts';
 import { isValidHexColor, nowSql, sanitizeProjectKey } from './http.ts';
+import { insertEach } from './orm.ts';
+import { issues } from './schema.ts';
 import type { AuthUser, RequestBody, UserRole, UserRow } from './types.ts';
 import { DEFAULT_THEME, isThemeId } from './themes.ts';
+import { isIssueDate, isTimeOfDay } from './time-of-day.ts';
 import { AVATAR_COLORS, validEmail } from './users.ts';
 
 export interface ImportedProject {
@@ -356,46 +359,43 @@ export async function importTasklogBundle(
     if (keyId > maxKeyId) maxKeyId = keyId;
     return { keyId, issueKey: `${projectKey}-${keyId}` };
   });
+  const insertIssue = insertEach(db, issues);
   const issueInsertRes = issueItems.length
     ? await db.batch(
         issueItems.map((item, i) => {
           const { keyId, issueKey } = issueKeys[i];
           const creatorId = author(item.created_by_ref) ?? userId;
-          return db
-            .prepare(
-              `INSERT INTO issues (
-                project_id, key_id, issue_key, issue_type_id, summary, description,
-                status_id, priority_id, category_id, milestone_id, assignee_id, start_date, due_date,
-                estimated_hours, actual_hours, resolution_id, custom_fields_json, created_by, updated_by, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            )
-            .bind(
-              projectId,
-              keyId,
-              issueKey,
-              (item.issue_type_name && typeMap.get(item.issue_type_name)) || defaultTypeId,
-              String(item.summary || '(件名なし)'),
-              String(item.description || ''),
+          return insertIssue({
+            project_id: projectId,
+            key_id: keyId,
+            issue_key: issueKey,
+            issue_type_id: (item.issue_type_name && typeMap.get(item.issue_type_name)) || defaultTypeId,
+            summary: String(item.summary || '(件名なし)'),
+            description: String(item.description || ''),
+            status_id:
               (item.status_ref != null && statusRefs.get(String(item.status_ref))) ||
-                (item.status_name && statusMap.get(item.status_name)) ||
-                defaultStatusId,
-              Number(item.priority_id) || 3,
+              (item.status_name && statusMap.get(item.status_name)) ||
+              defaultStatusId,
+            priority_id: Number(item.priority_id) || 3,
+            category_id:
               (item.category_ref != null && categoryRefs.get(String(item.category_ref))) ||
-                (item.category_name && categoryMap.get(item.category_name)) ||
-                null,
-              (item.milestone_name && milestoneMap.get(item.milestone_name)) || null,
-              linked(item.assignee_ref) ?? null,
-              String(item.start_date || ''),
-              String(item.due_date || ''),
-              importedHours(item.estimated_hours),
-              importedHours(item.actual_hours),
-              [0, 1, 2, 3, 4].includes(item.resolution_id) ? item.resolution_id : null,
-              customFieldValues(item.custom_fields),
-              creatorId,
-              creatorId,
-              item.created_at || now,
-              now
-            );
+              (item.category_name && categoryMap.get(item.category_name)) ||
+              null,
+            milestone_id: (item.milestone_name && milestoneMap.get(item.milestone_name)) || null,
+            assignee_id: linked(item.assignee_ref) ?? null,
+            start_date: String(item.start_date || ''),
+            due_date: String(item.due_date || ''),
+            start_time: isIssueDate(item.start_date) && isTimeOfDay(item.start_time) ? item.start_time : '',
+            due_time: isIssueDate(item.due_date) && isTimeOfDay(item.due_time) ? item.due_time : '',
+            estimated_hours: importedHours(item.estimated_hours),
+            actual_hours: importedHours(item.actual_hours),
+            resolution_id: [0, 1, 2, 3, 4].includes(item.resolution_id) ? item.resolution_id : null,
+            custom_fields_json: customFieldValues(item.custom_fields),
+            created_by: creatorId,
+            updated_by: creatorId,
+            created_at: item.created_at || now,
+            updated_at: now,
+          });
         })
       )
     : [];

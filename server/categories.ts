@@ -142,7 +142,11 @@ export async function readCategoryChange(
 }
 
 export function categoryChangeLog({ current, next }: CategoryChange, nameOf: (table: 'categories', id: number) => string): ChangeLogEntry {
-  const names = (ids: readonly number[]) => (ids.length ? ids.map((id) => nameOf('categories', id)).join('、') : '未設定');
+  // The primary first and the others by name, as the issue lists them once saved.
+  const names = (ids: readonly number[]) => {
+    const [primary, ...others] = ids.map((id) => nameOf('categories', id));
+    return ids.length ? [primary, ...others.sort()].join('、') : '未設定';
+  };
   return { field: 'category_id', label: 'カテゴリー', old: names(current), new: names(next) };
 }
 

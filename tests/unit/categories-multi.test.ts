@@ -107,6 +107,8 @@ describe('multiple categories per issue', () => {
 
     const cleared = await call('PATCH', `/api/issues/${key}`, { category_ids: [] });
     assert.deepEqual([cleared.data.issue.category_id, cleared.data.issue.category_ids], [null, []]);
+    const set = await call('PATCH', `/api/issues/${key}`, { category_ids: [ops, design, review] });
+    assert.deepEqual([set.data.issue.category_ids, set.data.changeLog[0].new], [[ops, review, design], '運用、レビュー、設計']);
 
     const single = await call('POST', '/api/projects/TASK/issues', { summary: '単一', category_id: design });
     assert.deepEqual(single.data.issue.category_ids, [design]);

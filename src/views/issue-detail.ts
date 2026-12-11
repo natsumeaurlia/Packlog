@@ -161,10 +161,6 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
       isGuest ? Promise.resolve(null) : api(`/api/issues/${encodeURIComponent(issueKey)}/share`),
     ]);
     if (seq !== loadSeq) return;
-    // The page on screen keeps saving its drafts until this answer replaces it: one that failed or was overtaken draws nothing.
-    cleanupScroll();
-    disposeDrafts();
-    shareInfo = shareRes?.share ?? null;
     const i = data.issue;
     const meta = state.projectMeta;
     const overdue = isOverdue(i.due_date, i.is_closed);
@@ -223,6 +219,10 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
     const savedIssueEditDraft = await draftStore.load<InlineIssueDraftData>(userId, issueEditScope);
     // A later load can finish reading its drafts first, and has then drawn already.
     if (seq !== loadSeq) return;
+    // The page on screen keeps saving its drafts until this answer replaces it: one that failed or was overtaken draws nothing.
+    cleanupScroll();
+    disposeDrafts();
+    shareInfo = shareRes?.share ?? null;
     if (savedIssueEditDraft && typeof savedIssueEditDraft.data.description === 'string') {
       existingIssueEditPayload = savedIssueEditDraft.data;
       if (savedIssueEditDraft.data.description !== descBase) {

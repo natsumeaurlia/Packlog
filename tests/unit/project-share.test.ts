@@ -572,7 +572,7 @@ describe('project share links', () => {
       w.app.request('/api/projects/TASK/shares', { method: 'POST', headers: { ...w.admin, 'Content-Type': type }, body });
     for (const body of [undefined, new URLSearchParams('{"password": "correct horse"'), PASSWORD, [{ password: PASSWORD }], null]) {
       const res = await create(body);
-      assert.equal(res.status, 400, String(body));
+      assert.equal(res.status, 400, JSON.stringify(body));
       assert.equal(res.data.error.code, 'INVALID_INPUT');
     }
     assert.equal(w.count('FROM project_share_links'), 0);

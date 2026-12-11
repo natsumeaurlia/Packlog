@@ -59,8 +59,7 @@ async function buildBurndown(
   if (issues.length === 0) return null;
 
   const closedById = new Map(statuses.map((st) => [st.id, st.is_closed === 1]));
-  // A name two statuses share is read as the one made last, wherever the list now shows it.
-  const closedByName = new Map(statuses.toSorted((a, b) => a.id - b.id).map((st) => [st.name, st.is_closed === 1]));
+  const closedByName = new Map(statuses.map((st) => [st.name, st.is_closed === 1]));
   const isClosedEntry = (id: unknown, name: unknown): boolean =>
     typeof id === 'number' && closedById.has(id) ? closedById.get(id)! : (closedByName.get(String(name)) ?? false);
   const { results: logs } = await db

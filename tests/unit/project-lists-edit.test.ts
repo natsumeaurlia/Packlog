@@ -180,15 +180,9 @@ describe('project status and category editing', () => {
     const copy = (await call('GET', `/api/projects/${imported.data.project.project_key}`)).data;
     assert.equal(copy.statuses.find((s: { name: string }) => s.name === '完了')?.hidden_on_board, 1);
     // Both the export and the copy are held against what was saved, so a value lost in either step shows there.
-    const want = ((await call('GET', '/api/projects/TASK')).data.categories as { name: string; color: string }[]).map((c) => [
-      c.name,
-      c.color,
-    ]);
-    assert.deepEqual(
-      want.find(([name]) => name === 'Workers API'),
-      ['Workers API', '#00836B']
-    );
-    const pick = (xs: { name: string; color: string }[]) => xs.map((c) => [c.name, c.color]);
-    assert.deepEqual([pick(exported.data.categories), pick(copy.categories)], [want, want]);
+    const pick = (xs: { name: string; color: string; display_order: number }[]) => xs.map((c) => [c.name, c.color, c.display_order]);
+    const saved = pick((await call('GET', '/api/projects/TASK')).data.categories);
+    assert.deepEqual(saved[1], ['Workers API', '#00836B', 2]);
+    assert.deepEqual([pick(exported.data.categories), pick(copy.categories)], [saved, saved]);
   });
 });

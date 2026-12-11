@@ -1,6 +1,5 @@
 import { eq, sql } from 'drizzle-orm';
 import { defineHandler } from 'void';
-import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
 import { orm } from '#server/orm.ts';
 import { featureDisabled, requireProject, requireProjectAdmin } from '#server/projects.ts';
@@ -17,13 +16,12 @@ const repoColumns = {
 };
 
 export const GET = defineHandler(async (c) => {
-  const { env } = apiContext(c);
   const { denied, project } = await requireProject(c);
   if (denied) return denied;
   const off = featureDisabled(project, 'git');
   if (off) return off;
 
-  const repos = await orm(env.DB)
+  const repos = await orm(c.env.DB)
     .select({
       ...repoColumns,
       has_token: sql<number>`CASE WHEN ${githubRepos.access_token} != '' THEN 1 ELSE 0 END`,
@@ -37,13 +35,12 @@ export const GET = defineHandler(async (c) => {
 });
 
 export const POST = defineHandler(async (c) => {
-  const { request, env } = apiContext(c);
   const { denied, user, project } = await requireProjectAdmin(c);
   if (denied) return denied;
   const off = featureDisabled(project, 'git');
   if (off) return off;
 
-  const body = await parseBody(request);
+  const body = await parseBody(c.req.raw);
   let owner = String(body.owner || '').trim();
   let repo = String(body.repo || '').trim();
   if (!owner && body.full_name && body.full_name.includes('/')) {
@@ -62,11 +59,11 @@ export const POST = defineHandler(async (c) => {
   const webhookSecret = String(body.webhook_secret || '').trim();
   // A link with no secret of its own receives whatever the deployment-wide secret signs for the repository it names,
   // and a project admin can name a repository that belongs to another project.
-  if (!webhookSecret && !(user.role === 'admin' && env.GITHUB_WEBHOOK_SECRET)) {
+  if (!webhookSecret && !(user.role === 'admin' && c.env.GITHUB_WEBHOOK_SECRET)) {
     return error('Webhook Secret を入力してください（省略できるのは、GITHUB_WEBHOOK_SECRET を設定した環境のスペース管理者だけです）', 400);
   }
 
-  const [created] = await orm(env.DB)
+  const [created] = await orm(c.env.DB)
     .insert(githubRepos)
     .values({
       project_id: project.id,

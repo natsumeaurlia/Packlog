@@ -127,23 +127,21 @@ async function send(section: Section, path: string, method: 'POST' | 'PATCH' | '
   }
 }
 
+const fieldOf = (form: HTMLFormElement, name: string): string =>
+  form.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${name}"]`)?.value ?? '';
+
 const formSnapshot = (form: HTMLFormElement): string[] =>
-  ['title', 'content', 'assignee_id', 'due_date', 'due_time'].map(
-    (name) => form.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${name}"]`)?.value ?? ''
-  );
+  ['title', 'content', 'assignee_id', 'due_date', 'due_time'].map((name) => fieldOf(form, name));
 
 const sameSnapshot = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 
-function editValues(form: HTMLFormElement): EditInitial {
-  const fd = new FormData(form);
-  return {
-    id: Number(form.dataset.clItemEditForm),
-    content: String(fd.get('content') ?? ''),
-    assignee: String(fd.get('assignee_id') || ''),
-    dueDate: String(fd.get('due_date') || ''),
-    dueTime: String(fd.get('due_time') || ''),
-  };
-}
+const editValues = (form: HTMLFormElement): EditInitial => ({
+  id: Number(form.dataset.clItemEditForm),
+  content: fieldOf(form, 'content'),
+  assignee: fieldOf(form, 'assignee_id'),
+  dueDate: fieldOf(form, 'due_date'),
+  dueTime: fieldOf(form, 'due_time'),
+});
 
 function formRequest(section: Section, form: HTMLFormElement): [string, 'POST' | 'PATCH', Record<string, unknown>] | null {
   const fd = new FormData(form);

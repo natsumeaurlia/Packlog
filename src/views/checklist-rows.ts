@@ -8,9 +8,9 @@ export interface ChecklistRowCol {
   overdueAttrs?: string;
 }
 
-export function formatDateWithTime(date: unknown, time: unknown): string {
+export function formatDateWithTime(date: unknown, time?: string): string {
   const day = formatDateShort(date);
-  return day && time ? `${day} ${String(time)}` : day;
+  return day && time ? `${day} ${time}` : day;
 }
 
 export const hasChecklistItems = (issue: ApiData): boolean => Number(issue.checklist_total || 0) > 0;

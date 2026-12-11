@@ -72,6 +72,11 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
   let showItems = true;
   /** The ids of the issues whose checklist items are folded away. */
   const foldedItems = new Set<number>();
+  // What the chart is drawn from. A saved drag is written here, so a redraw that reads nothing again still shows it.
+  let drawn: ApiData = {};
+  // The bars with a save on its way. A redraw makes new bars for them, which must not be dragged either.
+  const saving = new Set<string>();
+  const barId = (bar: HTMLElement) => `${bar.dataset.barKey}/${bar.dataset.itemId ?? ''}`;
 
   const today = new Date();
   const todayUtc = new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()));
@@ -171,6 +176,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
 
   /** Draws `data`. Folding an issue's items redraws from the same data, keeping the side panel and scroll. */
   function render(data: ApiData, refold = false) {
+    drawn = data;
     const keptPanelHost = refold ? container.querySelector('#gantt-sidepanel-host') : null;
     const keptScroll = container.querySelector('.gantt-right')?.scrollLeft ?? 0;
     const allIssues = data.issues || [];
@@ -653,7 +659,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
       right.onmousedown = (e: MouseEvent) => {
         const target = e.target as HTMLElement | null;
         const bar = target?.closest<HTMLElement>('.gantt-bar');
-        if (!bar || bar.dataset.saving === '1') return;
+        if (!bar || saving.has(barId(bar))) return;
         e.preventDefault();
         const resizeMode = target?.dataset.resize || 'move';
         const startX = e.clientX;
@@ -726,27 +732,27 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
           const issuePath = `/api/issues/${encodeURIComponent(bar.dataset.barKey!)}`;
           // An item's bar moves only the item's dates; its times are left untouched.
           const itemId = bar.dataset.itemId;
-          bar.dataset.saving = '1';
+          const id = barId(bar);
+          saving.add(id);
           try {
             await api(itemId ? `${issuePath}/checklist-items/${encodeURIComponent(itemId)}` : issuePath, {
               method: 'PATCH',
               body,
             });
-            bar.dataset.start = formatYmd(newStart);
-            bar.dataset.end = formatYmd(newEnd);
-            if (resizeMode !== 'move') {
-              bar.dataset.hasStart = '1';
-              bar.dataset.hasDue = '1';
-            }
+            const saved = itemId
+              ? drawn.checklistItems?.find((item: ApiData) => String(item.id) === itemId)
+              : drawn.issues?.find((issue: ApiData) => issue.issue_key === bar.dataset.barKey);
+            if (saved) Object.assign(saved, body);
             toast(
               `${bar.dataset.barKey}${itemId ? ' のチェックリストの項目' : ''} の日程を更新しました (${body.start_date || '未設定'} 〜 ${body.due_date || '未設定'})`
             );
           } catch (err) {
-            restoreBar();
             toast((err as Error).message, 'error');
           } finally {
-            delete bar.dataset.saving;
+            saving.delete(id);
           }
+          // Saved or refused, the bar is drawn again from the data, also when a redraw has replaced it meanwhile.
+          render(drawn, true);
           void load().catch((reloadErr) => console.warn('Failed to reload gantt:', reloadErr));
         };
 

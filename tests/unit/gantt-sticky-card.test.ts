@@ -500,7 +500,9 @@ describe('Gantt view markup and row click behavior', () => {
     const issueCalls: string[] = [];
     let holdNextGet = false;
     let failNextPatch = false;
-    let failNextGet = false;
+    let failGets = 0;
+    let releasePatch: (() => void) | null = null;
+    let holdNextPatch = false;
 
     const fakeFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
@@ -508,8 +510,8 @@ describe('Gantt view markup and row click behavior', () => {
         ganttUrls.push(url);
         const withItems = url.includes('checklistItems=true');
         if (holdNextGet) await new Promise<void>((resolve) => deferredGets.push(resolve));
-        if (failNextGet) {
-          failNextGet = false;
+        if (failGets > 0) {
+          failGets--;
           throw new Error('offline');
         }
         return jsonResponse({
@@ -523,11 +525,17 @@ describe('Gantt view markup and row click behavior', () => {
         });
       }
       if (init?.method === 'PATCH') {
-        patchCalls.push({ url, body: JSON.parse(String(init.body)) });
+        const body = JSON.parse(String(init.body));
+        patchCalls.push({ url, body });
+        if (holdNextPatch) {
+          holdNextPatch = false;
+          await new Promise<void>((resolve) => (releasePatch = resolve));
+        }
         if (failNextPatch) {
           failNextPatch = false;
           return new Response(JSON.stringify({ error: 'Not Found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
         }
+        Object.assign(items.find((item) => url.endsWith(`/checklist-items/${item.id}`)) ?? {}, body);
         return jsonResponse({ ok: true });
       }
       if (url.startsWith('/api/issues/')) {
@@ -582,38 +590,49 @@ describe('Gantt view markup and row click behavior', () => {
             clientX: 100,
           });
           for (const fn of listeners.get('mousemove') ?? []) fn({ clientX: 100 + dx });
-          for (const fn of listeners.get('mouseup') ?? []) await fn({ clientX: 100 + dx });
+          await Promise.all([...(listeners.get('mouseup') ?? [])].map((fn) => fn({ clientX: 100 + dx })));
+        };
+        const bar = () => parseBar(harness.container.innerHTML, 99);
+        const refold = () => {
+          harness.getLeft()!.onclick!({ target: foldTarget });
+          harness.getLeft()!.onclick!({ target: foldTarget });
         };
 
-        // Consecutive drags while reload GET is pending advance from the updated baseline, and failed GET keeps the saved position.
-        const bar1 = parseBar(harness.container.innerHTML, 99);
+        // A saved drag is drawn where it was saved however the chart is drawn again: by folding while the chart is
+        // still being read again, or not from the server at all because every read failed.
         holdNextGet = true;
-        await dragBar(bar1, 56);
-        await waitFor(() => patchCalls.length === 1);
+        await dragBar(bar(), 56);
         assert.deepEqual(patchCalls[0], { url: '/api/issues/DEMO-1/checklist-items/99', body: { due_date: '2026-12-06' } });
-        assert.equal(bar1.dataset.end, '2026-12-06');
+        refold();
+        assert.equal(bar().dataset.end, '2026-12-06');
 
-        await dragBar(bar1, 56);
-        await waitFor(() => patchCalls.length === 2);
+        await dragBar(bar(), 56);
         assert.deepEqual(patchCalls[1], { url: '/api/issues/DEMO-1/checklist-items/99', body: { due_date: '2026-12-08' } });
-        const savedLeft = bar1.style.left;
         holdNextGet = false;
-        failNextGet = true;
+        failGets = deferredGets.length;
         deferredGets.splice(0).forEach((fn) => fn());
         await flushAsync();
-        assert.equal(bar1.style.left, savedLeft);
+        assert.deepEqual([failGets, bar().dataset.end], [0, '2026-12-08']);
 
-        // 404 + failed reload reverts geometry locally.
-        const bar2 = parseBar(harness.container.innerHTML, 99);
-        const origLeft = bar2.style.left;
-        const origWidth = bar2.style.width;
-        failNextPatch = true;
-        failNextGet = true;
-        await dragBar(bar2, 56);
-        await waitFor(() => patchCalls.length === 3);
+        // While a save is on its way its bar takes no drag, nor does the bar a redraw has drawn in its place.
+        holdNextPatch = true;
+        const save = dragBar(bar(), 56);
+        await waitFor(() => releasePatch !== null);
+        refold();
+        await dragBar(bar(), 56);
+        assert.equal(patchCalls.length, 3);
+        releasePatch!();
+        await save;
         await flushAsync();
-        assert.equal(bar2.style.left, origLeft);
-        assert.equal(bar2.style.width, origWidth);
+        assert.deepEqual([patchCalls[2].body, bar().dataset.end], [{ due_date: '2026-12-10' }, '2026-12-10']);
+
+        // A refused save, with the read after it failing too, leaves the bar where it was.
+        const before = bar();
+        failNextPatch = true;
+        failGets = 1;
+        await dragBar(bar(), 56);
+        await flushAsync();
+        assert.deepEqual([patchCalls.length, bar()], [4, before]);
 
         // Month-scale 1-day bar inward resize clamps to no date change, sends no PATCH, and restores 14px width.
         harness.getControl('#g-scale')!.onchange!({ target: { value: 'month' } });
@@ -621,8 +640,8 @@ describe('Gantt view markup and row click behavior', () => {
         const monthBar = parseBar(harness.container.innerHTML, 99);
         await dragBar(monthBar, -28, 'right');
         await flushAsync();
-        assert.equal(patchCalls.length, 3);
-        assert.equal(monthBar.style.width, '14px');
+        assert.equal(patchCalls.length, 4);
+        assert.equal(parseBar(harness.container.innerHTML, 99).style.width, '14px');
 
         // Out-of-order responses from show/hide toggles keep the latest selection, then hiding drops items while keeping toggle.
         holdNextGet = true;

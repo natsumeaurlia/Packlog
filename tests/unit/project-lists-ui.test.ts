@@ -319,17 +319,36 @@ describe('settings list interactions', () => {
   });
 
   // Every failure found in these lists was a save on its way meeting something else. Each pair is checked for the same
-  // three things: the page shows what the server holds, no row is left locked, and the next move starts from that order.
+  // three things: the page and the server hold what the save leaves, no row is left locked, and the next move starts
+  // from that order.
   const up = (lists: Lists, id: number) => lists.host.querySelector(`[data-row="status:${id}"] [data-move="-1"]`).click();
-  const SAVES: Record<string, (lists: Lists) => void> = {
-    'change of a row': (lists) => void toggle(lists, 1),
-    move: (lists) => lists.host.querySelector('[data-row="status:1"] [data-move="1"]').click(),
-    'new row': (lists) => {
-      const form = lists.host.querySelector('#add-status-form')!;
-      form.querySelector('input[name="name"]')!.value = 'N';
-      fire(lists.win, form, 'submit');
+  // A row as its name, marked when it is hidden on the board: on the page, and on the server.
+  const shown = (host: Page['body']) =>
+    [...host.querySelectorAll('[data-list="status"] [data-row]')].map(
+      (tr: Page['body']) => tr.querySelector('td').textContent + (tr.querySelector('[data-status-hidden]').checked ? ' hidden' : '')
+    );
+  const held = (rows: Row[]) => rows.map((r) => r.name + (r.hidden_on_board ? ' hidden' : ''));
+  // What each save leaves of the rows it finds is written here, not read from the server of the test.
+  const SAVES: Record<string, { press: (lists: Lists) => void; leaves: (rows: string[]) => string[] }> = {
+    'change of a row': { press: (lists) => void toggle(lists, 1), leaves: ([a, ...rest]) => [`${a} hidden`, ...rest] },
+    move: {
+      press: (lists) => lists.host.querySelector('[data-row="status:1"] [data-move="1"]').click(),
+      leaves: ([a, b, ...rest]) => [b, a, ...rest],
     },
-    delete: (lists) => lists.host.querySelector('[data-row="status:1"] [data-del]').click(),
+    'new row': {
+      press: (lists) => {
+        const form = lists.host.querySelector('#add-status-form')!;
+        form.querySelector('input[name="name"]')!.value = 'N';
+        fire(lists.win, form, 'submit');
+      },
+      leaves: (rows) => [...rows, 'N'],
+    },
+    delete: { press: (lists) => lists.host.querySelector('[data-row="status:1"] [data-del]').click(), leaves: ([, ...rest]) => rest },
+  };
+  // The move that waits behind a save takes C one row up.
+  const cUp = (rows: string[]) => {
+    const at = rows.indexOf('C');
+    return [...rows.slice(0, at - 1), 'C', rows[at - 1], ...rows.slice(at + 1)];
   };
   const MEETS: Record<string, (lists: Lists, save: () => void) => Promise<unknown>> = {
     'is refused': async (lists, save) => {
@@ -367,11 +386,15 @@ describe('settings list interactions', () => {
       answer();
     },
     'is answered after the settings of another project opened': async (lists, save) => {
+      const read = lists.hold();
+      const other = lists.render('OTHER');
       const answer = lists.hold();
       save();
-      const other = lists.render('OTHER');
-      answer();
+      read();
       await other;
+      answer();
+      await settle();
+      assert.deepEqual(names(lists.host), [], 'the page of the other project takes no row of this one');
       await lists.render();
     },
   };
@@ -379,13 +402,12 @@ describe('settings list interactions', () => {
     for (const [meets, run] of Object.entries(MEETS)) {
       it(`shows what the server holds when a ${what} ${meets}`, async () => {
         await withLists([row(1, 'A'), row(2, 'B'), row(3, 'C')], async (lists) => {
+          const saved = meets.startsWith('is refused') ? ['A', 'B', 'C'] : save.leaves(['A', 'B', 'C']);
+          const left = meets.includes('move waiting') ? cUp(saved) : saved;
           await lists.render();
-          await run(lists, () => save(lists));
+          await run(lists, () => save.press(lists));
           await settle();
-          assert.deepEqual(
-            names(lists.host),
-            lists.rows.map((r) => r.name)
-          );
+          assert.deepEqual([shown(lists.host), held(lists.rows)], [left, left]);
           assert.equal(lists.host.querySelector('[data-row] input:disabled, [data-row] [data-edit]:disabled'), null);
           assert.equal(lists.win.document.querySelector('#toast-root')!.textContent.includes('失敗'), meets.startsWith('is refused'));
 

@@ -1,6 +1,5 @@
 import { desc, eq, sql } from 'drizzle-orm';
 import { defineHandler } from 'void';
-import { apiContext } from '#server/context.ts';
 import { json, error, parseBody, safeJsonParse } from '#server/http.ts';
 import { orm } from '#server/orm.ts';
 import { DEFAULT_EVENTS, isValidHttpUrl } from '#server/project-webhooks.ts';
@@ -26,11 +25,10 @@ const webhookColumns = {
 const serializeWebhook = <T extends { events_json: string }>(w: T) => ({ ...w, events: safeJsonParse(w.events_json, DEFAULT_EVENTS) });
 
 export const GET = defineHandler(async (c) => {
-  const { env } = apiContext(c);
   const { denied, project } = await requireProjectAdmin(c);
   if (denied) return denied;
 
-  const webhooks = await orm(env.DB)
+  const webhooks = await orm(c.env.DB)
     .select(webhookColumns)
     .from(projectWebhooks)
     .where(eq(projectWebhooks.project_id, project.id))
@@ -39,11 +37,10 @@ export const GET = defineHandler(async (c) => {
 });
 
 export const POST = defineHandler(async (c) => {
-  const { request, env } = apiContext(c);
   const { denied, user, project } = await requireProjectAdmin(c);
   if (denied) return denied;
 
-  const body = await parseBody(request);
+  const body = await parseBody(c.req.raw);
   const name = String(body.name || '').trim();
   const targetUrl = String(body.url || '').trim();
   const format = ['json', 'slack', 'discord'].includes(body.payload_format) ? body.payload_format : 'json';
@@ -52,7 +49,7 @@ export const POST = defineHandler(async (c) => {
   }
   const parsed = body.events === undefined ? { events: DEFAULT_EVENTS, error: null } : parseWebhookEvents(body.events);
   if (parsed.error !== null) return error(parsed.error, 400);
-  const [created] = await orm(env.DB)
+  const [created] = await orm(c.env.DB)
     .insert(projectWebhooks)
     .values({
       project_id: project.id,

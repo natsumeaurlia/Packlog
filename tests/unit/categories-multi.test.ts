@@ -108,11 +108,12 @@ describe('multiple categories per issue', () => {
     const cleared = await call('PATCH', `/api/issues/${key}`, { category_ids: [] });
     assert.deepEqual([cleared.data.issue.category_id, cleared.data.issue.category_ids], [null, []]);
     // History names them in the order the issue lists them, which is SQLite's: a surrogate pair after U+FF21.
-    const [wide, emoji] = [await addCategory('Ａ'), await addCategory('😀')];
+    const face = '\u{1F600}';
+    const [wide, emoji] = [await addCategory('Ａ'), await addCategory(face)];
     const set = await call('PATCH', `/api/issues/${key}`, { category_ids: [ops, emoji, wide, design, review] });
     assert.deepEqual(
       [set.data.issue.category_ids, set.data.changeLog[0].new],
-      [[ops, review, design, wide, emoji], '運用、レビュー、設計、Ａ、😀']
+      [[ops, review, design, wide, emoji], `運用、レビュー、設計、Ａ、${face}`]
     );
 
     const single = await call('POST', '/api/projects/TASK/issues', { summary: '単一', category_id: design });

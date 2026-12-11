@@ -112,7 +112,7 @@ describe('settings list interactions', () => {
     host: Page['body'];
     calls: Call[];
     /** Reads a project and draws its page, as opening the settings or changing the tab does. */
-    render: (key?: string) => Promise<{ statuses: Row[]; categories: Row[] }>;
+    render: (key?: string, into?: Page['body']) => Promise<{ statuses: Row[]; categories: Row[] }>;
     /** Makes the next request wait; the returned function lets it through, or answers it with a 500. */
     hold: () => (fail?: boolean) => void;
   };
@@ -141,10 +141,10 @@ describe('settings list interactions', () => {
         if (call.method === 'POST') rows.push({ ...row(rows.length + 1, ''), ...call.body });
         return Response.json({ status: rows.at(-1), statuses: rows });
       }) as typeof fetch;
-      const render = async (key = 'TASK') => {
+      const render = async (key = 'TASK', into = host) => {
         const meta = await readProject(key);
-        host.innerHTML = `<form id="add-status-form"><input name="name" /><input name="color" value="#687076" /></form>${statusTableHtml(meta.statuses)}`;
-        bindSettingsLists(host, key);
+        into.innerHTML = `<form id="add-status-form"><input name="name" /><input name="color" value="#687076" /></form>${statusTableHtml(meta.statuses)}`;
+        bindSettingsLists(into, key);
         return meta;
       };
       const hold = () => {
@@ -308,6 +308,60 @@ describe('settings list interactions', () => {
       assert.deepEqual(lists.calls.at(-1)!.body, { ids: [2, 1, 3] });
       await lists.render();
       assert.deepEqual(names(lists.host), ['B', 'A', 'C']);
+    });
+  });
+
+  it('draws a save on the page now shown after a page left behind has finished loading', async () => {
+    await withLists([row(1, 'A'), row(2, 'B')], async (lists) => {
+      await lists.render();
+      // The settings of another project were left while their requests were on their way, and finish off the document.
+      await lists.render('OTHER', lists.win.document.createElement('div'));
+      lists.host.querySelector('[data-row="status:1"] [data-del]').click();
+      await settle();
+      assert.deepEqual(names(lists.host), ['B']);
+    });
+  });
+
+  it('draws a renamed category where the server lists it, so the next move starts from the order on the server', async () => {
+    await withDom('<div id="host"></div><div id="toast-root"></div>', async (win, calls) => {
+      const { bindSettingsLists, categorySettingsHtml, readProject } = await import(listsModulePath);
+      const host = win.document.querySelector('#host');
+      // Until the list is ordered by hand, the server lists the categories by name.
+      const cats = ['A', 'B', 'C'].map((name, i) => ({ id: i + 1, name, color: '' }));
+      globalThis.fetch = (async (url: string, init?: RequestInit) => {
+        const body = init?.body ? JSON.parse(init.body as string) : null;
+        calls.push({ url: String(url), method: init?.method ?? 'GET', body });
+        if (init?.method === 'PATCH')
+          return Response.json({
+            category: Object.assign(
+              cats.find((c) => String(url).endsWith(`/${c.id}`))!,
+              body
+            ),
+          });
+        return Response.json({ statuses: [], categories: [...cats].sort((x, y) => x.name.localeCompare(y.name)) });
+      }) as typeof fetch;
+      host.innerHTML = categorySettingsHtml((await readProject('CATS')).categories);
+      bindSettingsLists(host, 'CATS');
+      const shown = () => [...host.querySelectorAll('[data-list="cat"] [data-row] td:first-child')].map((td) => td.textContent.trim());
+
+      host.querySelector('[data-row="cat:1"] [data-edit]').click();
+      const form = host.querySelector('[data-edit-form]');
+      form.querySelector('input[name="name"]').value = 'D';
+      form.dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual(shown(), ['B', 'C', 'D']);
+
+      host.querySelector('[data-row="cat:3"] [data-move="-1"]').click();
+      await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual(
+        calls.map((c) => [c.method, c.body]),
+        [
+          ['GET', null],
+          ['PATCH', { name: 'D' }],
+          ['GET', null],
+          ['PUT', { ids: [3, 2, 1] }],
+        ]
+      );
     });
   });
 

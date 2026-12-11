@@ -71,10 +71,8 @@ export function categorySettingsHtml(categories: ApiData[]): string {
     </table>`;
 }
 
-// The settings page draws itself again on each tab change, and for another project, while a save may still be on its
-// way. What has to outlive that is kept here: the page now shown, each project as last read, the line of saves, and
-// the rows waiting in it.
-let view: { projectKey: string; container: HTMLElement } | undefined;
+// A save may still be on its way when the settings page is drawn again, or the settings of another project open. What
+// has to outlive a page is kept here: each project as last read, the line of saves, and the rows waiting in it.
 const metas = new Map<string, ApiData>();
 let turn: Promise<unknown> = Promise.resolve();
 const waiting = new Set<string>();
@@ -99,11 +97,13 @@ const lock = (row: Element, on: boolean) =>
   row.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input').forEach((el) => (el.disabled = on));
 
 /**
- * Draws a list of the page now shown. A row with an open form or a save waiting keeps its node, so what was typed, the focus and
- * an IME composition stay; the rows around it are made again.
+ * Draws a list where the document shows it, which need not be the page the save came from: that page may have been
+ * drawn again or left since. A row with an open form or a save waiting keeps its node, so what was typed, the focus
+ * and an IME composition stay; the rows around it are made again.
  */
 function draw(list: List) {
-  const body = view?.projectKey === list.projectKey ? view.container.querySelector<HTMLElement>(`[data-list="${list.kind}"]`) : null;
+  const shown = document.querySelectorAll<HTMLElement>(`[data-list="${list.kind}"]`);
+  const body = [...shown].find((el) => el.dataset.project === list.projectKey);
   if (!body) return;
   const kept = new Map<string | undefined, HTMLElement>();
   for (const row of [...body.children] as HTMLElement[]) {
@@ -150,10 +150,18 @@ function save(list: List, row: HTMLElement | null, job: () => Promise<string | u
     });
 }
 
+/** Puts a saved row into its list. Where a category goes only the server knows: by name until the list is ordered by hand. */
+async function place(list: List, saved: ApiData) {
+  const items = itemsOf(list);
+  const known = items.find((item) => item.id === saved.id);
+  if (list.kind === 'cat') items.splice(0, Infinity, ...(await api(list.base)).categories);
+  else if (known) Object.assign(known, saved);
+  else items.push(saved);
+}
+
 function patch(list: List, row: HTMLElement, fields: Record<string, unknown>) {
   save(list, row, async () => {
-    const saved = (await api(`${list.url}/${idOf(row)}`, { method: 'PATCH', body: fields }))[LISTS[list.kind].one];
-    Object.assign(itemsOf(list).find((item) => item.id === saved.id) ?? {}, saved);
+    await place(list, (await api(`${list.url}/${idOf(row)}`, { method: 'PATCH', body: fields }))[LISTS[list.kind].one]);
     row.querySelector('[data-edit-form]')?.remove();
     return '更新しました';
   });
@@ -191,9 +199,7 @@ function add(list: List, form: HTMLFormElement) {
     const created = (await api(list.url, { method: 'POST', body: fields }))[LISTS[list.kind].one];
     form.reset();
     toast('追加しました');
-    // A new status goes last. Where a new category goes only the server knows: by name until the list is ordered by hand.
-    if (list.kind === 'status') itemsOf(list).push(created);
-    else itemsOf(list).splice(0, Infinity, ...(await api(list.base)).categories);
+    await place(list, created);
     return undefined;
   });
 }
@@ -240,13 +246,13 @@ function edit(list: List, row: HTMLElement, item: ApiData) {
 
 /** Wires the lists of a page drawn from what `readProject` answered. */
 export function bindSettingsLists(container: HTMLElement, projectKey: string) {
-  view = { projectKey, container };
   const base = `/api/projects/${encodeURIComponent(projectKey)}`;
   for (const kind of ['status', 'cat'] as const) {
     const list: List = { projectKey, kind, base, url: base + LISTS[kind].path };
     const body = container.querySelector<HTMLElement>(`[data-list="${kind}"]`);
     const addForm = container.querySelector<HTMLFormElement>(LISTS[kind].addForm);
     if (!body || !addForm) continue;
+    body.dataset.project = projectKey;
     // Rows are made again after every save, so the list listens for them.
     body.onchange = (e) => {
       const box = e.target as HTMLInputElement;

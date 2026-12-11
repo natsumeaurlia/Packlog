@@ -541,8 +541,6 @@ export async function renderProjectSettings(
       f.onsubmit = async (e: SubmitEvent) => {
         e.preventDefault();
         const body: Record<string, unknown> = Object.fromEntries(new FormData(f).entries());
-        if (f.is_closed) body.is_closed = f.is_closed.checked;
-        if (f.hidden_on_board) body.hidden_on_board = f.hidden_on_board.checked;
         try {
           await api(path, { method: 'POST', body });
           toast('追加しました');
@@ -573,7 +571,6 @@ export async function renderProjectSettings(
       };
     }
     bindPost('#add-type-form', `/api/projects/${encodeURIComponent(projectKey)}/issue-types`);
-    bindPost('#add-status-form', `/api/projects/${encodeURIComponent(projectKey)}/statuses`);
     bindPost('#add-ms-form', `/api/projects/${encodeURIComponent(projectKey)}/milestones`);
     bindPost('#add-cf-form', `/api/projects/${encodeURIComponent(projectKey)}/custom-fields`);
     const cfTypeSel = container.querySelector<HTMLSelectElement>('#cf-type-sel');
@@ -663,12 +660,7 @@ export async function renderProjectSettings(
     };
     bindDel('rm-mem', `/api/projects/${encodeURIComponent(projectKey)}/members`);
     bindDel('del-type', `/api/projects/${encodeURIComponent(projectKey)}/issue-types`);
-    bindDel('del-status', `/api/projects/${encodeURIComponent(projectKey)}/statuses`);
-    bindDel('del-cat', `/api/projects/${encodeURIComponent(projectKey)}/categories`);
-    bindSettingsLists(container, projectKey, meta, async () => {
-      if (reloadMeta) await reloadMeta();
-      await load();
-    });
+    bindSettingsLists(container, projectKey, meta);
     bindDel('del-ms', `/api/projects/${encodeURIComponent(projectKey)}/milestones`);
     bindDel('del-cf', `/api/projects/${encodeURIComponent(projectKey)}/custom-fields`);
     bindDel('del-tpl', `/api/projects/${encodeURIComponent(projectKey)}/templates`);

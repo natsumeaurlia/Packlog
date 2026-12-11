@@ -103,79 +103,258 @@ describe('board filtering and category pills', () => {
 });
 
 describe('settings list interactions', () => {
-  it('sends only changed fields on edit, expands 3-digit colours, and serializes visibility toggles with accurate rollback', async () => {
-    await withDom('<div id="host"></div><div id="toast-root"></div>', async (win, calls) => {
+  type Row = { id: number; name: string; color: string; is_closed: number; hidden_on_board: number };
+  type Call = { url: string; method: string; body: Record<string, unknown> | null };
+  // The root type check has no DOM types, so the nodes of the page are untyped here.
+  type Page = JSDOM['window']['document'];
+  type Lists = {
+    win: JSDOM['window'];
+    host: Page['body'];
+    calls: Call[];
+    /** Draws the page again with a new `meta`, as a tab change does. */
+    render: () => { statuses: Row[]; categories: Row[] };
+    /** Makes the next request wait; the returned function lets it through, or answers it with a 500. */
+    hold: () => (fail?: boolean) => void;
+  };
+  const row = (id: number, name: string): Row => ({ id, name, color: '#3a9', is_closed: 0, hidden_on_board: 0 });
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const names = (host: Page['body']) =>
+    [...host.querySelectorAll('[data-list="status"] [data-row] td:first-child')].map((td: { textContent: string }) => td.textContent);
+
+  /** The status list over a server that keeps `rows` and answers as the routes do. */
+  async function withLists(rows: Row[], fn: (lists: Lists) => Promise<void>) {
+    await withDom('<div id="host"></div><div id="toast-root"></div>', async (win) => {
       const { bindSettingsLists, statusTableHtml } = await import(listsModulePath);
       const host = win.document.querySelector('#host');
-      const meta = {
-        statuses: [{ id: 5, name: 'レビュー', color: '#3a9', is_closed: 0, hidden_on_board: 0 }],
-        categories: [],
-      };
-      let resolveFirst!: (res: Response) => void;
-      let toggleAttempt = 0;
+      const calls: Call[] = [];
+      const gates: Promise<boolean>[] = [];
+      const releases: ((fail: boolean) => void)[] = [];
       globalThis.fetch = (async (url: string, init?: RequestInit) => {
-        const body = init?.body ? JSON.parse(String(init.body)) : null;
-        calls.push({ url, method: init?.method ?? 'GET', body });
-        if (String(init?.method) === 'PATCH' && String(url).includes('/statuses/5') && body?.hidden_on_board !== undefined) {
-          toggleAttempt++;
-          if (toggleAttempt === 1) return new Promise<Response>((r) => (resolveFirst = r));
-          if (toggleAttempt === 2) return Response.json({ error: { message: '失敗' } }, { status: 500 });
-        }
-        return Response.json({ status: meta.statuses[0] });
+        const call = { url: String(url), method: init?.method ?? 'GET', body: init?.body ? JSON.parse(init.body as string) : null };
+        calls.push(call);
+        if (await gates.shift()) return Response.json({ error: { message: '失敗' } }, { status: 500 });
+        const target = rows.find((r) => call.url.endsWith(`/statuses/${r.id}`));
+        if (call.method === 'PATCH') return Response.json({ status: Object.assign(target!, call.body) });
+        if (call.method === 'DELETE') rows.splice(rows.indexOf(target!), 1);
+        if (call.method === 'PUT') rows.sort((x, y) => call.body!.ids.indexOf(x.id) - call.body!.ids.indexOf(y.id));
+        if (call.method === 'POST') rows.push({ ...row(rows.length + 1, ''), ...call.body });
+        return Response.json({ status: rows.at(-1), statuses: rows });
       }) as typeof fetch;
-
-      let refreshes = 0;
       const render = () => {
-        host.innerHTML = statusTableHtml(meta.statuses);
-        bindSettingsLists(host, 'TASK', meta, async () => {
-          refreshes++;
-        });
+        const meta = { statuses: rows.map((r) => ({ ...r })), categories: [] };
+        host.innerHTML = `<form id="add-status-form"><input name="name" /><input name="color" value="#687076" /></form>${statusTableHtml(meta.statuses)}`;
+        bindSettingsLists(host, 'TASK', meta);
+        return meta;
       };
+      const hold = () => {
+        gates.push(new Promise((r) => releases.push(r)));
+        const release = releases.at(-1)!;
+        return (fail = false) => release(fail);
+      };
+      try {
+        await fn({ win, host, calls, render, hold });
+      } finally {
+        // The line of saves is shared by every test of this file: a request left waiting would stop the tests after it.
+        for (const release of releases) release(false);
+        await settle();
+      }
+    });
+  }
+  const fire = (win: JSDOM['window'], el: Page['body'], type: string) =>
+    el.dispatchEvent(new win.Event(type, { bubbles: true, cancelable: true }));
+  const toggle = (lists: Lists, id: number) => {
+    const box = lists.host.querySelector(`[data-row="status:${id}"] [data-status-hidden]`)!;
+    box.checked = !box.checked;
+    fire(lists.win, box, 'change');
+    return box;
+  };
 
-      render();
-      host.querySelector('[data-edit="status:5"]').click();
-      const form = host.querySelector('[data-edit-form]');
-      assert.equal(form.querySelector('input[name="color"]').value, '#33aa99');
-      form.querySelector('input[name="name"]').value = '確認中';
-      form.onsubmit(new win.Event('submit', { cancelable: true }));
-      await new Promise((r) => setTimeout(r, 0));
-      assert.deepEqual(calls[0].body, { name: '確認中' });
-
-      toggleAttempt = 0;
-      calls.length = 0;
-      render();
-      const box = host.querySelector('[data-status-hidden="5"]');
-      box.checked = true;
-      box.onchange(new win.Event('change'));
-      assert.equal(box.disabled, true);
-      box.checked = false;
-      box.onchange(new win.Event('change'));
-      await Promise.resolve();
-      assert.equal(calls.length, 1);
-      resolveFirst(Response.json({ status: { ...meta.statuses[0], hidden_on_board: 1 } }));
-      await new Promise((r) => setTimeout(r, 10));
+  it('sends only the fields an edit changed and draws the row from the answer, without reading the project again', async () => {
+    await withLists([{ ...row(5, 'レビュー'), color: '#3a9' }], async (lists) => {
+      const meta = lists.render();
+      lists.host.querySelector('[data-row="status:5"] [data-edit]').click();
+      const form = lists.host.querySelector('[data-edit-form]');
+      assert.equal(form.querySelector('input[name="color"]')!.value, '#33aa99');
+      form.querySelector('input[name="name"]')!.value = '確認中';
+      const answer = lists.hold();
+      fire(lists.win, form, 'submit');
       assert.deepEqual(
-        calls.map((c) => c.body),
+        [...form.querySelectorAll('button, input')].map((el) => el.disabled),
+        [true, true, true, true, true],
+        'the form takes no second save while the first is on its way'
+      );
+      answer();
+      await settle();
+      assert.deepEqual(lists.calls, [{ url: '/api/projects/TASK/statuses/5', method: 'PATCH', body: { name: '確認中' } }]);
+      assert.deepEqual(
+        [names(lists.host), meta.statuses[0].name, lists.host.querySelector('[data-edit-form]')],
+        [['確認中'], '確認中', null]
+      );
+    });
+  });
+
+  it('keeps a failed change out of the list, and leaves the row and its form usable', async () => {
+    await withLists([row(5, 'レビュー')], async (lists) => {
+      lists.render();
+      let answer = lists.hold();
+      const box = toggle(lists, 5);
+      assert.equal(box.disabled, true);
+      answer(true);
+      await settle();
+      const drawn = lists.host.querySelector('[data-status-hidden]')!;
+      assert.deepEqual([drawn.checked, drawn.disabled, lists.calls.length], [false, false, 1]);
+
+      lists.host.querySelector('[data-edit]').click();
+      const form = lists.host.querySelector('[data-edit-form]');
+      const name = form.querySelector('input[name="name"]')!;
+      name.value = '確認中';
+      answer = lists.hold();
+      fire(lists.win, form, 'submit');
+      answer(true);
+      await settle();
+      assert.deepEqual(
+        [lists.host.querySelector('[data-edit-form] input[name="name"]') === name, name.value, name.disabled],
+        [true, '確認中', false]
+      );
+    });
+  });
+
+  it('holds a row whose save is on its way across a redraw of the page, so its changes reach the server in order', async () => {
+    await withLists([row(5, 'レビュー')], async (lists) => {
+      lists.render();
+      const answer = lists.hold();
+      toggle(lists, 5);
+      await settle();
+      const meta = lists.render();
+      const redrawn = lists.host.querySelector('[data-status-hidden]')!;
+      assert.deepEqual([redrawn.disabled, lists.calls.length], [true, 1], 'the new checkbox cannot send a second request beside the first');
+      answer();
+      await settle();
+      assert.deepEqual([meta.statuses[0].hidden_on_board, lists.host.querySelector('[data-status-hidden]')!.checked], [true, true]);
+
+      toggle(lists, 5);
+      await settle();
+      assert.deepEqual(
+        lists.calls.map((c) => c.body),
         [{ hidden_on_board: true }, { hidden_on_board: false }]
       );
-      assert.equal(box.checked, true);
-      assert.equal(box.disabled, false);
-      assert.ok(refreshes >= 1);
+      assert.equal(lists.host.querySelector('[data-status-hidden]')!.checked, false);
+    });
+  });
 
-      // Resetting DOM checked while a false->true request fails still restores committed=false (not !box.checked).
-      toggleAttempt = 1;
-      render();
-      const box2 = host.querySelector('[data-status-hidden="5"]');
-      box2.checked = true;
-      box2.onchange(new win.Event('change'));
-      box2.checked = false;
-      await new Promise((r) => setTimeout(r, 10));
-      assert.equal(box2.checked, false);
+  it('starts each move from the order the server last answered, and adds and deletes without reading the project again', async () => {
+    await withLists([row(1, 'A'), row(2, 'B'), row(3, 'C')], async (lists) => {
+      lists.render();
+      const press = (id: number, sel: string) => lists.host.querySelector(`[data-row="status:${id}"] ${sel}`).click();
+      const answer = lists.hold();
+      press(1, '[data-move="1"]');
+      press(3, '[data-move="-1"]');
+      answer();
+      await settle();
+      assert.deepEqual(
+        lists.calls.map((c) => [c.method, c.body?.ids]),
+        [
+          ['PUT', [2, 1, 3]],
+          ['PUT', [2, 3, 1]],
+        ]
+      );
+      assert.deepEqual(names(lists.host), ['B', 'C', 'A']);
+
+      press(3, '[data-del]');
+      const add = lists.host.querySelector('#add-status-form')!;
+      add.querySelector('input[name="name"]')!.value = 'D';
+      fire(lists.win, add, 'submit');
+      await settle();
+      assert.deepEqual(
+        lists.calls.slice(2).map((c) => [c.method, c.url, c.body]),
+        [
+          ['DELETE', '/api/projects/TASK/statuses/3', null],
+          ['POST', '/api/projects/TASK/statuses', { name: 'D', color: '#687076', is_closed: false, hidden_on_board: false }],
+        ]
+      );
+      assert.deepEqual([names(lists.host), add.querySelector('input[name="name"]')!.value], [['B', 'A', 'D'], '']);
+    });
+  });
+
+  it('keeps an open form, what was typed in it and the focus while the rows around it are saved, moved and deleted', async () => {
+    await withLists([row(1, 'A'), row(2, 'B'), row(3, 'C')], async (lists) => {
+      lists.render();
+      lists.host.querySelector('[data-row="status:2"] [data-edit]').click();
+      const typed = lists.host.querySelector('[data-row="status:2"] input[name="name"]')!;
+      typed.value = '下書き';
+      toggle(lists, 1);
+      lists.host.querySelector('[data-row="status:3"] [data-move="-1"]').click();
+      await settle();
+      lists.host.querySelector('[data-row="status:1"] [data-del]').click();
+      await settle();
+      assert.deepEqual(
+        lists.calls.map((c) => c.method),
+        ['PATCH', 'PUT', 'DELETE']
+      );
+      const rows = [...lists.host.querySelectorAll('[data-list="status"] [data-row]')].map((tr) => tr.dataset.row);
+      assert.deepEqual(rows, ['status:3', 'status:2']);
+      assert.deepEqual(
+        [
+          lists.host.querySelector('[data-row="status:2"] input[name="name"]') === typed,
+          typed.value,
+          lists.win.document.activeElement === typed,
+        ],
+        [true, '下書き', true]
+      );
     });
   });
 });
 
 describe('status rename burndown, POST compat, and colliding-name round-trip', () => {
+  it('reads a log that names one of two same-named statuses by name, so renaming another status keeps the burndown', async () => {
+    const { DB, sqlite } = createMemoryDb();
+    await seedDemoDataIfEmpty({ DB });
+    const app = createRouteApp(
+      { DB, APP_URL: 'https://tasklog.example.net' } as unknown as Env,
+      {
+        '/api/projects/:key/home': homeRoute,
+        '/api/projects/:key/issues': issuesRoute,
+        '/api/issues/:key': issueRoute,
+        '/api/projects/:key/statuses': statusesRoute,
+        '/api/projects/:key/statuses/:id': statusRoute,
+      },
+      { origin: 'https://tasklog.example.net' }
+    );
+    const call = (method: string, path: string, body?: unknown) =>
+      app.request(path, { method, headers: { 'X-API-Key': seededApiKey(sqlite, 'admin') }, ...(body === undefined ? {} : { body }) });
+    const today = new Date().toISOString().slice(0, 10);
+    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+
+    // The open X has the smaller ID; the closed X is the later one in the list, which is the one a name alone finds.
+    await call('POST', '/api/projects/MKT/statuses', { name: 'X' });
+    const closedX = (await call('POST', '/api/projects/MKT/statuses', { name: 'X', is_closed: true })).data.status.id;
+    const ms = sqlite
+      .prepare("INSERT INTO milestones (project_id, name, start_date, release_due_date) VALUES (3, 'S1', ?, ?) RETURNING id")
+      .get(yesterday, today) as { id: number };
+    const issue = (await call('POST', '/api/projects/MKT/issues', { summary: 'A', milestone_id: ms.id })).data.issue;
+    sqlite.prepare('UPDATE issues SET created_at = ? WHERE id = ?').run(`${yesterday} 09:00:00`, issue.id);
+    await call('PATCH', `/api/issues/${issue.issue_key}`, { status_id: closedX });
+    sqlite
+      .prepare('UPDATE issue_comments SET change_log_json = ?, created_at = ? WHERE issue_id = ?')
+      .run(JSON.stringify([{ field: 'status_id', label: '状態', old: '未対応', new: 'X' }]), `${today} 00:00:00`, issue.id);
+    const remaining = async () =>
+      ((await call('GET', '/api/projects/MKT/home')).data.burndown.series as { remaining: number }[]).map((p) => p.remaining);
+    assert.deepEqual(await remaining(), [1, 0]);
+
+    const other = sqlite.prepare("SELECT id FROM statuses WHERE project_id = 3 AND name NOT IN ('未対応', 'X') LIMIT 1").get() as {
+      id: number;
+    };
+    assert.equal((await call('PATCH', `/api/projects/MKT/statuses/${other.id}`, { name: '別名' })).status, 200);
+    const openId = (sqlite.prepare("SELECT id FROM statuses WHERE project_id = 3 AND name = '未対応'").get() as { id: number }).id;
+    const log = sqlite.prepare('SELECT change_log_json FROM issue_comments WHERE issue_id = ?').get(issue.id) as {
+      change_log_json: string;
+    };
+    assert.deepEqual(JSON.parse(log.change_log_json), [
+      { field: 'status_id', label: '状態', old: '未対応', new: 'X', old_id: openId, new_id: null },
+    ]);
+    assert.deepEqual(await remaining(), [1, 0]);
+  });
+
   it('preserves POST compatibility, burndown across status renames, and colliding-name export associations', async () => {
     const { DB, sqlite } = createMemoryDb();
     await seedDemoDataIfEmpty({ DB });

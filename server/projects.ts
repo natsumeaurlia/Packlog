@@ -253,6 +253,11 @@ export async function createColorOrderedResource(
   });
 }
 
+// A name two statuses share does not say which of them an old log meant, so only a name one status holds gets its ID.
+const soleStatusId = (side: 'old' | 'new') =>
+  `(SELECT s.id FROM statuses s WHERE s.project_id = ?1 AND s.name = json_extract(j.value, '$.${side}')
+      AND NOT EXISTS (SELECT 1 FROM statuses twin WHERE twin.project_id = ?1 AND twin.name = s.name AND twin.id <> s.id))`;
+
 const BACKFILL_STATUS_HISTORY_SQL = `UPDATE issue_comments
 SET change_log_json = (
   SELECT json_group_array(
@@ -260,14 +265,8 @@ SET change_log_json = (
       WHEN CASE WHEN j.type = 'object' THEN json_extract(j.value, '$.field') END = 'status_id'
         THEN json_set(
           j.value,
-          '$.old_id', COALESCE(
-            json_extract(j.value, '$.old_id'),
-            (SELECT s.id FROM statuses s WHERE s.project_id = ?1 AND s.name = json_extract(j.value, '$.old') ORDER BY s.id LIMIT 1)
-          ),
-          '$.new_id', COALESCE(
-            json_extract(j.value, '$.new_id'),
-            (SELECT s.id FROM statuses s WHERE s.project_id = ?1 AND s.name = json_extract(j.value, '$.new') ORDER BY s.id LIMIT 1)
-          )
+          '$.old_id', COALESCE(json_extract(j.value, '$.old_id'), ${soleStatusId('old')}),
+          '$.new_id', COALESCE(json_extract(j.value, '$.new_id'), ${soleStatusId('new')})
         )
       WHEN j.type IN ('object', 'array') THEN json(j.value)
       WHEN j.type = 'true' THEN json('true')

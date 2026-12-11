@@ -264,7 +264,7 @@ export async function importTasklogBundle(
       items.forEach((item, i) => {
         const id = setupRes[start + i].meta.last_row_id;
         byName.set(keyOf(item), id);
-        if ('ref' in item && item.ref !== undefined && item.ref !== null) byRef.set(String(item.ref), id);
+        if ('ref' in item && (typeof item.ref === 'string' || typeof item.ref === 'number')) byRef.set(String(item.ref), id);
       });
       return { byName, byRef };
     };
@@ -418,7 +418,8 @@ export async function importTasklogBundle(
         const next = { ...e };
         for (const idKey of ['old_id', 'new_id'] as const) {
           if (next[idKey] === undefined) continue;
-          const mapped = next[idKey] != null ? statusRefs.get(String(next[idKey])) : undefined;
+          const ref = next[idKey];
+          const mapped = typeof ref === 'string' || typeof ref === 'number' ? statusRefs.get(String(ref)) : undefined;
           if (mapped !== undefined) next[idKey] = mapped;
           else delete next[idKey];
         }

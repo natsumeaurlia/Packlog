@@ -1,24 +1,30 @@
 import { api, esc, safeColor, toast, type ApiData } from '../api.ts';
 
 const COLOR_STYLE = 'width:46px;height:34px;border:1px solid #ccc;border-radius:4px;';
+const NO_CATEGORIES = '<tr><td colspan="4" class="text-muted">未登録</td></tr>';
 type ListKind = 'status' | 'cat';
+const LISTS = {
+  status: { key: 'statuses', one: 'status', path: '/statuses', addForm: '#add-status-form' },
+  cat: { key: 'categories', one: 'category', path: '/categories', addForm: '#add-cat-form' },
+} as const;
 
 const hex6 = (color: unknown, fallback: string) => {
   const c = safeColor(color, fallback);
   return c.length === 4 ? `#${c[1]}${c[1]}${c[2]}${c[2]}${c[3]}${c[3]}` : c;
 };
 
-const moveBtns = (kind: ListKind, id: number, i: number, n: number) =>
-  `<button type="button" class="btn btn-xs" data-move="${kind}:${id}:-1" ${i === 0 ? 'disabled' : ''}>上へ</button>
-   <button type="button" class="btn btn-xs" data-move="${kind}:${id}:1" ${i === n - 1 ? 'disabled' : ''}>下へ</button>`;
-
 const colorPicker = (color: string) =>
   `<input type="color" name="color" value="${esc(color ? hex6(color, '#687076') : '#687076')}" style="${COLOR_STYLE}" aria-label="カラー" />
    <label class="text-xs flex items-center gap-1" style="cursor:pointer;"><input type="checkbox" name="no_color" ${color ? '' : 'checked'} /> 色なし</label>`;
 
+const field = (data: FormData, name: string) => {
+  const value = data.get(name);
+  return typeof value === 'string' ? value : '';
+};
+
 function catColor(form: HTMLFormElement): string {
   const data = new FormData(form);
-  return data.get('no_color') ? '' : String(data.get('color') || '');
+  return data.get('no_color') ? '' : field(data, 'color');
 }
 
 function uncheckNoColorOnPick(form: HTMLFormElement) {
@@ -27,35 +33,33 @@ function uncheckNoColorOnPick(form: HTMLFormElement) {
   if (picker && noColor) picker.oninput = () => (noColor.checked = false);
 }
 
+function rowHtml(kind: ListKind, item: ApiData, i: number, n: number): string {
+  const cells =
+    kind === 'status'
+      ? `<td><span class="pill pill-status" style="--pill:${safeColor(item.color, '#3E63DD')}">${esc(item.name)}</span></td>
+        <td>${item.is_closed ? 'はい' : '-'}</td>
+        <td><input type="checkbox" data-status-hidden ${item.hidden_on_board ? 'checked' : ''} aria-label="${esc(item.name)}をボードに表示しない" /></td>`
+      : `<td>${item.color ? `<span class="pill pill-status" style="min-width:0;--pill:${safeColor(item.color)}">${esc(item.name)}</span>` : esc(item.name)}</td>
+        <td class="text-xs text-muted">${item.color ? `<code>${esc(item.color)}</code>` : '-'}</td>`;
+  return `<tr data-row="${kind}:${item.id}">
+        ${cells}
+        <td><button type="button" class="btn btn-xs" data-move="-1" ${i === 0 ? 'disabled' : ''}>上へ</button>
+          <button type="button" class="btn btn-xs" data-move="1" ${i === n - 1 ? 'disabled' : ''}>下へ</button></td>
+        <td><button type="button" class="btn btn-xs" data-edit>編集</button> <button type="button" class="btn btn-xs" data-del>削除</button></td>
+      </tr>`;
+}
+
+const rowsHtml = (kind: ListKind, list: ApiData[]) =>
+  list.map((item, i) => rowHtml(kind, item, i, list.length)).join('') || (kind === 'cat' ? NO_CATEGORIES : '');
+
 export function statusTableHtml(statuses: ApiData[]): string {
-  const rows = statuses
-    .map(
-      (s, i) => `<tr data-row="status:${s.id}">
-        <td><span class="pill pill-status" style="--pill:${safeColor(s.color, '#3E63DD')}">${esc(s.name)}</span></td>
-        <td>${s.is_closed ? 'はい' : '-'}</td>
-        <td><input type="checkbox" data-status-hidden="${s.id}" ${s.hidden_on_board ? 'checked' : ''} aria-label="${esc(s.name)}をボードに表示しない" /></td>
-        <td>${moveBtns('status', s.id, i, statuses.length)}</td>
-        <td><button type="button" class="btn btn-xs" data-edit="status:${s.id}">編集</button> <button type="button" class="btn btn-xs" data-del-status="${s.id}">削除</button></td>
-      </tr>`
-    )
-    .join('');
   return `<table class="data-table" style="max-width:820px;border:1px solid #e5e5e5;">
       <thead><tr><th>状態</th><th>完了扱い</th><th>ボードに表示しない</th><th style="width:120px;">並び順</th><th style="width:130px;">操作</th></tr></thead>
-      <tbody>${rows}</tbody>
+      <tbody data-list="status">${rowsHtml('status', statuses)}</tbody>
     </table>`;
 }
 
 export function categorySettingsHtml(categories: ApiData[]): string {
-  const rows = categories
-    .map(
-      (c, i) => `<tr data-row="cat:${c.id}">
-        <td>${c.color ? `<span class="pill pill-status" style="min-width:0;--pill:${safeColor(c.color)}">${esc(c.name)}</span>` : esc(c.name)}</td>
-        <td class="text-xs text-muted">${c.color ? `<code>${esc(c.color)}</code>` : '-'}</td>
-        <td>${moveBtns('cat', c.id, i, categories.length)}</td>
-        <td><button type="button" class="btn btn-xs" data-edit="cat:${c.id}">編集</button> <button type="button" class="btn btn-xs" data-del-cat="${c.id}">削除</button></td>
-      </tr>`
-    )
-    .join('');
   return `<form id="add-cat-form" class="flex gap-2 mb-3 items-center" style="flex-wrap:wrap;max-width:600px;">
       <input class="form-control" name="name" required placeholder="カテゴリー名（例: フロントエンド / API）" style="flex:1;min-width:200px;" />
       ${colorPicker('')}
@@ -63,114 +67,190 @@ export function categorySettingsHtml(categories: ApiData[]): string {
     </form>
     <table class="data-table" style="max-width:720px;border:1px solid #e5e5e5;">
       <thead><tr><th>カテゴリー名</th><th>カラー</th><th style="width:120px;">並び順</th><th style="width:130px;">操作</th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="4" class="text-muted">未登録</td></tr>'}</tbody>
+      <tbody data-list="cat">${rowsHtml('cat', categories)}</tbody>
     </table>`;
 }
 
-export function bindSettingsLists(container: HTMLElement, projectKey: string, meta: ApiData, refresh: () => Promise<void>) {
-  const base = `/api/projects/${encodeURIComponent(projectKey)}`;
-  const spec = (kind: ListKind) =>
-    kind === 'status'
-      ? { list: meta.statuses as ApiData[], path: '/statuses' }
-      : { list: meta.categories as ApiData[], path: '/categories' };
+// The settings page draws itself again on each tab change, with a new `meta`, while a save may still be on its way.
+// What has to outlive that is kept here: the page now shown, the line of saves, and the rows waiting in it.
+let view: { projectKey: string; container: HTMLElement; meta: ApiData } | undefined;
+let turn: Promise<unknown> = Promise.resolve();
+const waiting = new Set<string>();
 
-  /** Draws the lists again once the request is saved. A request that fails leaves the page, and an open form, as it is. */
-  async function send(method: 'POST' | 'PATCH' | 'PUT', path: string, body: Record<string, unknown>, done: string): Promise<boolean> {
-    try {
-      await api(`${base}${path}`, { method, body });
-    } catch (err) {
-      toast((err as Error).message, 'error');
-      return false;
+type List = { projectKey: string; kind: ListKind; base: string; url: string };
+const itemsOf = ({ projectKey, kind }: List): ApiData[] => (view?.projectKey === projectKey ? view.meta[LISTS[kind].key] : []);
+const idOf = (row: HTMLElement) => Number(row.dataset.row!.split(':')[1]);
+const lock = (row: Element, on: boolean) =>
+  row.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input').forEach((el) => (el.disabled = on));
+
+/**
+ * Draws a list from `meta`. A row with an open form or a save waiting keeps its node, so what was typed, the focus and
+ * an IME composition stay; the rows around it are made again.
+ */
+function draw(list: List) {
+  const body = view?.projectKey === list.projectKey ? view.container.querySelector<HTMLElement>(`[data-list="${list.kind}"]`) : null;
+  if (!body) return;
+  const kept = new Map<string | undefined, HTMLElement>();
+  for (const row of [...body.children] as HTMLElement[]) {
+    const held = waiting.has(`${list.projectKey}:${row.dataset.row}`);
+    if (!held && !row.querySelector('[data-edit-form]')) row.remove();
+    else {
+      kept.set(row.dataset.row, row);
+      lock(row, held);
     }
-    toast(done);
-    await refresh();
-    return true;
   }
+  const made = document.createElement('tbody');
+  made.innerHTML = rowsHtml(list.kind, itemsOf(list));
+  let prev: Element | null = null;
+  for (const fresh of [...made.children] as HTMLElement[]) {
+    const row = kept.get(fresh.dataset.row) ?? fresh;
+    kept.delete(fresh.dataset.row);
+    const next: Element | null = prev ? prev.nextElementSibling : body.firstElementChild;
+    if (row !== next) body.insertBefore(row, next);
+    prev = row;
+  }
+  for (const gone of kept.values()) gone.remove();
+}
 
-  /**
-   * Swaps a row with its neighbour and sends the whole order in one request, which the server applies at once, as rows
-   * added before ordering existed share 0.
-   */
-  let moving = false;
-  container.querySelectorAll<HTMLButtonElement>('[data-move]').forEach((btn) => {
-    btn.onclick = () => {
-      const [kind, idStr, dirStr] = btn.dataset.move!.split(':');
-      const { list, path } = spec(kind as ListKind);
-      const order = [...list];
-      const from = order.findIndex((item) => item.id === Number(idStr));
-      const to = from + Number(dirStr);
-      // A second press before the lists are drawn again would send the same order once more.
-      if (moving || from < 0 || to < 0 || to >= order.length) return;
-      moving = true;
-      [order[from], order[to]] = [order[to], order[from]];
-      void send('PUT', `${path}/order`, { ids: order.map((item) => item.id) }, '並び順を変更しました').finally(() => (moving = false));
-    };
+/**
+ * Saves run one at a time in the order they were asked for, and the list is then drawn from what the server answered
+ * instead of being read again, so no second request is left to fail or to come back out of order. Until its turn is
+ * over `row` takes no other change, also on a page drawn again meanwhile.
+ */
+function save(list: List, row: HTMLElement | null, job: () => Promise<string | undefined>) {
+  const key = `${list.projectKey}:${row?.dataset.row}`;
+  if (row) {
+    waiting.add(key);
+    lock(row, true);
+  }
+  turn = turn
+    .then(job)
+    .then(
+      (done) => done && toast(done),
+      (err: Error) => toast(err.message, 'error')
+    )
+    .then(() => {
+      waiting.delete(key);
+      draw(list);
+    });
+}
+
+function patch(list: List, row: HTMLElement, fields: Record<string, unknown>) {
+  save(list, row, async () => {
+    const saved = (await api(`${list.url}/${idOf(row)}`, { method: 'PATCH', body: fields }))[LISTS[list.kind].one];
+    Object.assign(itemsOf(list).find((item) => item.id === saved.id) ?? {}, saved);
+    row.querySelector('[data-edit-form]')?.remove();
+    return '更新しました';
   });
+}
 
-  const pendingHidden = new Map<string, Promise<void>>();
-  container.querySelectorAll<HTMLInputElement>('[data-status-hidden]').forEach((box) => {
-    let committed = box.checked;
-    box.onchange = () => {
-      const id = box.dataset.statusHidden!;
-      const next = box.checked;
-      box.disabled = true;
-      const run = (pendingHidden.get(id) ?? Promise.resolve()).then(async () => {
-        if (await send('PATCH', `/statuses/${id}`, { hidden_on_board: next }, '更新しました')) committed = next;
-        else box.checked = committed;
-        if (pendingHidden.get(id) === run) box.disabled = false;
-      });
-      pendingHidden.set(id, run);
-    };
+function move(list: List, id: number, step: number) {
+  save(list, null, async () => {
+    // Worked out when its turn comes: a press made before an earlier move is drawn starts from where that move left the row.
+    const ids = itemsOf(list).map((item) => item.id);
+    const from = ids.indexOf(id);
+    const to = from + step;
+    if (from < 0 || to < 0 || to >= ids.length) return undefined;
+    [ids[from], ids[to]] = [ids[to], ids[from]];
+    const moved = await api(`${list.url}/order`, { method: 'PUT', body: { ids } });
+    itemsOf(list).splice(0, Infinity, ...moved[LISTS[list.kind].key]);
+    return '並び順を変更しました';
   });
+}
 
-  container.querySelectorAll<HTMLElement>('[data-edit]').forEach((btn) => {
-    btn.onclick = () => {
-      const [kind, id] = btn.dataset.edit!.split(':') as [ListKind, string];
-      const { list, path } = spec(kind);
-      const item = list.find((entry) => String(entry.id) === id);
-      const row = container.querySelector<HTMLElement>(`[data-row="${kind}:${id}"]`);
-      if (!item || !row) return;
-      const isStatus = kind === 'status';
-      const origColor = isStatus ? hex6(item.color, '#3E63DD') : item.color ? hex6(item.color, '') : '';
-      const fields = isStatus
-        ? `<input type="color" name="color" value="${esc(origColor)}" style="${COLOR_STYLE}" aria-label="カラー" />
-           <label class="text-xs flex items-center gap-1" style="cursor:pointer;"><input type="checkbox" name="is_closed" ${item.is_closed ? 'checked' : ''} /> 完了扱い</label>`
-        : colorPicker(item.color || '');
-      row.innerHTML = `<td colspan="${isStatus ? 5 : 4}"><form class="flex gap-2 items-center" style="flex-wrap:wrap;" data-edit-form>
-          <input class="form-control" name="name" value="${esc(item.name)}" required style="flex:1;min-width:180px;" aria-label="${isStatus ? '状態名' : 'カテゴリー名'}" />
-          ${fields}<button type="submit" class="btn btn-primary btn-xs">保存</button><button type="button" class="btn btn-xs" data-edit-cancel>キャンセル</button>
-        </form></td>`;
-      const form = row.querySelector<HTMLFormElement>('[data-edit-form]')!;
-      uncheckNoColorOnPick(form);
-      row.querySelector<HTMLElement>('[data-edit-cancel]')!.onclick = () => void refresh();
-      form.querySelector<HTMLInputElement>('input[name="name"]')!.focus();
-      form.onsubmit = (e) => {
-        e.preventDefault();
-        const data = new FormData(form);
-        const name = String(data.get('name') ?? '').trim();
-        const patch: Record<string, unknown> = {};
-        if (name !== item.name) patch.name = name;
-        const nextColor = isStatus ? String(data.get('color') ?? '') : catColor(form);
-        if (nextColor.toLowerCase() !== origColor.toLowerCase()) patch.color = nextColor;
-        if (isStatus) {
-          const isClosed = data.get('is_closed') !== null;
-          if (isClosed !== Boolean(item.is_closed)) {
-            if (!confirm('完了扱いを変えると、この状態の課題の期限切れ表示と未完了の件数が変わります。変更しますか？')) return;
-            patch.is_closed = isClosed;
-          }
-        }
-        if (Object.keys(patch).length === 0) return void refresh();
-        void send('PATCH', `${path}/${item.id}`, patch, '更新しました');
-      };
-    };
+function remove(list: List, row: HTMLElement) {
+  save(list, row, async () => {
+    await api(`${list.url}/${idOf(row)}`, { method: 'DELETE' });
+    itemsOf(list).splice(0, Infinity, ...itemsOf(list).filter((item) => item.id !== idOf(row)));
+    return '削除しました';
   });
+}
 
-  const addCat = container.querySelector<HTMLFormElement>('#add-cat-form');
-  if (addCat) {
-    uncheckNoColorOnPick(addCat);
-    addCat.onsubmit = (e) => {
+function add(list: List, form: HTMLFormElement) {
+  const data = new FormData(form);
+  const fields =
+    list.kind === 'status'
+      ? { name: data.get('name'), color: data.get('color'), is_closed: data.has('is_closed'), hidden_on_board: data.has('hidden_on_board') }
+      : { name: data.get('name'), color: catColor(form) };
+  save(list, null, async () => {
+    const created = (await api(list.url, { method: 'POST', body: fields }))[LISTS[list.kind].one];
+    form.reset();
+    toast('追加しました');
+    // A new status goes last. Where a new category goes only the server knows: by name until the list is ordered by hand.
+    if (list.kind === 'status') itemsOf(list).push(created);
+    else itemsOf(list).splice(0, Infinity, ...(await api(list.base)).categories);
+    return undefined;
+  });
+}
+
+/** Turns a row into its edit form, which saves the fields that changed and closes unchanged when there are none. */
+function edit(list: List, row: HTMLElement, item: ApiData) {
+  const isStatus = list.kind === 'status';
+  const origColor = isStatus ? hex6(item.color, '#3E63DD') : item.color ? hex6(item.color, '') : '';
+  const fields = isStatus
+    ? `<input type="color" name="color" value="${esc(origColor)}" style="${COLOR_STYLE}" aria-label="カラー" />
+       <label class="text-xs flex items-center gap-1" style="cursor:pointer;"><input type="checkbox" name="is_closed" ${item.is_closed ? 'checked' : ''} /> 完了扱い</label>`
+    : colorPicker(item.color || '');
+  row.innerHTML = `<td colspan="${isStatus ? 5 : 4}"><form class="flex gap-2 items-center" style="flex-wrap:wrap;" data-edit-form>
+      <input class="form-control" name="name" value="${esc(item.name)}" required style="flex:1;min-width:180px;" aria-label="${isStatus ? '状態名' : 'カテゴリー名'}" />
+      ${fields}<button type="submit" class="btn btn-primary btn-xs">保存</button><button type="button" class="btn btn-xs" data-edit-cancel>キャンセル</button>
+    </form></td>`;
+  const form = row.querySelector<HTMLFormElement>('[data-edit-form]')!;
+  const close = () => {
+    form.remove();
+    draw(list);
+  };
+  uncheckNoColorOnPick(form);
+  row.querySelector<HTMLElement>('[data-edit-cancel]')!.onclick = close;
+  form.querySelector<HTMLInputElement>('input[name="name"]')!.focus();
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const data = new FormData(form);
+    const name = field(data, 'name').trim();
+    const changed: Record<string, unknown> = {};
+    if (name !== item.name) changed.name = name;
+    const nextColor = isStatus ? field(data, 'color') : catColor(form);
+    if (nextColor.toLowerCase() !== origColor.toLowerCase()) changed.color = nextColor;
+    if (isStatus) {
+      const isClosed = data.get('is_closed') !== null;
+      if (isClosed !== Boolean(item.is_closed)) {
+        if (!confirm('完了扱いを変えると、この状態の課題の期限切れ表示と未完了の件数が変わります。変更しますか？')) return;
+        changed.is_closed = isClosed;
+      }
+    }
+    if (Object.keys(changed).length) patch(list, row, changed);
+    else close();
+  };
+}
+
+export function bindSettingsLists(container: HTMLElement, projectKey: string, meta: ApiData) {
+  view = { projectKey, container, meta };
+  const base = `/api/projects/${encodeURIComponent(projectKey)}`;
+  for (const kind of ['status', 'cat'] as const) {
+    const list: List = { projectKey, kind, base, url: base + LISTS[kind].path };
+    const body = container.querySelector<HTMLElement>(`[data-list="${kind}"]`);
+    const addForm = container.querySelector<HTMLFormElement>(LISTS[kind].addForm);
+    if (!body || !addForm) continue;
+    // Rows are made again after every save, so the list listens for them.
+    body.onchange = (e) => {
+      const box = e.target as HTMLInputElement;
+      const row = box.closest<HTMLElement>('[data-row]');
+      if (row && 'statusHidden' in box.dataset) patch(list, row, { hidden_on_board: box.checked });
+    };
+    body.onclick = (e) => {
+      const btn = (e.target as HTMLElement).closest('button');
+      const row = btn?.closest<HTMLElement>('[data-row]');
+      const item = row && itemsOf(list).find((entry) => entry.id === idOf(row));
+      if (!btn || !row || !item) return;
+      if (btn.dataset.move) move(list, item.id, Number(btn.dataset.move));
+      else if ('edit' in btn.dataset) edit(list, row, item);
+      else if ('del' in btn.dataset && confirm('削除しますか？')) remove(list, row);
+    };
+    uncheckNoColorOnPick(addForm);
+    addForm.onsubmit = (e) => {
       e.preventDefault();
-      void send('POST', '/categories', { name: new FormData(addCat).get('name'), color: catColor(addCat) }, '追加しました');
+      add(list, addForm);
     };
+    draw(list);
   }
 }

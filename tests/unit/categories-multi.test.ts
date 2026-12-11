@@ -134,7 +134,9 @@ describe('multiple categories per issue', () => {
   it('promotes the next category when the primary category is deleted', async () => {
     const { sqlite, call, addCategory } = await workspace();
     const [a, b, c] = [await addCategory('A主分類'), await addCategory('B副分類'), await addCategory('C副分類')];
+    const [y, m, z] = [await addCategory('Y'), await addCategory('M'), await addCategory('Z')];
     const both = await call('POST', '/api/projects/TASK/issues', { summary: '両方', category_ids: [a, b, c] });
+    const several = await call('POST', '/api/projects/TASK/issues', { summary: '複数', category_ids: [a, y, m, z] });
     const onlyA = await call('POST', '/api/projects/TASK/issues', { summary: 'Aのみ', category_ids: [a] });
 
     assert.equal((await call('DELETE', `/api/projects/TASK/categories/${c}`)).status, 200);
@@ -151,6 +153,8 @@ describe('multiple categories per issue', () => {
     const onlyAAfter = (await call('GET', `/api/issues/${onlyA.data.issue.issue_key}`)).data.issue;
     assert.deepEqual([bothAfter.category_id, bothAfter.category_ids], [b, [b]]);
     assert.deepEqual([onlyAAfter.category_id, onlyAAfter.category_ids], [null, []]);
+    // The next one by name, which is neither the first nor the last that was made.
+    assert.deepEqual((await call('GET', `/api/issues/${several.data.issue.issue_key}`)).data.issue.category_ids, [m, y, z]);
 
     const indexed = sqlite.prepare("SELECT updated_at FROM search_index_meta WHERE entity_type = 'issue' AND entity_id = ?");
     assert.ok(bothAfter.updated_at > both.data.issue.updated_at && onlyAAfter.updated_at > onlyA.data.issue.updated_at);
@@ -215,6 +219,8 @@ describe('multiple categories per issue', () => {
     assert.deepEqual((await call('GET', `/api/issues/${csvRow.issue_key}`)).data.issue.category_ids, [cat1]);
 
     const multi = await call('POST', '/api/projects/TASK/issues', { summary: 'JSON往復', category_ids: [cat2, cat1, dup1, dup2] });
+    // A category saved with a blank name is not copied, as on main, and the issue that has it goes in without it.
+    await call('POST', '/api/projects/TASK/issues', { summary: '空名', category_ids: [await addCategory(' '), cat1] });
     const exp = await call('GET', '/api/projects/TASK/export/json');
     assert.deepEqual(exp.data.issues.find((i: Row) => i.issue_key === multi.data.issue.issue_key).category_names, [
       '副分類',
@@ -225,8 +231,11 @@ describe('multiple categories per issue', () => {
 
     const imp = await call('POST', '/api/migration/json/import', exp.data);
     assert.equal(imp.status, 201, JSON.stringify(imp.data));
-    const restored = (await call('GET', `/api/projects/${imp.data.project.project_key}/issues`)).data.issues.find(
-      (i: Row) => i.summary === 'JSON往復'
+    const copied = (await call('GET', `/api/projects/${imp.data.project.project_key}/issues`)).data.issues;
+    const restored = copied.find((i: Row) => i.summary === 'JSON往復');
+    assert.deepEqual(
+      copied.find((i: Row) => i.summary === '空名').categories.map((c: { name: string }) => c.name),
+      ['定例分類']
     );
     assert.equal(restored.category_name, '副分類');
     assert.deepEqual(
@@ -334,20 +343,20 @@ describe('multiple categories per issue', () => {
       }
       assert.ok(fired > 0);
     };
-    // The category that vanishes is the primary of the row, then one of its others.
-    for (const [name, others] of [
-      ['一括削除競合', []],
-      ['一括削除競合2', [catB]],
+    // The category that vanishes is the primary of the row, then one of its others, then that of a single create.
+    for (const [name, others, path] of [
+      ['一括削除競合', [], '/issues/batch'],
+      ['一括削除競合2', [catB], '/issues/batch'],
+      ['作成削除競合', [], '/issues'],
     ] as const) {
       const raceCat = await addCategory(name);
+      const row = { summary: '拒否', category_ids: [...others, raceCat], assignee_ids: [satoId], ball_holder_id: suzukiId };
       await asWritten(
         /^insert into "issues"/i,
         () => sqlite.prepare('DELETE FROM categories WHERE id = ?').run(raceCat),
         async () => {
-          const refusedBatch = await call('POST', '/api/projects/TASK/issues/batch', {
-            issues: [{ summary: '拒否一括', category_ids: [...others, raceCat], assignee_ids: [satoId], ball_holder_id: suzukiId }],
-          });
-          assert.equal(refusedBatch.status, 400);
+          const refused = await call('POST', `/api/projects/TASK${path}`, path === '/issues' ? row : { issues: [row] });
+          assert.equal(refused.status, 400);
         }
       );
     }

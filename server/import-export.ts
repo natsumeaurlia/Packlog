@@ -173,11 +173,10 @@ function importedHours(value: unknown): number | null {
 
 /** Rejects malformed or unknown `category_refs` before creating users or projects during JSON import. */
 export function validateBundleCategories(bundle: RequestBody): void {
+  // A category without a name is not created, as on main. A ref to it is known, and the issue goes in without it.
   const declaredRefs = new Set<string>();
   for (const cat of Array.isArray(bundle.categories) ? bundle.categories : []) {
-    if (cat && cat.name && cat.ref !== undefined && cat.ref !== null) {
-      declaredRefs.add(String(cat.ref));
-    }
+    if (cat && cat.ref !== undefined && cat.ref !== null) declaredRefs.add(String(cat.ref));
   }
   for (const item of Array.isArray(bundle.issues) ? bundle.issues : []) {
     if (!item || item.category_refs === undefined) continue;
@@ -383,13 +382,7 @@ export async function importTasklogBundle(
       }
     };
     if (Array.isArray(item.category_refs)) {
-      for (const rawRef of item.category_refs) {
-        const resolvedId = rawRef !== null && rawRef !== undefined ? categoryByRef.get(String(rawRef)) : undefined;
-        if (resolvedId === undefined) {
-          throw new Error(`不明なカテゴリー参照が含まれています: ${String(rawRef)}`);
-        }
-        addId(resolvedId);
-      }
+      for (const rawRef of item.category_refs) addId(categoryByRef.get(String(rawRef)));
       return ids;
     }
     const names: unknown[] = [

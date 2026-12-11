@@ -1,9 +1,9 @@
+import { lexer, walkTokens } from 'marked';
 import type { CloudContext } from 'void';
 import { sha256Hex } from './auth.ts';
 import { parseCookies } from './http.ts';
 import { visibleCommentsSql } from './issues.ts';
 import { clientRateKey, consumeRateLimit, rateLimitError } from './rate-limit.ts';
-import { hasAuthHeaderWithoutSession } from './security.ts';
 import { SHARE_COOKIE_MAX_AGE_SEC, decodeShareToken, issueShareProof, verifyShareProof } from './share.ts';
 import type { AttachmentRow, AuthUser, ProjectShareLinkRow } from './types.ts';
 
@@ -36,7 +36,7 @@ export async function linkGuest(c: CloudContext): Promise<AuthUser | Response | 
   const route = c.req.matchedRoutes.find((r) => r.method === request.method);
   if (!LINK_ROUTES.has(`${request.method} ${route?.path}`)) return null;
   // A request that names a key is answered by that key or by nobody, not by a link cookie sent with it.
-  if (hasAuthHeaderWithoutSession(request) || c.req.query('apiKey')) return null;
+  if (request.headers.has('X-API-Key') || request.headers.has('Authorization') || c.req.query('apiKey')) return null;
   const [rawToken = '', issuedSec = '', hash = ''] = (parseCookies(request)[COOKIE] ?? '').split('.');
   const token = decodeShareToken(rawToken);
   if (!token) return null;
@@ -55,43 +55,57 @@ export async function linkGuest(c: CloudContext): Promise<AuthUser | Response | 
   return { ...reader, role: 'guest', link: { id, project_id, project_key } };
 }
 
-// After a host or inside a query string, the same path names a file of another site.
-const CITED = /(?<![^\s("'<])\/api\/attachments\/(\d+)\/download(?![\w/%.-])/g;
-
-/** Ids of the files `texts` point at by their download address on this site. */
-export function citedFiles(...texts: (string | null | undefined)[]): Set<number> {
-  return new Set(texts.flatMap((text) => [...(text ?? '').matchAll(CITED)].map((m) => Number(m[1]))));
+/**
+ * Ids of the files that a link or picture in the Markdown of `texts` addresses on this site, `origin`. The same path
+ * on another host, in a query, in code or in plain text is not one, and neither is an address written as HTML.
+ */
+export function citedFiles(origin: string, ...texts: (string | null | undefined)[]): Set<number> {
+  const ids = new Set<number>();
+  for (const text of texts) {
+    // Few texts hold the path, and reading the Markdown of the others would cost the most.
+    if (!text?.includes('/api/attachments/')) continue;
+    // The callback is not async, so the list of what it returned holds nothing to wait for.
+    void walkTokens(lexer(text), (token) => {
+      if (token.type !== 'link' && token.type !== 'image') return;
+      const url = URL.canParse(token.href, origin) ? new URL(token.href, origin) : null;
+      const id = url?.origin === origin && /^\/api\/attachments\/([1-9]\d*)\/download$/.exec(url.pathname)?.[1];
+      if (id) ids.add(Number(id));
+    });
+  }
+  return ids;
 }
+
+const siteOf = (c: CloudContext) => new URL(c.req.url).origin;
 
 /**
  * The files of a page as the reader is listed them. Nothing stored tells a file added with an internal note
- * from the rest, so a link is listed those that `texts`, the text it is shown on the page, point at.
+ * from the rest, so a link is listed those that `texts`, the text it is shown on the page, cite.
  */
-export function listedFiles<T extends { id: number }>(user: AuthUser, files: T[], ...texts: (string | null | undefined)[]): T[] {
-  const cited = user.link && citedFiles(...texts);
-  return cited ? files.filter((file) => cited.has(file.id)) : files;
+export function listedFiles<T extends { id: number }>(c: CloudContext, files: T[], ...texts: (string | null | undefined)[]): T[] {
+  if (!c.get('currentUser')?.link) return files;
+  const cited = citedFiles(siteOf(c), ...texts);
+  return files.filter((file) => cited.has(file.id));
 }
 
-/** Whether a link reads the file: a shared file, or one its own issue, wiki page or, belonging to neither, a document shows the link. */
-export async function linkReads(db: D1Database, user: AuthUser, att: AttachmentRow): Promise<boolean> {
-  if (att.is_shared_file) return true;
-  const shown = att.issue_id
-    ? db
-        .prepare(
-          `SELECT description AS text FROM issues WHERE id = ?1
-           UNION ALL SELECT cm.content FROM issue_comments cm WHERE cm.issue_id = ?1 ${visibleCommentsSql(user, 'guest')}`
-        )
-        .bind(att.issue_id)
+/** Whether the reader is served the file. A link is served a shared file, and one its own issue, wiki page or, belonging to neither, a document cites. */
+export async function servesFile(c: CloudContext, att: AttachmentRow): Promise<boolean> {
+  const user = c.get('currentUser');
+  if (!user?.link || att.is_shared_file) return true;
+  const [shown, owner] = att.issue_id
+    ? [
+        `SELECT description AS text FROM issues WHERE id = ?1
+         UNION ALL SELECT cm.content FROM issue_comments cm WHERE cm.issue_id = ?1 ${visibleCommentsSql(user, 'guest')}`,
+        att.issue_id,
+      ]
     : att.wiki_id
-      ? db
-          .prepare(
-            `SELECT w.content AS text FROM wikis w JOIN projects p ON p.id = w.project_id
-              WHERE w.id = ? AND w.is_internal = 0 AND p.wiki_enabled = 1`
-          )
-          .bind(att.wiki_id)
-      : db
-          .prepare('SELECT content AS text FROM documents WHERE project_id = ? AND content LIKE ?')
-          .bind(att.project_id, `%/api/attachments/${att.id}/download%`);
-  const { results } = await shown.all<{ text: string | null }>();
-  return citedFiles(...results.map((row) => row.text)).has(att.id);
+      ? [
+          `SELECT w.content AS text FROM wikis w JOIN projects p ON p.id = w.project_id
+            WHERE w.id = ?1 AND w.is_internal = 0 AND p.wiki_enabled = 1`,
+          att.wiki_id,
+        ]
+      : ['SELECT content AS text FROM documents WHERE project_id = ?1', att.project_id];
+  const { results } = await c.env.DB.prepare(`SELECT text FROM (${shown}) WHERE text LIKE ?2`)
+    .bind(owner, `%/api/attachments/${att.id}/download%`)
+    .all<{ text: string }>();
+  return citedFiles(siteOf(c), ...results.map((row) => row.text)).has(att.id);
 }

@@ -111,7 +111,7 @@ export const GET = defineHandler(async (c) => {
     },
     // A version saved without its internal flag (an older install, a save cut short) reads as public, so a link gets no history.
     revisions: user.link ? [] : revs,
-    attachments: listedFiles(user, attachments, wiki.content),
+    attachments: listedFiles(c, attachments, wiki.content),
   });
 });
 

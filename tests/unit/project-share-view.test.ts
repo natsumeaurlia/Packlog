@@ -320,12 +320,12 @@ describe('the project share entry', () => {
       main.querySelector('#add-share-form')!.dispatchEvent(new window.Event('submit', { cancelable: true }));
       state.user = null;
       answer.resolve();
-      for (let i = 0; i < 100 && sqlite.prepare('SELECT COUNT(*) AS n FROM project_share_links').get()!.n === listed; i++)
-        await Bun.sleep(5);
+      const links = () => sqlite.prepare('SELECT COUNT(*) AS n FROM project_share_links').get()!.n;
+      for (let i = 0; i < 100 && links() === listed; i++) await Bun.sleep(5);
       await Bun.sleep(20);
       assert.deepEqual(
-        [window.document.querySelector('#pshare-result-dialog'), main.querySelectorAll('[data-unshare]').length],
-        [null, listed]
+        [links(), window.document.querySelector('#pshare-result-dialog'), main.querySelectorAll('[data-unshare]').length],
+        [listed + 1, null, listed]
       );
     } finally {
       Object.assign(state, savedState);

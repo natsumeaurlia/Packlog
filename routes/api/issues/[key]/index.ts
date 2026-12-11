@@ -200,7 +200,7 @@ export const GET = defineHandler(async (c) => {
     })),
     children: hydratedChildren,
     parent,
-    attachments: listedFiles(user, attachments, hydratedDetail.description, ...comments.map((cm) => cm.content)),
+    attachments: listedFiles(c, attachments, hydratedDetail.description, ...comments.map((cm) => cm.content)),
     watchers: user.link ? [] : watcherList,
     githubEvents: user.link ? [] : ghEvents,
     relations,

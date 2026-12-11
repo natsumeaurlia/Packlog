@@ -330,7 +330,7 @@ describe('project share links', () => {
     );
   });
 
-  it('reads a link only the files that text it is shown on their own page points at', async () => {
+  it('reads a link only the files that text it is shown on their own page cites', async () => {
     const w = await setup();
     const ids = await w.content();
     const task1 = w.one<{ id: number }>("SELECT id FROM issues WHERE issue_key = 'TASK-1'").id;
@@ -340,7 +340,7 @@ describe('project share links', () => {
       w.adminCall('POST', `/api/issues/${key}/comments`, { content, is_internal });
     const f: Record<string, number> = {};
     for (const [owner, names] of [
-      [{ issue_id: task1 }, ['described', 'commented', 'noted', 'plain', 'elsewhere', 'lookalike']],
+      [{ issue_id: task1 }, ['described', 'commented', 'absolute', 'noted', 'plain', 'elsewhere', 'lookalike']],
       [{ wiki_id: ids.TASKwiki }, ['paged', 'unpaged']],
       [{ inline: true }, ['documented', 'loose']],
     ] as const) {
@@ -350,14 +350,25 @@ describe('project share links', () => {
       }
     }
     await w.adminCall('PATCH', '/api/issues/TASK-1', { description: pic(f.described) });
-    await say('TASK-1', pic(f.commented));
+    await say('TASK-1', `${pic(f.commented)} [f](${ORIGIN}${at(f.absolute)})`);
     await say('TASK-1', pic(f.noted), true);
-    // Text of another page, the same path on another site, and a longer path point at no file of this page.
+    // Text of another page cites no file of this one.
     await say('TASK-2', `${pic(f.elsewhere)} ${pic(f.loose)} ${pic(f.unpaged)}`);
-    const other = `https://other.example${at(f.lookalike)}`;
-    await say('TASK-1', `${other} https://other.example/?to=${at(f.lookalike)} ${at(f.lookalike)}-history ${at(f.lookalike)}.png`);
+    // Nor does the path where the page draws no link or picture to it on this site.
+    const path = at(f.lookalike);
+    const other = 'https://other.example';
+    const drawsNone = [
+      `[f](${other}${path}) ${other}${path} [f](//other.example${path})`,
+      `[f](${other}/?to="${path}") [f](${other}/?to=(${path})) [f](${other}/?to=](${path}))`,
+      `[f](${other}/ "${path}")`,
+      `[f](${path}-history) [f](${path}.png) [f](${path}/x) [f](/api/attachments/0${f.lookalike}/download)`,
+      `${path} \`![f](${path})\``,
+      `<img src="${path}"> <a href="${path}">f</a>`,
+      '```\n' + pic(f.lookalike) + '\n```',
+    ];
+    await say('TASK-1', drawsNone.join('\n\n'));
     await w.adminCall('PATCH', '/api/projects/TASK/wikis/Guide-TASK', { content: pic(f.paged) });
-    await w.adminCall('PATCH', `/api/projects/TASK/documents/${ids.TASKdoc}`, { content: `<img src="${at(f.documented)}?download=1">` });
+    await w.adminCall('PATCH', `/api/projects/TASK/documents/${ids.TASKdoc}`, { content: `[f](${at(f.documented)}?download=1)` });
 
     const view = await w.link();
     w.sqlite.prepare("UPDATE project_members SET role = 'guest' WHERE user_id = ?").run(userIdOf(w.sqlite, 'suzuki'));
@@ -367,21 +378,21 @@ describe('project share links', () => {
       for (const [name, id] of Object.entries(f)) if ((await call('GET', at(id))).status === 200) read.push(name);
       return read;
     };
-    assert.deepEqual(await reads(view.call), ['described', 'commented', 'paged', 'documented']);
+    assert.deepEqual(await reads(view.call), ['described', 'commented', 'absolute', 'paged', 'documented']);
     assert.deepEqual(await reads(suzuki), Object.keys(f));
     const listed = async (call: typeof suzuki, url: string) =>
       (await call('GET', url)).data.attachments.map((a: { filename: string }) => a.filename.replace('.txt', '')).sort();
-    assert.deepEqual(await listed(view.call, '/api/issues/TASK-1'), ['commented', 'described']);
+    assert.deepEqual(await listed(view.call, '/api/issues/TASK-1'), ['absolute', 'commented', 'described']);
     assert.deepEqual(await listed(view.call, '/api/projects/TASK/wikis/Guide-TASK'), ['paged']);
-    assert.equal((await listed(suzuki, '/api/issues/TASK-1')).length, 6);
+    assert.equal((await listed(suzuki, '/api/issues/TASK-1')).length, 7);
     assert.deepEqual(await listed(suzuki, '/api/projects/TASK/wikis/Guide-TASK'), ['paged', 'unpaged']);
     const counted = async (call: typeof suzuki) =>
       (await call('GET', '/api/projects/TASK/issues')).data.issues.find((i: { issue_key: string }) => i.issue_key === 'TASK-1')
         .attachment_count;
-    assert.deepEqual([await counted(view.call), await counted(suzuki)], [0, 6]);
+    assert.deepEqual([await counted(view.call), await counted(suzuki)], [0, 7]);
 
     w.sqlite.exec("UPDATE projects SET wiki_enabled = 0 WHERE project_key = 'TASK'");
-    assert.deepEqual(await reads(view.call), ['described', 'commented', 'documented']);
+    assert.deepEqual(await reads(view.call), ['described', 'commented', 'absolute', 'documented']);
   });
 
   it('never opens settings, members, integrations, keys, exports or imports', async () => {
@@ -488,6 +499,13 @@ describe('project share links', () => {
       const keyed = await locked.open(PASSWORD, '203.0.113.5', 'https://evil.example', '', key);
       assert.deepEqual([keyed.status, keyed.data.error?.code, keyed.headers.get('Set-Cookie')], [400, 'INVALID_INPUT', null]);
       assert.equal((await locked.call('GET', '/api/projects/TASK', undefined, key)).status, 401, JSON.stringify(key));
+      // A session cookie that no longer signs anyone in does not hand the keyed request to the link.
+      const stale = { Cookie: `${locked.headers.Cookie}; tasklog_session=stale` };
+      const answers = [stale, { ...stale, ...key }].map((headers) => locked.call('GET', '/api/projects/TASK', undefined, headers));
+      assert.deepEqual(
+        (await Promise.all(answers)).map((res) => res.status),
+        [200, 401]
+      );
     }
     assert.equal((await locked.call('GET', '/api/projects/TASK?apiKey=pk_nothing')).status, 401);
   });

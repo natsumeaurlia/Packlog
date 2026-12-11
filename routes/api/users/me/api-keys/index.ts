@@ -1,3 +1,4 @@
+import { asc, eq } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import type { CloudContext } from 'void';
 import { recordAuditLog } from '#server/audit.ts';
@@ -5,6 +6,8 @@ import { randomHex, refuseApiKey, requireAuth } from '#server/auth.ts';
 import type { AuthGuard } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { error, json, nowSql, parseBody } from '#server/http.ts';
+import { orm } from '#server/orm.ts';
+import { apiKeys } from '#server/schema.ts';
 import type { ApiKeyRow } from '#server/types.ts';
 
 const MEMO_MAX_LENGTH = 100;
@@ -43,11 +46,12 @@ export const GET = defineHandler(async (c) => {
   const { env } = apiContext(c);
   const { denied, user } = sessionGuard(c);
   if (denied) return denied;
-  const { results } = await env.DB.prepare(
-    'SELECT id, api_key, memo, expires_at, last_used_at, created_at FROM api_keys WHERE user_id = ? ORDER BY id ASC'
-  )
-    .bind(user.id)
-    .all<ApiKeyFields>();
+  const { id, api_key, memo, expires_at, last_used_at, created_at } = apiKeys;
+  const results = await orm(env.DB)
+    .select({ id, api_key, memo, expires_at, last_used_at, created_at })
+    .from(apiKeys)
+    .where(eq(apiKeys.user_id, user.id))
+    .orderBy(asc(apiKeys.id));
   const now = nowSql();
   return json({ api_keys: results.map((row) => present(row, now)) });
 });

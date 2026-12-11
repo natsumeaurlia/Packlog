@@ -5,7 +5,7 @@ import type { EmailSendResult, MailChange } from './email.ts';
 import { upsertSearchIndex } from './jp-search.ts';
 import { filterNotifiableUsers } from './notification-prefs.ts';
 import { orm } from './orm.ts';
-import { projects } from './schema.ts';
+import { projects, wikiRevisions, wikis } from './schema.ts';
 import type { Env, ProjectRow, UserRow } from './types.ts';
 
 export interface ActivityInput {
@@ -125,16 +125,22 @@ export async function initProjectDefaults(
 - リポジトリや設計ドキュメント
 - 定例メモ・運用手順
 `;
-  const wikiRes = await db
-    .prepare('INSERT INTO wikis (project_id, name, content, tags_json, version, created_by, updated_by) VALUES (?, ?, ?, ?, 1, ?, ?)')
-    .bind(projectId, 'Home', welcomeContent, '["ドキュメント"]', creatorId || null, creatorId || null)
-    .run();
+  const wikiRes = await orm(db)
+    .insert(wikis)
+    .values({
+      project_id: projectId,
+      name: 'Home',
+      content: welcomeContent,
+      tags_json: '["ドキュメント"]',
+      version: 1,
+      created_by: creatorId || null,
+      updated_by: creatorId || null,
+    });
 
   if (wikiRes.meta.last_row_id) {
-    await db
-      .prepare('INSERT INTO wiki_revisions (wiki_id, version, name, content, updated_by) VALUES (?, 1, ?, ?, ?)')
-      .bind(wikiRes.meta.last_row_id, 'Home', welcomeContent, creatorId || null)
-      .run();
+    await orm(db)
+      .insert(wikiRevisions)
+      .values({ wiki_id: wikiRes.meta.last_row_id, version: 1, name: 'Home', content: welcomeContent, updated_by: creatorId || null });
     await upsertSearchIndex(db, {
       entityType: 'wiki',
       entityId: wikiRes.meta.last_row_id,

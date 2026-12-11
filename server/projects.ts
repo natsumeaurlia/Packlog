@@ -1,9 +1,13 @@
+import { and, eq, exists, inArray, sql } from 'drizzle-orm';
+import type { SQL, SQLWrapper } from 'drizzle-orm';
+import { QueryBuilder, alias } from 'drizzle-orm/sqlite-core';
 import { defineHandler } from 'void';
 import type { CloudContext } from 'void';
 import { requireAuth } from './auth.ts';
 import { apiContext, apiNotFound, digitsParam, rawParam } from './context.ts';
 import { getProjectByKeyOrId } from './db.ts';
 import { error, isValidHexColor, json, parseBody } from './http.ts';
+import { projectMembers } from './schema.ts';
 import type { AuthUser, ProjectRow, RequestBody, UserRole } from './types.ts';
 
 /**
@@ -68,6 +72,30 @@ export function visibleInternalSql(user: AuthUser, projectCol: string, internalC
 export function visibleProjects(user: AuthUser, column: string): { sql: string; params: number[] } {
   if (user.role === 'admin') return { sql: '1 = 1', params: [] };
   return { sql: `${column} IN (SELECT project_id FROM project_members WHERE user_id = ?)`, params: [user.id] };
+}
+
+// The two conditions below are the ones above for Drizzle queries, with the same SQL and binds. Callers put them inside
+// OR and NOT too, so an admin gets `1 = 1`, never undefined. The query builder needs no client to build a subquery.
+const qb = new QueryBuilder();
+const pmInt = alias(projectMembers, 'pm_int');
+
+export function visibleInternalWhere(user: AuthUser, projectCol: SQLWrapper, internalCol: SQLWrapper): SQL {
+  if (user.role === 'admin') return sql`1 = 1`;
+  const open = sql`${internalCol} = 0`;
+  if (user.role === 'guest') return open;
+  const member = qb
+    .select({ one: sql`1` })
+    .from(pmInt)
+    .where(and(eq(pmInt.project_id, projectCol), eq(pmInt.user_id, user.id), sql`${pmInt.role} != 'guest'`));
+  return sql`(${open} or ${exists(member)})`;
+}
+
+export function visibleProjectsWhere(user: AuthUser, column: SQLWrapper): SQL {
+  if (user.role === 'admin') return sql`1 = 1`;
+  return inArray(
+    column,
+    qb.select({ project_id: projectMembers.project_id }).from(projectMembers).where(eq(projectMembers.user_id, user.id))
+  );
 }
 
 /**

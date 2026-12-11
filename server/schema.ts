@@ -4,7 +4,16 @@
 // one (see DEFAULT_DEPENDS_ON_DB_AGE in tests/unit/schema-parity.test.ts).
 import { sql } from 'drizzle-orm';
 import { integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import type { NotificationMode, RecentlyViewedRow, SessionRow, ShareApprovalStatus, UserRole, UserStatus } from './types.ts';
+import type {
+  AiProvider,
+  CustomFieldRow,
+  NotificationMode,
+  RecentlyViewedRow,
+  SessionRow,
+  ShareApprovalStatus,
+  UserRole,
+  UserStatus,
+} from './types.ts';
 
 const now = sql`(datetime('now'))`;
 
@@ -112,7 +121,7 @@ export const orgSettings = sqliteTable('org_settings', {
   email_hide_comment_body: integer().notNull().default(1),
   email_allowed_domains_json: text().default('[]'),
   ai_enabled: integer().notNull().default(1),
-  ai_provider: text().notNull().default('cloudflare'),
+  ai_provider: text().$type<AiProvider>().notNull().default('cloudflare'),
   ai_api_url: text().default(''),
   ai_api_key: text().default(''),
   ai_model: text().default('gpt-4o-mini'),
@@ -261,7 +270,7 @@ export const customFields = sqliteTable('custom_fields', {
   id: integer().primaryKey({ autoIncrement: true }),
   project_id: integer().notNull(),
   name: text().notNull(),
-  field_type: text().notNull().default('text'),
+  field_type: text().$type<CustomFieldRow['field_type']>().notNull().default('text'),
   options_json: text().default('[]'),
   required: integer().notNull().default(0),
   display_order: integer().notNull().default(0),

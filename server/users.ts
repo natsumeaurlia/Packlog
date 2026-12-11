@@ -1,10 +1,13 @@
+import { eq } from 'drizzle-orm';
 import { aiAvailable } from './ai.ts';
 import { accountPolicyFromOrg } from './auth.ts';
 import type { ApiContext } from './context.ts';
 import { PRIORITIES, RESOLUTIONS } from './db.ts';
 import { resolveMailTransport } from './email.ts';
 import { json } from './http.ts';
+import { orm } from './orm.ts';
 import { visibleProjects } from './projects.ts';
+import { projects, users } from './schema.ts';
 import { ssoReady } from './sso.ts';
 import { DEFAULT_THEME } from './themes.ts';
 import type { AuthUser, OrgSettingsRow, SpaceSettingsRow, UserRow } from './types.ts';
@@ -23,8 +26,8 @@ type BootstrapSpace = Pick<SpaceSettingsRow, 'id' | 'space_name' | 'theme' | 'al
 /** GET /api/bootstrap and GET /api/auth/me answer with the same payload. */
 /** Deletes a user. `projects.created_by` is the one reference to users without ON DELETE, so it is cleared first. */
 export async function deleteUserRow(db: D1Database, userId: number): Promise<void> {
-  await db.prepare('UPDATE projects SET created_by = NULL WHERE created_by = ?').bind(userId).run();
-  await db.prepare('DELETE FROM users WHERE id = ?').bind(userId).run();
+  await orm(db).update(projects).set({ created_by: null }).where(eq(projects.created_by, userId));
+  await orm(db).delete(users).where(eq(users.id, userId));
 }
 
 export async function bootstrapResponse({

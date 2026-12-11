@@ -433,10 +433,11 @@ export async function applyIssueUpdate(
   for (const { field, label } of TEXT_FIELD_SPECS) {
     const v: unknown = textBody[field];
     if (v === undefined) continue;
-    if (v !== null && typeof v !== 'string') {
+    // An empty value of any type clears the field, as it always did. Anything else has to be text.
+    if (v && typeof v !== 'string') {
       return { error: `${label}は文字列で指定してください`, issue: null, changeLog: null, commentId: null };
     }
-    const next = v ?? '';
+    const next = v || '';
     stageChange(field, label, next, next);
   }
   // The times were checked against the row as read. A write goes through only while the half of a pair it relies on

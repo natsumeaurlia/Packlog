@@ -1,4 +1,4 @@
-import { lexer, walkTokens } from 'marked';
+import { type TokensList, lexer, walkTokens } from 'marked';
 import type { CloudContext } from 'void';
 import { sha256Hex } from './auth.ts';
 import { parseCookies, safeJsonParse } from './http.ts';
@@ -64,8 +64,16 @@ export function citedFiles(origin: string, ...texts: (string | null | undefined)
   for (const text of texts) {
     // Few texts hold the path, and reading the Markdown of the others would cost the most.
     if (!text?.includes('/api/attachments/')) continue;
+    let tokens: TokensList;
+    try {
+      tokens = lexer(text);
+    } catch (err) {
+      // Quotes nested deeper than the lexer can follow overflow its stack. Such a text cites nothing.
+      if (!(err instanceof RangeError)) throw err;
+      continue;
+    }
     // The callback is not async, so the list of what it returned holds nothing to wait for.
-    void walkTokens(lexer(text), (token) => {
+    void walkTokens(tokens, (token) => {
       if (token.type !== 'link' && token.type !== 'image') return;
       const url = URL.canParse(token.href, origin) ? new URL(token.href, origin) : null;
       const id = url?.origin === origin && /^\/api\/attachments\/([1-9]\d*)\/download$/.exec(url.pathname)?.[1];

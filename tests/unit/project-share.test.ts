@@ -493,6 +493,13 @@ describe('project share links', () => {
 
     w.sqlite.exec("UPDATE projects SET wiki_enabled = 0 WHERE project_key = 'TASK'");
     assert.deepEqual(await reads(view.call), ['described', 'commented', 'absolute', 'documented']);
+
+    // A text nested deeper than the lexer can follow cites nothing. Its page is still answered, with what the next text cites.
+    await say('TASK-1', `${'>'.repeat(16_000)} ${pic(f.plain)}`);
+    await say('TASK-1', pic(f.elsewhere));
+    assert.deepEqual(await listed(view.call, '/api/issues/TASK-1'), ['absolute', 'commented', 'described', 'elsewhere']);
+    assert.deepEqual(await reads(view.call), ['described', 'commented', 'absolute', 'elsewhere', 'documented']);
+    assert.equal((await suzuki('GET', at(f.plain))).status, 200);
   });
 
   it('never opens settings, members, integrations, keys, exports or imports', async () => {

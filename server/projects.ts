@@ -1,6 +1,6 @@
 import { and, eq, exists, inArray, sql } from 'drizzle-orm';
 import type { SQL, SQLWrapper } from 'drizzle-orm';
-import { QueryBuilder, alias } from 'drizzle-orm/sqlite-core';
+import { QueryBuilder, SQLiteAsyncDialect, alias } from 'drizzle-orm/sqlite-core';
 import { defineHandler } from 'void';
 import type { CloudContext } from 'void';
 import { requireAuth } from './auth.ts';
@@ -52,30 +52,27 @@ export async function isProjectGuest(db: D1Database, user: AuthUser, projectId: 
   return (await projectRole(db, user, projectId)) === 'guest';
 }
 
+const dialect = new SQLiteAsyncDialect();
+const render = (condition: SQL) => {
+  const query = dialect.sqlToQuery(condition);
+  // The conditions bind ids only, so Number changes no value.
+  return { sql: query.sql, params: query.params.map(Number) };
+};
+
 /**
- * The SQL condition that hides internal-only rows (`is_internal = 1`) from guests in cross-project queries.
- * `projectCol` names the project id column and `internalCol` names the integer flag column.
+ * `visibleInternalWhere` rendered for raw SQL. `projectCol` and `internalCol` are SQL expressions of the query,
+ * such as `w.project_id` and `COALESCE(w.is_internal, 0)`.
  */
 export function visibleInternalSql(user: AuthUser, projectCol: string, internalCol: string): { sql: string; params: number[] } {
-  if (user.role === 'admin') return { sql: '1 = 1', params: [] };
-  if (user.role === 'guest') return { sql: `${internalCol} = 0`, params: [] };
-  return {
-    sql: `(${internalCol} = 0 OR EXISTS (SELECT 1 FROM project_members pm_int WHERE pm_int.project_id = ${projectCol} AND pm_int.user_id = ? AND pm_int.role != 'guest'))`,
-    params: [user.id],
-  };
+  return render(visibleInternalWhere(user, sql.raw(projectCol), sql.raw(internalCol)));
 }
 
-/**
- * The SQL condition that keeps cross-project queries to the projects `user` belongs to.
- * `column` names the project id column of the query, such as `p.id` or `i.project_id`.
- */
+/** `visibleProjectsWhere` rendered for raw SQL. `column` is the project id column of the query, such as `p.id`. */
 export function visibleProjects(user: AuthUser, column: string): { sql: string; params: number[] } {
-  if (user.role === 'admin') return { sql: '1 = 1', params: [] };
-  return { sql: `${column} IN (SELECT project_id FROM project_members WHERE user_id = ?)`, params: [user.id] };
+  return render(visibleProjectsWhere(user, sql.raw(column)));
 }
 
-// The two conditions below are the ones above for Drizzle queries, with the same SQL and binds. Callers put them inside
-// OR and NOT too, so an admin gets `1 = 1`, never undefined. The query builder needs no client to build a subquery.
+// Callers put these inside OR and NOT too, so an admin gets a condition that holds, never undefined.
 const qb = new QueryBuilder();
 const pmInt = alias(projectMembers, 'pm_int');
 

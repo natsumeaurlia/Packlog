@@ -134,6 +134,17 @@ const formSnapshot = (form: HTMLFormElement): string[] =>
 
 const sameSnapshot = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 
+function editValues(form: HTMLFormElement): EditInitial {
+  const fd = new FormData(form);
+  return {
+    id: Number(form.dataset.clItemEditForm),
+    content: String(fd.get('content') ?? ''),
+    assignee: String(fd.get('assignee_id') || ''),
+    dueDate: String(fd.get('due_date') || ''),
+    dueTime: String(fd.get('due_time') || ''),
+  };
+}
+
 function formRequest(section: Section, form: HTMLFormElement): [string, 'POST' | 'PATCH', Record<string, unknown>] | null {
   const fd = new FormData(form);
   const { clItemForm, clRenameForm, clItemEditForm } = form.dataset;
@@ -141,17 +152,14 @@ function formRequest(section: Section, form: HTMLFormElement): [string, 'POST' |
   if (clRenameForm) return [`/checklists/${clRenameForm}`, 'PATCH', { title: fd.get('title') }];
   if (!clItemEditForm) return ['/checklists', 'POST', { title: fd.get('title') }];
 
-  const content = String(fd.get('content') ?? '');
-  const assignee = String(fd.get('assignee_id') || '');
-  const dueDate = String(fd.get('due_date') || '');
-  const dueTime = String(fd.get('due_time') || '');
-  const init = section.editInitial?.id === Number(clItemEditForm) ? section.editInitial : null;
+  const { id, content, assignee, dueDate, dueTime } = editValues(form);
+  const init = section.editInitial?.id === id ? section.editInitial : null;
   const patch: Record<string, unknown> = {};
   if (!init || content !== init.content) patch.content = content;
   if (!init || assignee !== init.assignee) patch.assignee_id = assignee ? Number(assignee) : null;
   if (!init || dueDate !== init.dueDate) patch.due_date = dueDate;
   if (!init || dueTime !== init.dueTime) patch.due_time = dueTime;
-  return Object.keys(patch).length > 0 ? [`/checklist-items/${clItemEditForm}`, 'PATCH', patch] : null;
+  return Object.keys(patch).length > 0 ? [`/checklist-items/${id}`, 'PATCH', patch] : null;
 }
 
 function onClick(section: Section, e: MouseEvent) {
@@ -268,6 +276,7 @@ export function mountIssueChecklists(
     const addToken = section.addToken;
     const editToken = section.editToken;
     const addInput = form.dataset.clItemForm ? form.querySelector<HTMLInputElement>('input[name="content"]') : null;
+    const sent = form.dataset.clItemEditForm ? editValues(form) : null;
     void send(section, ...req).then((ok) => {
       delete form.dataset.sending;
       if (ok) {
@@ -285,6 +294,9 @@ export function mountIssueChecklists(
           section.editing = null;
           section.editInitial = null;
           section.editToken += 1;
+        } else if (sent && section.editInitial?.id === sent.id) {
+          // The form stays open with what was typed meanwhile: its next save is compared with what this one stored.
+          section.editInitial = sent;
         }
       }
       const active = document.activeElement;

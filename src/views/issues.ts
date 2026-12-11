@@ -29,7 +29,7 @@ import {
   resolveIssueAssignees,
   resolveIssueReviewers,
 } from './assignee-ui.ts';
-import { checklistBadgeHtml, checklistItemRowsHtml, expandSubjectLabel, hasChecklistItems } from './checklist-rows.ts';
+import { checklistBadgeHtml, checklistItemRowsHtml, expandSubjectLabel, hasChecklistItems, withListedItems } from './checklist-rows.ts';
 import type { ChecklistRowCol } from './checklist-rows.ts';
 
 interface IssueFilter {
@@ -532,7 +532,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
                   cols: itemCols,
                 })
               : '';
-            return renderIssueRow(i, false) + childrenHtml + itemsHtml;
+            return renderIssueRow(withListedItems(i, opened?.checklists), false) + childrenHtml + itemsHtml;
           })
           .join('')
       : `<tr><td colspan="14"><div class="empty-state">条件に一致する課題はありません</div></td></tr>`;
@@ -683,12 +683,12 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
     // Bind filter controls
     container.querySelector<HTMLElement>('#toggle-search-panel')!.onclick = () => {
       searchOpen = !searchOpen;
-      load();
+      load(false);
     };
     container.querySelectorAll<HTMLElement>('[data-smode]').forEach((b) => {
       b.onclick = () => {
         searchMode = b.dataset.smode!;
-        load();
+        load(false);
       };
     });
     container.querySelectorAll<HTMLElement>('[data-f-status]').forEach((b) => {
@@ -800,7 +800,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
     onAction('toggle-bulk', () => {
       bulkMode = !bulkMode;
       if (!bulkMode) selectedIds.clear();
-      load();
+      load(false);
     });
     onAction('bulk-edit', openBulkModal);
     onAction('batch-create', openBatchCreateModal);
@@ -836,7 +836,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         cb.onchange = () => {
           visibleCols[cb.dataset.colToggle!] = cb.checked;
           menu.remove();
-          load();
+          load(false);
         };
       });
     });
@@ -886,7 +886,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
       chkAll.onchange = () => {
         if (chkAll.checked) data.issues.forEach((i: ApiData) => selectedIds.add(i.id));
         else selectedIds.clear();
-        load();
+        load(false);
       };
     }
     container.querySelectorAll<HTMLInputElement>('.issue-chk').forEach((cb) => {
@@ -894,7 +894,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         const id = Number(cb.dataset.chkId);
         if (cb.checked) selectedIds.add(id);
         else selectedIds.delete(id);
-        load();
+        load(false);
       };
     });
 

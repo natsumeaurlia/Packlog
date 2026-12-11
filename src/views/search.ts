@@ -21,7 +21,7 @@ import {
 } from '../api.ts';
 import '../css/search.css';
 import { isImeComposing } from '../ime.ts';
-import { checklistBadgeHtml, checklistItemRowsHtml, expandSubjectLabel, hasChecklistItems } from './checklist-rows.ts';
+import { checklistBadgeHtml, checklistItemRowsHtml, expandSubjectLabel, hasChecklistItems, withListedItems } from './checklist-rows.ts';
 import type { ChecklistColKind } from './checklist-rows.ts';
 
 /**
@@ -795,7 +795,7 @@ async function renderResults(
           .map((issue: ApiData) => {
             const open = expanded.get(issue.id);
             return (
-              rowHtml(issue, false) +
+              rowHtml(withListedItems(issue, open?.checklists), false) +
               (open?.children || []).map((c) => rowHtml(c, true)).join('') +
               (open
                 ? checklistItemRowsHtml(open.checklists, issue.is_closed, {

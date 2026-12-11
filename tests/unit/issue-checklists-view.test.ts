@@ -127,6 +127,23 @@ describe('the checklist section of an issue', () => {
     $('#cl-add-form [data-cl-cancel]').click();
   });
 
+  it('saves a field put back to its first value after an earlier save of the same form changed it', async () => {
+    mount(lists([item(1)]));
+    $('[data-cl-item-edit="1"]').click();
+    $('#cl-item-edit-1 [name="content"]').value = '書き換え';
+    submit($('#cl-item-edit-1'));
+    await tick();
+    $('#cl-item-edit-1 [name="content"]').value = '項目1';
+    await sent[0].answer(lists([{ ...item(1), content: '書き換え' }]));
+    submit($('#cl-item-edit-1'));
+    await tick();
+    assert.deepEqual(
+      sent.map((request) => request.body),
+      [{ content: '書き換え' }, { content: '項目1' }]
+    );
+    await sent[1].answer(lists([item(1)]));
+  });
+
   it('sends only changed item fields, keeps non-member assignees, and rejects stale reads after redraws', async () => {
     mount(lists([item(1, 0, { assignee_id: 99, assignee_name: '管理者' }), item(2)]));
     $('[data-cl-item-edit="1"]').click();

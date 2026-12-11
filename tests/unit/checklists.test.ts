@@ -95,6 +95,8 @@ describe('issue checklists', () => {
     const base = `/api/issues/${issue.issue_key}`;
     const list = await req(`${base}/checklists`, 'POST', { title: '手順' });
     const item = await req(`${base}/checklists/${list.data.checklist.id}/items`, 'POST', { content: '手順1' });
+    // A tick that stamped the issue with the present second would pass unseen when the issue was made in that second.
+    sqlite.prepare("UPDATE issues SET updated_at = '2026-01-01 00:00:00' WHERE id = ?").run(issue.id);
     const snap = () => ({
       updatedAt: (sqlite.prepare('SELECT updated_at FROM issues WHERE id = ?').get(issue.id) as { updated_at: string }).updated_at,
       comments: (sqlite.prepare('SELECT COUNT(*) AS c FROM issue_comments WHERE issue_id = ?').get(issue.id) as { c: number }).c,
@@ -192,7 +194,7 @@ describe('issue checklists', () => {
     await req(itemUrl, 'PATCH', { start_date: '' });
     release();
     const last = await timeOnly;
-    assert.deepEqual([last.status, last.data.item.start_date, last.data.item.start_time], [200, '', '']);
+    assert.deepEqual([last.status, last.data.code, last.data.current.start_date, last.data.current.start_time], [409, 'CONFLICT', '', '']);
 
     // If a former member is unassigned concurrently before the write lands, saving their id again fails with 400.
     holdOnce = true;
@@ -235,12 +237,21 @@ describe('issue checklists', () => {
     await addItem(l1, { content: 'B' });
     await addItem(l2, { content: 'C', checked: true });
 
+    // Kept as rows: a join that listed an issue twice would hide behind its key in an object.
     const counts = (issues: { issue_key: string; checklist_total: number; checklist_done: number }[]) =>
-      Object.fromEntries(
-        issues.filter((i) => [two, none].includes(i.issue_key)).map((i) => [i.issue_key, [i.checklist_done, i.checklist_total]])
-      );
-    assert.deepEqual(counts((await req('/api/projects/TASK/issues')).data.issues), { [two]: [2, 3], [none]: [0, 0] });
-    assert.deepEqual(counts((await req('/api/search/issues?count=100')).data.issues), { [two]: [2, 3], [none]: [0, 0] });
+      issues.filter((i) => [two, none].includes(i.issue_key)).map((i) => [i.issue_key, i.checklist_done, i.checklist_total]);
+    const expected = [
+      [none, 0, 0],
+      [two, 2, 3],
+    ];
+    assert.deepEqual(counts((await req('/api/projects/TASK/issues?sort=created&order=desc')).data.issues), expected);
+    assert.deepEqual(counts((await req('/api/search/issues?count=100&sort=created&order=desc')).data.issues), expected);
+    const parent = (await newIssue('親課題')).issue_key;
+    assert.equal(
+      (await req(`/api/issues/${two}`, 'PATCH', { parent_issue_id: (await req(`/api/issues/${parent}`)).data.issue.id })).status,
+      200
+    );
+    assert.deepEqual(counts((await req(`/api/issues/${parent}`)).data.children), [[two, 2, 3]]);
     for (const path of ['/api/projects/TASK/issues?format=csv', '/api/search/issues?format=csv']) {
       assert.equal(/チェックリスト|checklist/.test((await req(path)).data.slice(1).split('\r\n')[0]), false);
     }

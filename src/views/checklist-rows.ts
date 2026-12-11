@@ -15,6 +15,13 @@ export function formatDateWithTime(date: unknown, time: unknown): string {
 
 export const hasChecklistItems = (issue: ApiData): boolean => Number(issue.checklist_total || 0) > 0;
 
+/** An opened row counts the items it lists: they were read at another moment than the row, and the two must agree. */
+export function withListedItems(issue: ApiData, checklists?: ApiData[]): ApiData {
+  if (!checklists) return issue;
+  const items = checklists.flatMap((list) => list.items as ApiData[]);
+  return { ...issue, checklist_total: items.length, checklist_done: items.filter((item) => item.checked).length };
+}
+
 export function checklistBadgeHtml(issue: ApiData, style = ''): string {
   const total = Number(issue.checklist_total || 0);
   if (total === 0) return '';

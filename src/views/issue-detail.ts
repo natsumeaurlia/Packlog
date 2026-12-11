@@ -152,8 +152,6 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
   }
 
   async function load() {
-    cleanupScroll();
-    disposeDrafts();
     const seq = ++loadSeq;
     const clVersion = checklistSection?.version ?? 0;
     const isGuest = state.user?.role === 'guest' || state.projectMeta?.project?.my_role === 'guest';
@@ -163,6 +161,9 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
       isGuest ? Promise.resolve(null) : api(`/api/issues/${encodeURIComponent(issueKey)}/share`),
     ]);
     if (seq !== loadSeq) return;
+    // The page on screen keeps saving its drafts until this answer replaces it: one that failed or was overtaken draws nothing.
+    cleanupScroll();
+    disposeDrafts();
     shareInfo = shareRes?.share ?? null;
     const i = data.issue;
     const meta = state.projectMeta;

@@ -9,8 +9,9 @@ import {
   settleItemTimes,
 } from '#server/checklists.ts';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
-import { error, json, nowSql, parseBody } from '#server/http.ts';
+import { conflict, error, json, nowSql, parseBody } from '#server/http.ts';
 import { requireIssue } from '#server/issues.ts';
+import { DATE_TIME_PAIRS } from '#server/time-of-day.ts';
 import type { IssueChecklistItemRow } from '#server/types.ts';
 
 /** `requireIssue` checked the issue in the path only: an item id of another issue must read as missing. */
@@ -42,33 +43,29 @@ export const PATCH = defineHandler(async (c) => {
       return error('担当者にはこのプロジェクトのメンバーを指定してください', 400);
     }
   }
-  const { sql, values } = assignments(
-    { ...set, updated_at: nowSql() },
-    {
-      start_time: set.start_date !== undefined ? 'start_time = ?' : "start_time = CASE WHEN start_date = '' THEN '' ELSE ? END",
-      due_time: set.due_date !== undefined ? 'due_time = ?' : "due_time = CASE WHEN due_date = '' THEN '' ELSE ? END",
-    }
-  );
+  const { sql, values } = assignments({ ...set, updated_at: nowSql() });
+  // A time was checked against its date as read. The write goes through only while that date is still there.
+  const datesNeeded = DATE_TIME_PAIRS.flatMap(({ date, time }) => (set[time] && set[date] === undefined ? [date] : []));
+  const dateGuard = datesNeeded.map((date) => ` AND ${date} != ''`).join('');
   // Re-check at write time so a member removed or unassigned after the pre-read cannot be written back.
   const assigneeGuard = set.assignee_id ? ` AND (assignee_id = ? OR ${ASSIGNABLE_USER_SQL})` : '';
   const { changes, checklists } = await batchWithChecklists(
     env.DB,
     issue.id,
-    env.DB.prepare(`UPDATE issue_checklist_items SET ${sql} WHERE ${OF_ISSUE}${assigneeGuard}`).bind(
+    env.DB.prepare(`UPDATE issue_checklist_items SET ${sql} WHERE ${OF_ISSUE}${dateGuard}${assigneeGuard}`).bind(
       ...values,
       Number(id),
       issue.id,
       ...(set.assignee_id ? [set.assignee_id, set.assignee_id, issue.project_id] : [])
     )
   );
+  const item = findChecklistItem(checklists, Number(id));
   if (changes === 0) {
-    if (set.assignee_id) {
-      const exists = await env.DB.prepare(`SELECT 1 FROM issue_checklist_items WHERE ${OF_ISSUE}`).bind(Number(id), issue.id).first();
-      if (exists) return error('担当者にはこのプロジェクトのメンバーを指定してください', 400);
-    }
-    return apiNotFound(c);
+    if (!item) return apiNotFound(c);
+    if (datesNeeded.some((date) => !item[date])) return conflict(item);
+    return error('担当者にはこのプロジェクトのメンバーを指定してください', 400);
   }
-  return json({ item: findChecklistItem(checklists, Number(id)), checklists });
+  return json({ item, checklists });
 });
 
 export const DELETE = defineHandler(async (c) => {

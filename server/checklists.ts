@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { DATE_TIME_PAIRS, isIssueDate, isTimeOfDay } from './time-of-day.ts';
 import type { IssueChecklistItemRow, IssueChecklistRow, RequestBody } from './types.ts';
 
 export type ChecklistItem = Pick<
@@ -33,28 +34,16 @@ export const CHECKLIST_COUNTS_JOIN = `LEFT JOIN (
 export const CHECKLIST_COUNT_COLUMNS =
   'COALESCE(clc.checklist_total, 0) AS checklist_total, COALESCE(clc.checklist_done, 0) AS checklist_done';
 
-const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const INVALID_TIME_MSG = '時刻は HH:MM の形式で入力してください（例: 09:30）';
 const CHECKLIST_SELECT = `cl.id AS checklist_id, cl.title, cl.position AS checklist_position,
   it.id AS item_id, it.content, it.checked, it.assignee_id, u.name AS assignee_name,
   u.avatar_color AS assignee_color, it.start_date, it.due_date, it.start_time, it.due_time, it.position AS item_position`;
 
-export function isCalendarDate(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const day = new Date(`${value}T00:00:00Z`);
-  return !Number.isNaN(day.getTime()) && day.toISOString().startsWith(value);
-}
-
-export const isTimeOfDay = (value: unknown): value is string => typeof value === 'string' && TIME_RE.test(value);
-
 export function settleItemTimes(
   set: Partial<Record<'start_date' | 'due_date' | 'start_time' | 'due_time', string>>,
   current: Partial<Record<'start_date' | 'due_date', string>> = {}
 ): { error: null } | { error: string; code: 'TIME_WITHOUT_DATE' } {
-  for (const [date, time, label] of [
-    ['start_date', 'start_time', '開始'],
-    ['due_date', 'due_time', '期限'],
-  ] as const) {
+  for (const { date, time, label } of DATE_TIME_PAIRS) {
     if (set[date] === undefined && set[time] === undefined) continue;
     if (!(set[date] ?? current[date])) {
       if (set[time]) return { error: `${label}時刻を付けるには${label}日を入力してください`, code: 'TIME_WITHOUT_DATE' };
@@ -165,7 +154,7 @@ const dateOf = (label: string) => {
   const msg = `${label}には YYYY-MM-DD 形式の日付を入力してください`;
   return v.pipe(
     trimmed(msg),
-    v.check((date) => date === '' || isCalendarDate(date), msg)
+    v.check((date) => date === '' || isIssueDate(date), msg)
   );
 };
 const Time = v.pipe(

@@ -1,8 +1,11 @@
+import { eq, sql } from 'drizzle-orm';
 import { nowSql } from './http.ts';
 import { sendNotificationEmail } from './email.ts';
 import type { EmailSendResult, MailChange } from './email.ts';
 import { upsertSearchIndex } from './jp-search.ts';
 import { filterNotifiableUsers } from './notification-prefs.ts';
+import { orm } from './orm.ts';
+import { projects } from './schema.ts';
 import type { Env, ProjectRow, UserRow } from './types.ts';
 
 export interface ActivityInput {
@@ -145,10 +148,8 @@ export async function initProjectDefaults(
 }
 
 export async function getProjectByKeyOrId(db: D1Database, keyOrId: string | number): Promise<ProjectRow | null> {
-  if (/^\d+$/.test(String(keyOrId))) {
-    return db.prepare('SELECT * FROM projects WHERE id = ?').bind(Number(keyOrId)).first<ProjectRow>();
-  }
-  return db.prepare('SELECT * FROM projects WHERE project_key = UPPER(?)').bind(String(keyOrId)).first<ProjectRow>();
+  const where = /^\d+$/.test(String(keyOrId)) ? eq(projects.id, Number(keyOrId)) : eq(projects.project_key, sql`UPPER(${String(keyOrId)})`);
+  return (await orm(db).select().from(projects).where(where).get()) ?? null;
 }
 
 export async function recordActivity(

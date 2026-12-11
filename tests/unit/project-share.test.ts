@@ -295,7 +295,8 @@ describe('project share links', () => {
     await send(SATO, `Re: ${mailed.issue_key}`);
     await send(LONG, 'from a long address');
     const long = newest().issue_key;
-    const edited = `Triage first.\n\n${mailed.description}`;
+    // Both lines in one text, as when a reply is pasted under the description.
+    const edited = `Triage first.\n\n${mailed.description}\n\nメール返信 (${SATO}): seen`;
     assert.equal((await w.adminCall('PATCH', `/api/issues/${mailed.issue_key}`, { description: edited })).status, 200);
     w.sqlite.prepare("UPDATE project_members SET role = 'guest' WHERE user_id = ?").run(userIdOf(w.sqlite, 'suzuki'));
 
@@ -303,26 +304,34 @@ describe('project share links', () => {
     const guest = (url: string) => w.app.request(url, { headers: w.as('suzuki') });
     const detail = `/api/issues/${mailed.issue_key}`;
     const search = `/api/projects/TASK/issues?keyword=${encodeURIComponent(SATO)}`;
-    const shown: string[] = [];
+    const leaking: string[] = [];
     for (const url of [...Object.values(viewPaths(ids)), detail, search]) {
       const res = await view.call('GET', url);
       assert.equal(res.status, 200, url);
       const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
-      if (/tasklog\.example|qqqq/.test(text)) shown.push(url);
+      if (/tasklog\.example|qqqq/.test(text)) leaking.push(url);
     }
-    assert.deepEqual(shown, []);
+    assert.deepEqual(leaking, []);
 
     const [linked, member] = [(await view.call('GET', detail)).data, (await guest(detail)).data];
+    const shown = 'Triage first.\n\n\n\nprinter jam\n\nメール返信: seen';
     const replies = (data: { comments: { content: string }[] }) =>
       data.comments.map((cm) => cm.content).filter((text) => text.includes('printer jam'));
     assert.deepEqual(
       [linked.issue.description, replies(linked), member.issue.description, replies(member)],
-      ['Triage first.\n\n\n\nprinter jam', ['メール返信:\n\nprinter jam'], edited, [`メール返信 (${SATO}):\n\nprinter jam`]]
+      [shown, ['メール返信:\n\nprinter jam'], edited, [`メール返信 (${SATO}):\n\nprinter jam`]]
     );
     const log = (data: { comments: { change_log: { field: string; old: string; new: string }[] }[] }) =>
       data.comments.flatMap((cm) => cm.change_log).find((change) => change.field === 'description');
-    assert.deepEqual(log(linked), { ...log(member), old: '\n\nprinter jam', new: 'Triage first.\n\n\n\nprinter jam' });
+    assert.deepEqual(log(linked), { ...log(member), old: '\n\nprinter jam', new: shown });
     assert.equal(log(member)?.old, mailed.description);
+    // The same columns are answered as stored text too, which has to stay the JSON of what was parsed from it.
+    for (const cm of linked.comments) assert.deepEqual(JSON.parse(cm.change_log_json), cm.change_log);
+    const feed = (await view.call('GET', '/api/projects/TASK/home')).data.activities;
+    for (const a of feed) assert.deepEqual(JSON.parse(a.content_json), a.content);
+    // Text that only reads as JSON is not such a column, and stays as it was typed.
+    assert.equal((await w.adminCall('POST', '/api/projects/TASK/issues', { summary: '[ 1e3 ]' })).status, 201);
+    assert.equal((await view.call('GET', `/api/issues/${newest().issue_key}`)).data.issue.summary, '[ 1e3 ]');
 
     const found = async (who: (url: string) => Promise<{ data: { issues: { issue_key: string }[] } }>, keyword: string) =>
       (await who(`/api/projects/TASK/issues?keyword=${encodeURIComponent(keyword)}`)).data.issues.map((issue) => issue.issue_key);

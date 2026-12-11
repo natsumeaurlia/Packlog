@@ -1,7 +1,7 @@
 import { lexer, walkTokens } from 'marked';
 import type { CloudContext } from 'void';
 import { sha256Hex } from './auth.ts';
-import { parseCookies } from './http.ts';
+import { parseCookies, safeJsonParse } from './http.ts';
 import { visibleCommentsSql } from './issues.ts';
 import { clientRateKey, consumeRateLimit, rateLimitError } from './rate-limit.ts';
 import { SHARE_COOKIE_MAX_AGE_SEC, decodeShareToken, issueShareProof, verifyShareProof } from './share.ts';
@@ -81,13 +81,18 @@ const siteOf = (c: CloudContext) => new URL(c.req.url).origin;
 // and a copy of that text that was cut short can end inside the address.
 const MAIL_SENDER = /(送信元: |メール返信 \()[^\s@]+(?:@\S*|(?![\s\S]))/g;
 
+function withoutSender(key: string, value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  // A column of stored JSON is answered as text as well, where a line break is an escape and would not end the address.
+  const stored: unknown = key.endsWith('_json') ? safeJsonParse(value, undefined) : undefined;
+  if (stored !== undefined) return JSON.stringify(stored, withoutSender);
+  return value.replace(MAIL_SENDER, (_line, lead: string) => (lead === '送信元: ' ? '' : 'メール返信:'));
+}
+
 /** The answer for a link: the same one, without the address of whoever mailed an issue or a comment in. */
 export async function linkAnswer(c: CloudContext, response: Response): Promise<Response> {
   if (!c.get('currentUser')?.link || !response.headers.get('Content-Type')?.startsWith('application/json')) return response;
-  const data: unknown = JSON.parse(await response.text(), (_, value: unknown) =>
-    typeof value === 'string' ? value.replace(MAIL_SENDER, (_line, lead: string) => (lead === '送信元: ' ? '' : 'メール返信:')) : value
-  );
-  return new Response(JSON.stringify(data), response);
+  return new Response(JSON.stringify(JSON.parse(await response.text(), withoutSender)), response);
 }
 
 /**

@@ -85,12 +85,13 @@ describe('the checklist section of an issue', () => {
     check(2);
     await tick();
     assert.deepEqual(
-      sent.map((s) => s.path),
-      ['/api/issues/TASK-1/checklist-items/1']
+      sent.map((s) => [s.path, s.body]),
+      [['/api/issues/TASK-1/checklist-items/1', { checked: true }]]
     );
 
     await sent[0].answer(lists([item(1, 1), item(2)], [item(3)]));
     assert.equal($('#cl-check-2').checked, true);
+    assert.deepEqual([sent[1].path, sent[1].body], ['/api/issues/TASK-1/checklist-items/2', { checked: true }]);
     await sent[1].answer(lists([item(1, 1), item(2, 1)], [item(3)]));
     assert.deepEqual([$('#cl-check-1').checked, $('#cl-check-2').checked], [true, true]);
     assert.equal(window.document.activeElement, $('#cl-check-2'));
@@ -136,12 +137,17 @@ describe('the checklist section of an issue', () => {
     $('#cl-add-form [data-cl-cancel]').click();
   });
 
-  it('saves a field put back to its first value after an earlier save of the same form changed it', async () => {
+  /** Opens item 1, rewrites its content and submits. The save is on its way. */
+  const rewriteItem = async () => {
     mount(lists([item(1)]));
     $('[data-cl-item-edit="1"]').click();
     $('#cl-item-edit-1 [name="content"]').value = '書き換え';
     submit($('#cl-item-edit-1'));
     await tick();
+  };
+
+  it('saves a field put back to its first value after an earlier save of the same form changed it', async () => {
+    await rewriteItem();
     $('#cl-item-edit-1 [name="content"]').value = '項目1';
     await sent[0].answer(lists([{ ...item(1), content: '書き換え' }]));
     submit($('#cl-item-edit-1'));
@@ -151,6 +157,21 @@ describe('the checklist section of an issue', () => {
       [{ content: '書き換え' }, { content: '項目1' }]
     );
     await sent[1].answer(lists([item(1)]));
+  });
+
+  it('compares a form opened again during a save with what it was opened with, not with what that save sent', async () => {
+    await rewriteItem();
+    $('#cl-item-edit-1 [data-cl-cancel]').click();
+    $('[data-cl-item-edit="1"]').click();
+    $('#cl-item-edit-1 [name="due_date"]').value = '2026-12-25';
+    await sent[0].answer(lists([{ ...item(1), content: '書き換え' }]));
+    submit($('#cl-item-edit-1'));
+    await tick();
+    assert.deepEqual(
+      sent.map((request) => request.body),
+      [{ content: '書き換え' }, { due_date: '2026-12-25' }]
+    );
+    await sent[1].answer(lists([{ ...item(1), content: '書き換え', due_date: '2026-12-25' }]));
   });
 
   it('sends a time with its date, which another change may have cleared since the form was opened', async () => {

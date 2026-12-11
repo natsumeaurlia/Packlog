@@ -293,7 +293,7 @@ export function mountIssueChecklists(
           section.editing = null;
           section.editInitial = null;
           section.editToken += 1;
-        } else if (sent && section.editInitial?.id === sent.id) {
+        } else if (sent && section.editToken === editToken) {
           // The form stays open with what was typed meanwhile: its next save is compared with what this one stored.
           // A date stored empty took its time with it, also a time the form still shows.
           section.editInitial = sent.dueDate ? sent : { ...sent, dueTime: '' };

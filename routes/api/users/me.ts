@@ -1,21 +1,32 @@
 import { defineHandler } from 'void';
 import { recordAuditLog } from '#server/audit.ts';
-import { requireAuth, hashPassword, passwordPolicyError, requestSession, verifyPassword } from '#server/auth.ts';
+import { requireAuth, hashPassword, passwordPolicyError, requestSession } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, isValidHexColor, parseBody, nowSql } from '#server/http.ts';
-import type { RequestBody, UserRow } from '#server/types.ts';
+import { recheckPassword } from '#server/password-recheck.ts';
+import type { AuthUser, RequestBody, UserRow } from '#server/types.ts';
 
-/** The new password's hash, or the answer refusing it: a change needs the current password and must meet the policy. */
-async function newPasswordHash(db: D1Database, userId: number, body: RequestBody): Promise<{ hash: string } | { denied: Response }> {
+/**
+ * The new password's hash, or the answer refusing it: a change needs the current password and must meet the policy.
+ * The policy comes first, so a refused new password says nothing about whether the current one was right.
+ */
+async function newPasswordHash(
+  db: D1Database,
+  request: Request,
+  user: AuthUser,
+  body: RequestBody
+): Promise<{ hash: string } | { denied: Response }> {
   const current = String(body.current_password ?? '');
   if (!current) return { denied: error('現在のパスワードを入力してください', 400, 'CURRENT_PASSWORD_REQUIRED') };
-  const row = await db.prepare('SELECT password_hash FROM users WHERE id = ?').bind(userId).first<Pick<UserRow, 'password_hash'>>();
-  if (!(await verifyPassword(current, row?.password_hash))) {
-    return { denied: error('現在のパスワードが正しくありません', 400, 'INVALID_PASSWORD') };
-  }
   const password = String(body.password);
   const weak = await passwordPolicyError(db, password);
   if (weak) return { denied: weak };
+  const row = await db.prepare('SELECT password_hash FROM users WHERE id = ?').bind(user.id).first<Pick<UserRow, 'password_hash'>>();
+  const wrong = await recheckPassword(db, request, user, current, row?.password_hash, {
+    purpose: 'パスワード変更',
+    message: '現在のパスワードが正しくありません',
+  });
+  if (wrong) return { denied: wrong };
   return { hash: await hashPassword(password) };
 }
 
@@ -45,7 +56,7 @@ export const PATCH = defineHandler(async (c) => {
   const body = await parseBody(request);
   const updates: string[] = [];
   const params: (string | number)[] = [];
-  const passwordChange = body.password === undefined ? null : await newPasswordHash(env.DB, user.id, body);
+  const passwordChange = body.password === undefined ? null : await newPasswordHash(env.DB, request, user, body);
   if (passwordChange && 'denied' in passwordChange) return passwordChange.denied;
   const profileChanges = await changedProfileFields(env.DB, user.id, body);
   if (body.name) {

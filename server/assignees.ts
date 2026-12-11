@@ -142,11 +142,15 @@ function orderWithPrimary<T>(items: T[], primaryId: number | null | undefined, g
 
 /** Reads the current assignees, reviewers, and ball holder for one issue in a single D1 batch. */
 export async function readCurrentIssuePeople(db: D1Database, issue: Pick<IssueRow, 'id' | 'assignee_id'>): Promise<CurrentIssuePeople> {
-  const [roleRes, ballRes] = await db.batch([
-    db.prepare('SELECT user_id, role FROM issue_assignees WHERE issue_id = ? ORDER BY rowid ASC').bind(issue.id),
-    db.prepare('SELECT user_id FROM issue_ball_holders WHERE issue_id = ?').bind(issue.id),
+  const q = orm(db);
+  const [roleRows, ballRows] = await q.batch([
+    q
+      .select({ user_id: issueAssignees.user_id, role: issueAssignees.role })
+      .from(issueAssignees)
+      .where(eq(issueAssignees.issue_id, issue.id))
+      .orderBy(sql`rowid ASC`),
+    q.select({ user_id: issueBallHolders.user_id }).from(issueBallHolders).where(eq(issueBallHolders.issue_id, issue.id)),
   ]);
-  const roleRows = roleRes.results as { user_id: number; role: IssueAssigneeRole }[];
   const rawAssignees = roleRows.filter((r) => r.role === 'assignee').map((r) => r.user_id);
   const assigneeIds =
     rawAssignees.length > 0
@@ -155,8 +159,7 @@ export async function readCurrentIssuePeople(db: D1Database, issue: Pick<IssueRo
         ? [issue.assignee_id]
         : [];
   const reviewerIds = roleRows.filter((r) => r.role === 'reviewer').map((r) => r.user_id);
-  const ballRow = ballRes.results[0] as { user_id: number | null } | undefined;
-  return { assigneeIds, reviewerIds, ballHolderId: ballRow?.user_id ?? null };
+  return { assigneeIds, reviewerIds, ballHolderId: ballRows[0]?.user_id ?? null };
 }
 
 /**

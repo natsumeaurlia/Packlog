@@ -1,9 +1,12 @@
+import { eq } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import { apiContext } from '#server/context.ts';
 import { deleteStoredFiles } from '#server/files.ts';
 import { error, isValidHexColor, json, parseBody, nowSql, safeJsonParse } from '#server/http.ts';
 import { deleteProjectSearchIndex } from '#server/jp-search.ts';
+import { orm } from '#server/orm.ts';
 import { requireProject, requireProjectAdmin } from '#server/projects.ts';
+import { projects } from '#server/schema.ts';
 import { isThemeId } from '#server/themes.ts';
 import type {
   CategoryRow,
@@ -73,9 +76,8 @@ export const PATCH = defineHandler(async (c) => {
   const { denied, project } = await requireProjectAdmin(c, 'NOT_FOUND');
   if (denied) return denied;
   const body = await parseBody(request);
-  const fields: string[] = [];
-  const vals: (string | number)[] = [];
-  for (const col of ['name', 'description', 'icon_color', 'theme']) {
+  const set: Partial<ProjectRow> = {};
+  for (const col of ['name', 'description', 'icon_color', 'theme'] as const) {
     if (body[col] !== undefined) {
       const val = String(body[col]).trim();
       if (col === 'icon_color' && !isValidHexColor(val)) {
@@ -84,27 +86,23 @@ export const PATCH = defineHandler(async (c) => {
       if (col === 'theme' && !isThemeId(val)) {
         return error(`テーマ ${val} はありません`, 400, 'INVALID_SETTING');
       }
-      fields.push(`${col} = ?`);
-      vals.push(col === 'icon_color' || col === 'theme' ? val : String(body[col]));
+      set[col] = col === 'icon_color' || col === 'theme' ? val : String(body[col]);
     }
   }
-  for (const col of ['chart_enabled', 'subtasking_enabled', 'wiki_enabled', 'files_enabled', 'git_enabled', 'archived']) {
-    if (body[col] !== undefined) {
-      fields.push(`${col} = ?`);
-      vals.push(body[col] ? 1 : 0);
-    }
+  for (const col of ['chart_enabled', 'subtasking_enabled', 'wiki_enabled', 'files_enabled', 'git_enabled', 'archived'] as const) {
+    if (body[col] !== undefined) set[col] = body[col] ? 1 : 0;
   }
-  let updated: ProjectRow | null;
-  if (fields.length > 0) {
-    fields.push('updated_at = ?');
-    vals.push(nowSql(), project.id);
-    const [, selRes] = await env.DB.batch([
-      env.DB.prepare(`UPDATE projects SET ${fields.join(', ')} WHERE id = ?`).bind(...vals),
-      env.DB.prepare('SELECT * FROM projects WHERE id = ?').bind(project.id),
+  let updated: ProjectRow | null = project;
+  if (Object.keys(set).length > 0) {
+    const db = orm(env.DB);
+    const [, [row = null]] = await db.batch([
+      db
+        .update(projects)
+        .set({ ...set, updated_at: nowSql() })
+        .where(eq(projects.id, project.id)),
+      db.select().from(projects).where(eq(projects.id, project.id)),
     ]);
-    updated = (selRes.results[0] as ProjectRow | undefined) ?? null;
-  } else {
-    updated = project;
+    updated = row;
   }
   return json({ project: updated });
 });
@@ -115,6 +113,6 @@ export const DELETE = defineHandler(async (c) => {
   if (denied) return denied;
   await deleteStoredFiles(env, 'project_id = ?', [project.id]);
   await deleteProjectSearchIndex(env.DB, project.id);
-  await env.DB.prepare('DELETE FROM projects WHERE id = ?').bind(project.id).run();
+  await orm(env.DB).delete(projects).where(eq(projects.id, project.id));
   return json({ ok: true });
 });

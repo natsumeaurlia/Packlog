@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import type { CloudContext } from 'void';
-import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
+import { apiNotFound, digitsParam } from '#server/context.ts';
 import { error, json, parseBody } from '#server/http.ts';
 import { orm } from '#server/orm.ts';
 import { projectFallback, requireProject } from '#server/projects.ts';
@@ -28,20 +28,19 @@ async function requireRuleMutation(c: CloudContext, id: string): Promise<Mutatio
 export const PATCH = defineHandler(async (c) => {
   const id = digitsParam(c, 'id');
   if (id === null) return projectFallback(c);
-  const { request, env } = apiContext(c);
   const { denied, user, project, ruleId } = await requireRuleMutation(c, id);
   if (denied) return denied;
 
-  const existing = await env.DB.prepare('SELECT * FROM recurring_issues WHERE id = ? AND project_id = ?')
+  const existing = await c.env.DB.prepare('SELECT * FROM recurring_issues WHERE id = ? AND project_id = ?')
     .bind(ruleId, project.id)
     .first<RecurringIssueRow>();
   if (!existing) return error('繰り返しタスクが見つかりません', 404, 'NOT_FOUND');
 
-  const body = await parseBody(request);
+  const body = await parseBody(c.req.raw);
   const parsed = parseRecurringInput(body, existing);
   if (parsed.error !== null) return error(parsed.error, 400);
 
-  const refError = await checkRecurringReferences(env.DB, project.id, parsed.input, existing);
+  const refError = await checkRecurringReferences(c.env.DB, project.id, parsed.input, existing);
   if (refError) return error(refError, 400);
 
   const v = parsed.input;
@@ -57,7 +56,7 @@ export const PATCH = defineHandler(async (c) => {
   const reactivated = existing.active === 0 && v.active === 1;
   const nextRunAt = scheduleChanged || reactivated ? computeNextRunAt(v, now) : existing.next_run_at;
 
-  await orm(env.DB)
+  await orm(c.env.DB)
     .update(recurringIssues)
     .set({
       name: v.name,
@@ -82,18 +81,17 @@ export const PATCH = defineHandler(async (c) => {
     })
     .where(ruleOf(project.id, ruleId));
 
-  const rule = await getRecurringRuleById(env.DB, project.id, ruleId);
+  const rule = await getRecurringRuleById(c.env.DB, project.id, ruleId);
   return json({ rule });
 });
 
 export const DELETE = defineHandler(async (c) => {
   const id = digitsParam(c, 'id');
   if (id === null) return projectFallback(c);
-  const { env } = apiContext(c);
   const { denied, project, ruleId } = await requireRuleMutation(c, id);
   if (denied) return denied;
 
-  const res = await orm(env.DB).delete(recurringIssues).where(ruleOf(project.id, ruleId));
+  const res = await orm(c.env.DB).delete(recurringIssues).where(ruleOf(project.id, ruleId));
   if (!res.meta.changes) return error('繰り返しタスクが見つかりません', 404, 'NOT_FOUND');
   return json({ ok: true });
 });

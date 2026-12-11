@@ -1,8 +1,11 @@
+import { eq } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import { callCloudflareOrExternalLLM, handleLlmFailure, spendAiRequest } from '#server/ai.ts';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
+import { orm } from '#server/orm.ts';
+import { orgSettings } from '#server/schema.ts';
 import type { OrgSettingsRow } from '#server/types.ts';
 
 const TARGET_LABELS: Partial<Record<string, string>> = {
@@ -26,10 +29,11 @@ export const POST = defineHandler(async (c) => {
   const spent = await spendAiRequest(env.DB, user.id);
   if (spent) return spent;
 
-  const org = await env.DB.prepare('SELECT * FROM org_settings WHERE id = 1').first<OrgSettingsRow>();
+  // The schema types ai_provider as any text; the row type narrows it, as the raw read's type argument did.
+  const org = (await orm(env.DB).select().from(orgSettings).where(eq(orgSettings.id, 1)).get()) as OrgSettingsRow | undefined;
   const llm = await callCloudflareOrExternalLLM(
     env,
-    org,
+    org ?? null,
     `あなたはプロジェクト管理AIアシスタントです。入力された${targetLabel}を読みやすく丁寧で抜け漏れのない日本語に推敲し、改善案の本文のみを返してください。`,
     text
   );

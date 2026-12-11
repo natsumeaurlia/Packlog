@@ -204,6 +204,7 @@ export const GET = defineHandler(async (c) => {
       email: u.email,
       role: u.role === 'guest' ? 'guest' : 'member',
       project_role: u.project_role!,
+      ...(u.role === 'guest' ? { space_guest: true } : {}),
     }));
   const bundleSpaceAdmins: Omit<BundleUser, 'project_role' | 'space_admin'>[] = users.results
     .filter((u) => u.project_role === null && eligibleParticipantIds.has(u.id))

@@ -644,6 +644,8 @@ describe('project JSON export and import', () => {
       );
     const [leaving, offAdmin, onAdmin] = [addPerson('leaving', 'member'), addPerson('off', 'admin', 'suspended'), addPerson('on', 'admin')];
     sqlite.prepare("INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'guest')").run(task.id, leaving);
+    const spaceGuest = addPerson('spaceguest', 'guest');
+    sqlite.prepare("INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')").run(task.id, spaceGuest);
     const issue1 = one<{ id: number }>(sqlite, "SELECT id FROM issues WHERE issue_key = 'TASK-1'");
     for (const id of [offAdmin, onAdmin]) sqlite.prepare('INSERT INTO issue_watchers (issue_id, user_id) VALUES (?, ?)').run(issue1.id, id);
 
@@ -657,7 +659,23 @@ describe('project JSON export and import', () => {
     const asAdmin = (await app.request('/api/projects/TASK/export/json', { headers: as('admin') })).data;
     DB.prepare = prepare;
     const refsOf = (list: { ref: string }[] = []) => list.map((u) => u.ref);
-    assert.equal(asAdmin.users.find((u: { ref: string }) => u.ref === String(leaving)).project_role, 'guest');
+    const exported = (id: number) => asAdmin.users.find((u: { ref: string }) => u.ref === String(id));
+    assert.equal(exported(leaving).project_role, 'guest');
+    // Only a guest of the space is marked as one: a guest of the project alone is not.
+    assert.deepEqual(
+      [exported(spaceGuest), 'space_guest' in exported(leaving)],
+      [
+        {
+          ref: String(spaceGuest),
+          name: 'spaceguest',
+          email: 'spaceguest@example.com',
+          role: 'guest',
+          project_role: 'member',
+          space_guest: true,
+        },
+        false,
+      ]
+    );
     // A suspended space admin outside the project is listed for a space admin, as the user list does, and for nobody else.
     assert.deepEqual(refsOf(asAdmin.space_admins), [String(offAdmin), String(onAdmin)]);
     const asMember = (await app.request('/api/projects/TASK/export/json', { headers: as('suzuki') })).data;
@@ -1300,11 +1318,16 @@ describe('project JSON export and import', () => {
           return DB.batch(stmts);
         },
       } as unknown as D1Database;
+      const routeApp = createRouteApp({ DB: wrapped, APP_URL: 'http://localhost:8787' } as unknown as Env, {
+        '/api/migration/json/import': jsonImportRoute,
+      });
+      let request: Promise<unknown> = Promise.resolve();
       return {
-        app: createRouteApp({ DB: wrapped, APP_URL: 'http://localhost:8787' } as unknown as Env, {
-          '/api/migration/json/import': jsonImportRoute,
-        }),
-        paused,
+        app: { request: (...args: Parameters<typeof routeApp.request>) => (request = routeApp.request(...args)) },
+        // Fails at once, not by the test timeout, when the import ends without reaching its write batch.
+        get paused() {
+          return Promise.race([paused, request.then(() => assert.fail('the import ended before its write batch'))]);
+        },
         releaseWrite,
       };
     };
@@ -1698,7 +1721,9 @@ describe('project JSON export and import', () => {
     const crossGuestBundle = {
       format: 'tasklog-export-v1',
       project: { project_key: 'CGUEST', name: 'Cross Guest Cap' },
-      users: [{ ref: 'ag', name: '移動メンバー', email: 'guest-at-source@example.com', role: 'guest', project_role: 'member' }],
+      users: [
+        { ref: 'ag', name: '移動メンバー', email: 'guest-at-source@example.com', role: 'guest', project_role: 'member', space_guest: true },
+      ],
       issues: [{ key_id: 1, summary: 'cguest issue', comments: [{ content: '秘密コメント', is_internal: 1 }] }],
       wikis: [{ name: 'SecretWiki', content: '秘密', is_internal: 1 }],
     };
@@ -1723,6 +1748,34 @@ describe('project JSON export and import', () => {
         (w: { name: string }) => w.name === 'SecretWiki'
       ),
       false
+    );
+    // The Backlog CLI lists project members with `role: 'guest'`, the role to invite a new account with, and no marker:
+    // an account that is already a member stays a member of the project, and so does the invited one, as on main.
+    const cliShaped = await app.request('/api/migration/json/import', {
+      method: 'POST',
+      headers: as('admin'),
+      body: {
+        format: 'tasklog-export-v1',
+        project: { project_key: 'CLISHAPE', name: 'CLI Shape' },
+        users: [
+          { ref: 'here', name: '移動メンバー', email: 'guest-at-source@example.com', role: 'guest', project_role: 'member' },
+          { ref: 'new', name: '新規', email: 'cli-shape-new@example.com', role: 'guest', project_role: 'member' },
+        ],
+      },
+    });
+    assert.equal(cliShaped.status, 201, JSON.stringify(cliShaped.data));
+    const cliMembers = sqlite
+      .prepare(
+        `SELECT u.email, u.role AS account, pm.role FROM project_members pm JOIN users u ON u.id = pm.user_id
+          WHERE pm.project_id = ? AND u.user_id != 'admin' ORDER BY u.email`
+      )
+      .all(cliShaped.data.project.id) as { email: string; account: string; role: string }[];
+    assert.deepEqual(
+      cliMembers.map((m) => [m.email, m.account, m.role]),
+      [
+        ['cli-shape-new@example.com', 'guest', 'member'],
+        ['guest-at-source@example.com', 'member', 'member'],
+      ]
     );
     const crossEcho = await app.request('/api/migration/json/import', {
       method: 'POST',
@@ -1907,7 +1960,9 @@ describe('project JSON export and import', () => {
       body: {
         ...crossGuestBundle,
         project: { project_key: 'DLG_MOVED', name: 'Dialog Target Moved' },
-        users: [{ ref: 'ag', name: '移動メンバー', email: 'unused-now@example.com', role: 'guest', project_role: 'member' }],
+        users: [
+          { ref: 'ag', name: '移動メンバー', email: 'unused-now@example.com', role: 'guest', project_role: 'member', space_guest: true },
+        ],
         user_links: untouchedLinks.userLinks,
         expected_user_links: untouchedLinks.expectedUserLinks,
       },
@@ -1945,7 +2000,9 @@ describe('project JSON export and import', () => {
       body: {
         ...crossGuestBundle,
         project: { project_key: 'CGUEST_RTRY', name: 'Echo Retry Keeps Guest Cap' },
-        users: [{ ref: 'ag', name: '再試行ゲスト', email: 'echo-retry@example.com', role: 'guest', project_role: 'member' }],
+        users: [
+          { ref: 'ag', name: '再試行ゲスト', email: 'echo-retry@example.com', role: 'guest', project_role: 'member', space_guest: true },
+        ],
         user_links: { ag: echoRetryId },
       },
     });
@@ -1989,7 +2046,7 @@ describe('project JSON export and import', () => {
       body: {
         ...crossGuestBundle,
         project: { project_key: 'CGUEST_OVR', name: 'Override Retry Keeps Member' },
-        users: [{ ref: 'ag', name: '別人', email: 'ov-source@example.com', role: 'guest', project_role: 'member' }],
+        users: [{ ref: 'ag', name: '別人', email: 'ov-source@example.com', role: 'guest', project_role: 'member', space_guest: true }],
         user_links: { ag: ovRetryId },
       },
     });
@@ -2047,7 +2104,7 @@ describe('project JSON export and import', () => {
       body: {
         ...crossGuestBundle,
         project: { project_key: 'CGUEST_PRE_OV', name: 'Pre-Preflight Override' },
-        users: [{ ref: 'ag', name: '別人', email: 'pre-ov-source@example.com', role: 'guest', project_role: 'member' }],
+        users: [{ ref: 'ag', name: '別人', email: 'pre-ov-source@example.com', role: 'guest', project_role: 'member', space_guest: true }],
         user_links: { ag: preOvId },
         expected_user_links: {},
         override_user_links: ['ag'],
@@ -2079,7 +2136,7 @@ describe('project JSON export and import', () => {
       body: {
         ...crossGuestBundle,
         project: { project_key: 'MISSING_OVR', name: 'Missing Override Target' },
-        users: [{ ref: 'ag', name: '削除済み', email: 'vanish-pre@example.com', role: 'guest', project_role: 'member' }],
+        users: [{ ref: 'ag', name: '削除済み', email: 'vanish-pre@example.com', role: 'guest', project_role: 'member', space_guest: true }],
         user_links: { ag: vanishPreflightId },
         override_user_links: ['ag'],
       },

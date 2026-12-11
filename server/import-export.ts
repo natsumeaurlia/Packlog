@@ -23,6 +23,8 @@ export interface BundleUser {
   space_admin?: boolean;
   /** True when listed in `authors` only: named for what they wrote, with nothing said of their place in the project. */
   author_only?: boolean;
+  /** True when a Tasklog export says they were a guest of its space. */
+  space_guest?: boolean;
 }
 
 export interface ImportBundleResult {
@@ -54,8 +56,9 @@ function effectiveProjectRole(role: BundleUser['project_role']): UserRole | 'non
 
 function effectiveImportedRole(u: BundleUser, explicitLink: boolean): UserRole | 'none' {
   const role = effectiveProjectRole(u.project_role);
-  // Preserve guest restriction when restoring a source space guest via email match unless explicitly overridden.
-  if (!explicitLink && u.role === 'guest' && role !== 'none') return 'guest';
+  // A guest of the exporting space stays a guest of the project when linked by email, unless a link was picked for them.
+  // `role: 'guest'` alone does not say so: the Backlog CLI sets it on project members, as the role to invite them with.
+  if (!explicitLink && u.space_guest && role !== 'none') return 'guest';
   return role;
 }
 
@@ -137,6 +140,7 @@ export function parseBundleUsers(raw: unknown, rawAuthors?: unknown, rawSpaceAdm
       project_role: projectRole,
       ...(isSpaceAdmin ? { space_admin: true } : {}),
       ...(source === 'authors' ? { author_only: true } : {}),
+      ...(u.space_guest === true ? { space_guest: true } : {}),
     };
     const effRole = effectiveProjectRole(entry.project_role);
     if (source === 'users' && u.space_admin === true && effRole !== 'none') {

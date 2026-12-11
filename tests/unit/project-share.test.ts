@@ -284,7 +284,7 @@ describe('project share links', () => {
       inbox.deliver({
         from,
         to,
-        raw: [`From: ${from}`, `To: ${to}`, `Subject: ${subject}`, 'Content-Type: text/plain; charset=utf-8', '', 'printer jam', ''].join(
+        raw: [`From: ${from}`, `To: ${to}`, `Subject: ${subject}`, 'Content-Type: text/plain; charset=utf-8', '', 'printer-jam', ''].join(
           '\r\n'
         ),
       });
@@ -295,8 +295,9 @@ describe('project share links', () => {
     await send(SATO, `Re: ${mailed.issue_key}`);
     await send(LONG, 'from a long address');
     const long = newest().issue_key;
+    await send(LONG, `Re: ${long}`);
     // Both lines in one text, as when a reply is pasted under the description.
-    const edited = `Triage first.\n\n${mailed.description}\n\nメール返信 (${SATO}): seen`;
+    const edited = `Triaged.\n\n${mailed.description}\n\nメール返信 (${SATO}): seen`;
     assert.equal((await w.adminCall('PATCH', `/api/issues/${mailed.issue_key}`, { description: edited })).status, 200);
     w.sqlite.prepare("UPDATE project_members SET role = 'guest' WHERE user_id = ?").run(userIdOf(w.sqlite, 'suzuki'));
 
@@ -305,7 +306,7 @@ describe('project share links', () => {
     const detail = `/api/issues/${mailed.issue_key}`;
     const search = `/api/projects/TASK/issues?keyword=${encodeURIComponent(SATO)}`;
     const leaking: string[] = [];
-    for (const url of [...Object.values(viewPaths(ids)), detail, search]) {
+    for (const url of [...Object.values(viewPaths(ids)), detail, `/api/issues/${long}`, search]) {
       const res = await view.call('GET', url);
       assert.equal(res.status, 200, url);
       const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
@@ -314,16 +315,16 @@ describe('project share links', () => {
     assert.deepEqual(leaking, []);
 
     const [linked, member] = [(await view.call('GET', detail)).data, (await guest(detail)).data];
-    const shown = 'Triage first.\n\n\n\nprinter jam\n\nメール返信: seen';
+    const shown = 'Triaged.\n\n\n\nprinter-jam\n\nメール返信: seen';
     const replies = (data: { comments: { content: string }[] }) =>
-      data.comments.map((cm) => cm.content).filter((text) => text.includes('printer jam'));
+      data.comments.map((cm) => cm.content).filter((text) => text.includes('printer-jam'));
     assert.deepEqual(
       [linked.issue.description, replies(linked), member.issue.description, replies(member)],
-      [shown, ['メール返信:\n\nprinter jam'], edited, [`メール返信 (${SATO}):\n\nprinter jam`]]
+      [shown, ['メール返信:\n\nprinter-jam'], edited, [`メール返信 (${SATO}):\n\nprinter-jam`]]
     );
     const log = (data: { comments: { change_log: { field: string; old: string; new: string }[] }[] }) =>
       data.comments.flatMap((cm) => cm.change_log).find((change) => change.field === 'description');
-    assert.deepEqual(log(linked), { ...log(member), old: '\n\nprinter jam', new: shown });
+    assert.deepEqual(log(linked), { ...log(member), old: '\n\nprinter-jam', new: shown });
     assert.equal(log(member)?.old, mailed.description);
     // The same columns are answered as stored text too, which has to stay the JSON of what was parsed from it.
     for (const cm of linked.comments) assert.deepEqual(JSON.parse(cm.change_log_json), cm.change_log);
@@ -337,7 +338,7 @@ describe('project share links', () => {
       (await who(`/api/projects/TASK/issues?keyword=${encodeURIComponent(keyword)}`)).data.issues.map((issue) => issue.issue_key);
     const asLink = (url: string) => view.call('GET', url);
     assert.deepEqual(
-      [await found(asLink, SATO), await found(guest, SATO), await found(asLink, 'mailed in'), await found(asLink, 'printer jam')],
+      [await found(asLink, SATO), await found(guest, SATO), await found(asLink, 'mailed in'), await found(asLink, 'printer-jam')],
       [[], [mailed.issue_key], [mailed.issue_key], []]
     );
     // A keyword of signs alone is matched by LIKE for everyone, so this is the same query with and without the link.
@@ -358,10 +359,11 @@ describe('project share links', () => {
         ])
     );
     assert.deepEqual(copies, {
-      [`${mailed.issue_key} 1`]: ['\n\nprinter jam', undefined],
-      [`${mailed.issue_key} 3`]: ['メール返信:\n\nprinter jam', undefined],
-      [`${mailed.issue_key} 2`]: ['', '\n\nprinter jam'],
+      [`${mailed.issue_key} 1`]: ['\n\nprinter-jam', undefined],
+      [`${mailed.issue_key} 3`]: ['メール返信:\n\nprinter-jam', undefined],
+      [`${mailed.issue_key} 2`]: ['', '\n\nprinter-jam'],
       [`${long} 1`]: ['', undefined],
+      [`${long} 3`]: ['メール返信:', undefined],
     });
   });
 
@@ -459,7 +461,7 @@ describe('project share links', () => {
       `[f](${other}${path}) ${other}${path} [f](//other.example${path})`,
       `[f](${other}/?to="${path}") [f](${other}/?to=(${path})) [f](${other}/?to=](${path}))`,
       `[f](${other}/ "${path}")`,
-      `[f](${path}-history) [f](${path}.png) [f](${path}/x) [f](/api/attachments/0${f.lookalike}/download)`,
+      `[f](${path}-history) [f](${path}.png) [f](${path}/x) [f](/x${path}) [f](/api/attachments/0${f.lookalike}/download)`,
       `${path} \`![f](${path})\``,
       `<img src="${path}"> <a href="${path}">f</a>`,
       '```\n' + pic(f.lookalike) + '\n```',

@@ -7,7 +7,6 @@ import {
   openModal,
   avatarHtml,
   ICONS,
-  formatDateShort,
   formatDateWithTime,
   isOverdue,
   flameIconHtml,
@@ -29,10 +28,6 @@ function diffDays(a: Date, b: Date): number {
 }
 function addDaysDate(dt: Date, n: number): Date {
   return new Date(dt.getTime() + n * 86400000);
-}
-function formatItemDate(dt: Date, time: unknown): string {
-  const day = formatDateShort(formatYmd(dt));
-  return time ? `${day} ${String(time)}` : day;
 }
 function hexToSoftBg(hex: string | null | undefined, alpha = 0.42): string {
   if (!hex || !hex.startsWith('#') || (hex.length !== 7 && hex.length !== 4)) return `rgba(62,99,221,${alpha})`;
@@ -362,8 +357,8 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
           let itemBarHtml = '';
           if (itemStart && itemEnd) {
             const box = barBox(itemStart, itemEnd);
-            const startText = item.start_date ? formatItemDate(itemStart, item.start_time) : '未設定';
-            const dueText = item.due_date ? formatItemDate(itemEnd, item.due_time) : '未設定';
+            const startText = item.start_date ? formatDateWithTime(formatYmd(itemStart), item.start_time) : '未設定';
+            const dueText = item.due_date ? formatDateWithTime(formatYmd(itemEnd), item.due_time) : '未設定';
             const period = `${startText} 〜 ${dueText}`;
             itemBarHtml = `
               <div class="gantt-bar gantt-item-bar${done ? ' is-done' : ''}"

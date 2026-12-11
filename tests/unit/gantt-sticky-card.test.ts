@@ -505,7 +505,7 @@ describe('Gantt view markup and row click behavior', () => {
     let holdNextPatch = false;
 
     const fakeFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const url = String(input);
+      const url = input as string;
       if (url.startsWith('/api/gantt')) {
         ganttUrls.push(url);
         const withItems = url.includes('checklistItems=true');
@@ -525,7 +525,7 @@ describe('Gantt view markup and row click behavior', () => {
         });
       }
       if (init?.method === 'PATCH') {
-        const body = JSON.parse(String(init.body));
+        const body = JSON.parse(init.body as string);
         patchCalls.push({ url, body });
         if (holdNextPatch) {
           holdNextPatch = false;

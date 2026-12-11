@@ -4,8 +4,31 @@
 // one (see DEFAULT_DEPENDS_ON_DB_AGE in tests/unit/schema-parity.test.ts).
 import { sql } from 'drizzle-orm';
 import { integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import type { NotificationMode, RecentlyViewedRow, SessionRow, ShareApprovalStatus, UserRole, UserStatus } from './types.ts';
 
 const now = sql`(datetime('now'))`;
+
+export const users = sqliteTable('users', {
+  id: integer().primaryKey({ autoIncrement: true }),
+  user_id: text().notNull(),
+  email: text().notNull(),
+  name: text().notNull(),
+  password_hash: text().notNull(),
+  role: text().$type<UserRole>().notNull().default('member'),
+  avatar_color: text().notNull(),
+  avatar_url: text().default(''),
+  created_at: text().notNull().default(now),
+  updated_at: text().notNull().default(now),
+  email_notifications: integer().notNull().default(1),
+  status: text().$type<UserStatus>().notNull().default('active'),
+  invite_token_hash: text(),
+  invite_expires_at: text(),
+  mfa_secret: text(),
+  mfa_enabled_at: text(),
+  mfa_recovery_json: text(),
+  mfa_last_counter: integer(),
+  email_verified: integer().notNull().default(1),
+});
 
 export const aiPrompts = sqliteTable('ai_prompts', {
   id: integer().primaryKey({ autoIncrement: true }),
@@ -39,6 +62,15 @@ export const auditLogs = sqliteTable('audit_logs', {
   created_at: text().notNull().default(now),
   user_agent: text().notNull().default(''),
   location: text().notNull().default(''),
+});
+
+export const mfaChallenges = sqliteTable('mfa_challenges', {
+  id: integer().primaryKey({ autoIncrement: true }),
+  token_hash: text().notNull(),
+  user_id: integer().notNull(),
+  failed_attempts: integer().notNull().default(0),
+  expires_at: text().notNull(),
+  created_at: text().notNull(),
 });
 
 export const notifications = sqliteTable('notifications', {
@@ -95,6 +127,32 @@ export const orgSettings = sqliteTable('org_settings', {
   sso_issuer: text().default(''),
 });
 
+export const passwordResetTokens = sqliteTable('password_reset_tokens', {
+  id: integer().primaryKey({ autoIncrement: true }),
+  token_hash: text().notNull(),
+  user_id: integer().notNull(),
+  expires_at: text().notNull(),
+  created_at: text().notNull(),
+});
+
+export const rateLimits = sqliteTable('rate_limits', {
+  // SQLite stores NULL in a TEXT primary key that has no NOT NULL.
+  bucket_key: text().$type<string | null>().primaryKey(),
+  count: integer().notNull().default(0),
+  reset_at: text().notNull(),
+});
+
+export const recentlyViewed = sqliteTable(
+  'recently_viewed',
+  {
+    user_id: integer().notNull(),
+    target_type: text().$type<RecentlyViewedRow['target_type']>().notNull(),
+    target_id: integer().notNull(),
+    viewed_at: text().notNull().default(now),
+  },
+  (t) => [primaryKey({ columns: [t.user_id, t.target_type, t.target_id] })]
+);
+
 export const savedFilters = sqliteTable('saved_filters', {
   id: integer().primaryKey({ autoIncrement: true }),
   user_id: integer().notNull(),
@@ -102,6 +160,24 @@ export const savedFilters = sqliteTable('saved_filters', {
   name: text().notNull(),
   query_json: text().notNull().default('{}'),
   created_at: text().notNull().default(now),
+});
+
+export const sessions = sqliteTable('sessions', {
+  id: integer().primaryKey({ autoIncrement: true }),
+  token_hash: text().notNull(),
+  user_id: integer().notNull(),
+  expires_at: text().notNull(),
+  created_at: text().notNull().default(now),
+  auth_method: text().$type<SessionRow['auth_method']>().notNull().default('password'),
+});
+
+export const spaceSettings = sqliteTable('space_settings', {
+  id: integer().primaryKey(),
+  space_name: text().notNull().default('Tasklog Space'),
+  theme: text().notNull(),
+  allow_signup: integer().notNull().default(1),
+  github_default_token: text().default(''),
+  updated_at: text().notNull().default(now),
 });
 
 export const stars = sqliteTable('stars', {
@@ -127,6 +203,12 @@ export const teamMembers = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.team_id, t.user_id] })]
 );
+
+export const userNotificationPrefs = sqliteTable('user_notification_prefs', {
+  user_id: integer().primaryKey(),
+  mode: text().$type<NotificationMode>().notNull().default('all'),
+  updated_at: text().notNull().default(now),
+});
 
 export const projects = sqliteTable('projects', {
   id: integer().primaryKey({ autoIncrement: true }),
@@ -156,6 +238,22 @@ export const activities = sqliteTable('activities', {
   comment_id: integer(),
   content_json: text().default('{}'),
   created_by: integer(),
+  created_at: text().notNull().default(now),
+});
+
+export const attachments = sqliteTable('attachments', {
+  id: integer().primaryKey({ autoIncrement: true }),
+  project_id: integer().notNull(),
+  issue_id: integer(),
+  wiki_id: integer(),
+  folder_path: text().default('/'),
+  is_shared_file: integer().notNull().default(0),
+  is_folder: integer().notNull().default(0),
+  filename: text().notNull(),
+  content_type: text().default('application/octet-stream'),
+  size_bytes: integer().notNull().default(0),
+  r2_key: text().default(''),
+  uploaded_by: integer(),
   created_at: text().notNull().default(now),
 });
 
@@ -191,6 +289,15 @@ export const fileShareLinks = sqliteTable('file_share_links', {
   created_at: text().notNull().default(now),
 });
 
+export const fileShareLinkItems = sqliteTable(
+  'file_share_link_items',
+  {
+    link_id: integer().notNull(),
+    attachment_id: integer().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.link_id, t.attachment_id] })]
+);
+
 export const githubRepos = sqliteTable('github_repos', {
   id: integer().primaryKey({ autoIncrement: true }),
   project_id: integer().notNull(),
@@ -220,6 +327,16 @@ export const githubEvents = sqliteTable('github_events', {
   linked_issue_keys_json: text().default('[]'),
   created_at: text().notNull().default(now),
 });
+
+export const githubEventIssues = sqliteTable(
+  'github_event_issues',
+  {
+    project_id: integer().notNull(),
+    issue_key: text().notNull(),
+    event_id: integer().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.project_id, t.issue_key, t.event_id] })]
+);
 
 export const issueTemplates = sqliteTable('issue_templates', {
   id: integer().primaryKey({ autoIncrement: true }),
@@ -321,6 +438,18 @@ export const recurringIssues = sqliteTable('recurring_issues', {
   updated_by: integer(),
 });
 
+export const searchIndexMeta = sqliteTable('search_index_meta', {
+  id: integer().primaryKey({ autoIncrement: true }),
+  entity_type: text().notNull(),
+  entity_id: integer().notNull(),
+  project_id: integer().notNull(),
+  entity_key: text().notNull().default(''),
+  title: text().notNull(),
+  snippet_source: text().notNull().default(''),
+  is_internal: integer().notNull().default(0),
+  updated_at: text().notNull(),
+});
+
 export const wikis = sqliteTable('wikis', {
   id: integer().primaryKey({ autoIncrement: true }),
   project_id: integer().notNull(),
@@ -333,6 +462,16 @@ export const wikis = sqliteTable('wikis', {
   created_at: text().notNull().default(now),
   updated_at: text().notNull().default(now),
   is_internal: integer().notNull().default(0),
+});
+
+export const wikiRevisions = sqliteTable('wiki_revisions', {
+  id: integer().primaryKey({ autoIncrement: true }),
+  wiki_id: integer().notNull(),
+  version: integer().notNull(),
+  name: text().notNull(),
+  content: text().default(''),
+  updated_by: integer(),
+  created_at: text().notNull().default(now),
 });
 
 export const issues = sqliteTable('issues', {
@@ -392,12 +531,38 @@ export const issueComments = sqliteTable('issue_comments', {
   guest_author_name: text().notNull().default(''),
 });
 
+export const issueNotificationMutes = sqliteTable(
+  'issue_notification_mutes',
+  {
+    issue_id: integer().notNull(),
+    user_id: integer().notNull(),
+    created_at: text().notNull().default(now),
+  },
+  (t) => [primaryKey({ columns: [t.issue_id, t.user_id] })]
+);
+
 export const issueRelations = sqliteTable('issue_relations', {
   id: integer().primaryKey({ autoIncrement: true }),
   issue_id: integer().notNull(),
   related_issue_id: integer().notNull(),
   relation_type: text().notNull().default('relates'),
   created_at: text().notNull().default(now),
+});
+
+export const issueShareLinks = sqliteTable('issue_share_links', {
+  id: integer().primaryKey({ autoIncrement: true }),
+  issue_id: integer().notNull(),
+  token_hash: text().notNull(),
+  enabled: integer().notNull().default(1),
+  allow_comments: integer().notNull().default(1),
+  allow_approval: integer().notNull().default(1),
+  approval_status: text().$type<ShareApprovalStatus>().notNull().default('pending'),
+  approved_by_name: text().notNull().default(''),
+  approved_at: text(),
+  approval_note: text().notNull().default(''),
+  created_by: integer(),
+  created_at: text().notNull().default(now),
+  updated_at: text().notNull().default(now),
 });
 
 export const issueWatchers = sqliteTable(

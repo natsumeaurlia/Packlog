@@ -579,7 +579,9 @@ export async function applyIssueUpdate(
   if (categories) {
     // Keep category in its usual field order: after text fields, status, and issue type.
     const at = pendingChanges.filter((ch) => FIELDS_BEFORE_CATEGORY.has(ch.field)).length;
-    changeLog.splice(at, 0, categoryChangeLog(categories, resolveFk));
+    const entry = categoryChangeLog(categories, resolveFk);
+    // Naming again the category an old Worker left without a primary changes no name, so it gets no entry.
+    if (entry.old !== entry.new) changeLog.splice(at, 0, entry);
   }
 
   const now = nextUpdatedAt(issue.updated_at);

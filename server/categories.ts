@@ -132,7 +132,7 @@ export function attachCategories<T extends { id: number; categories_json?: strin
   });
 }
 
-/** What `body` changes of the issue's categories: null when it names none or names the ones the issue has, in the same order of the primary. */
+/** What `body` changes of the issue's categories: null when it names none, or names the ones the issue has with the primary it has. */
 export async function readCategoryChange(
   db: D1Database,
   issue: { id: number; category_id: number | null },
@@ -144,7 +144,8 @@ export async function readCategoryChange(
   if (next === undefined) return { error: null, change: null };
   const { results } = await categoryHydrationStatement(db, JSON.stringify([issue.id])).all<CategoryHydrationRow>();
   const current = attachCategories([issue], results)[0].category_ids;
-  const same = current[0] === next[0] && current.length === next.length && current.every((id) => next.includes(id));
+  // The stored primary, not the first of the list: after an old Worker cleared it, the list starts with another category.
+  const same = (issue.category_id ?? undefined) === next[0] && current.length === next.length && current.every((id) => next.includes(id));
   return { error: null, change: same ? null : { current, next, added: next.filter((id) => !current.includes(id)) } };
 }
 

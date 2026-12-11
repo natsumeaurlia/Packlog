@@ -283,6 +283,15 @@ describe('multiple categories per issue', () => {
       // The others stay when the primary of several is cleared.
       assert.deepEqual(await afterOldWorker([catA, catC], null), [catC]);
     }
+    // Naming the category that is left makes it the primary again. The list reads the same, so the history gets no entry.
+    for (const body of [{ category_id: catC }, { category_ids: [catC] }]) {
+      const made = (await call('POST', '/api/projects/TASK/issues', { summary: '主を戻す', category_ids: [catA, catC] })).data.issue;
+      sqlite.prepare('UPDATE issues SET category_id = NULL WHERE id = ?').run(made.id);
+      const named = (await call('PATCH', `/api/issues/${made.issue_key}`, body)).data.issue;
+      const others = sqlite.prepare('SELECT category_id FROM issue_categories WHERE issue_id = ?').all(made.id);
+      const logs = sqlite.prepare('SELECT change_log_json FROM issue_comments WHERE issue_id = ?').all(made.id);
+      assert.deepEqual([named.category_id, named.category_ids, others, logs], [catC, [catC], [], []]);
+    }
 
     // 2. JSON import rejects unknown category_refs with 400 before creating users or projects.
     const usersBefore = (sqlite.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;

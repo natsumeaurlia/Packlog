@@ -124,7 +124,7 @@ describe('multiple categories per issue', () => {
   });
 
   it('promotes the next category when the primary category is deleted', async () => {
-    const { call, addCategory } = await workspace();
+    const { sqlite, call, addCategory } = await workspace();
     const [a, b, c] = [await addCategory('A主分類'), await addCategory('B副分類'), await addCategory('C副分類')];
     const both = await call('POST', '/api/projects/TASK/issues', { summary: '両方', category_ids: [a, b, c] });
     const onlyA = await call('POST', '/api/projects/TASK/issues', { summary: 'Aのみ', category_ids: [a] });
@@ -143,6 +143,13 @@ describe('multiple categories per issue', () => {
     const onlyAAfter = (await call('GET', `/api/issues/${onlyA.data.issue.issue_key}`)).data.issue;
     assert.deepEqual([bothAfter.category_id, bothAfter.category_ids], [b, [b]]);
     assert.deepEqual([onlyAAfter.category_id, onlyAAfter.category_ids], [null, []]);
+
+    const indexed = sqlite.prepare("SELECT updated_at FROM search_index_meta WHERE entity_type = 'issue' AND entity_id = ?");
+    assert.ok(bothAfter.updated_at > both.data.issue.updated_at && onlyAAfter.updated_at > onlyA.data.issue.updated_at);
+    assert.deepEqual(
+      [bothAfter, onlyAAfter].map((issue) => (indexed.get(issue.id) as Row).updated_at),
+      [bothAfter.updated_at, onlyAAfter.updated_at]
+    );
   });
 
   it('filters across project issues, search, gantt, and counts every category on project home', async () => {

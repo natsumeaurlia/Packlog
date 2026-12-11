@@ -146,30 +146,40 @@ export function categoryChangeLog({ current, next }: CategoryChange, nameOf: (ta
   return { field: 'category_id', label: 'カテゴリー', old: names(current), new: names(next) };
 }
 
-/** Promotes the next category when primary and advances `updated_at` on every issue losing `categoryId` before delete. */
-export function promoteNextCategoryStatement(
+const LOSES_CATEGORY = `project_id = ?2 AND (category_id = ?1 OR EXISTS (SELECT 1 FROM issue_categories ic WHERE ic.issue_id = issues.id AND ic.category_id = ?1))`;
+const LATER_UPDATED_AT = `CASE WHEN COALESCE(updated_at, '') < ?3 THEN ?3 ELSE strftime('%Y-%m-%d %H:%M:%f', updated_at, '+0.001 seconds') END`;
+
+/**
+ * To run before the category is deleted. Every issue that loses it gets a later `updated_at`, which the search index
+ * takes first, and the next category when it was the primary.
+ */
+export function categoryRemovalStatements(
   db: D1Database,
   projectId: number,
   categoryId: number,
   userId: number,
   now: string
-): D1PreparedStatement {
-  return db
-    .prepare(
-      `UPDATE issues
-          SET category_id = CASE
-                WHEN category_id = ?1 THEN (
-                  SELECT c.id FROM issue_categories ic JOIN categories c ON c.id = ic.category_id
-                  WHERE ic.issue_id = issues.id AND ic.category_id != ?1 ORDER BY c.name, c.id LIMIT 1)
-                ELSE category_id
-              END,
-              updated_by = ?4,
-              updated_at = CASE
-                WHEN COALESCE(updated_at, '') < ?3 THEN ?3
-                ELSE strftime('%Y-%m-%d %H:%M:%f', updated_at, '+0.001 seconds')
-              END
-        WHERE project_id = ?2
-          AND (category_id = ?1 OR EXISTS (SELECT 1 FROM issue_categories ic WHERE ic.issue_id = issues.id AND ic.category_id = ?1))`
-    )
-    .bind(categoryId, projectId, now, userId);
+): D1PreparedStatement[] {
+  return [
+    db
+      .prepare(
+        `UPDATE search_index_meta SET updated_at = (SELECT ${LATER_UPDATED_AT} FROM issues WHERE id = entity_id)
+          WHERE entity_type = 'issue' AND entity_id IN (SELECT id FROM issues WHERE ${LOSES_CATEGORY})`
+      )
+      .bind(categoryId, projectId, now),
+    db
+      .prepare(
+        `UPDATE issues
+            SET category_id = CASE
+                  WHEN category_id = ?1 THEN (
+                    SELECT c.id FROM issue_categories ic JOIN categories c ON c.id = ic.category_id
+                    WHERE ic.issue_id = issues.id AND ic.category_id != ?1 ORDER BY c.name, c.id LIMIT 1)
+                  ELSE category_id
+                END,
+                updated_by = ?4,
+                updated_at = ${LATER_UPDATED_AT}
+          WHERE ${LOSES_CATEGORY}`
+      )
+      .bind(categoryId, projectId, now, userId),
+  ];
 }

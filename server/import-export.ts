@@ -268,7 +268,7 @@ export async function importTasklogBundle(
   const typesToCreate = Array.isArray(bundle.issueTypes) && bundle.issueTypes.length > 0 ? bundle.issueTypes : DEFAULT_ISSUE_TYPES;
   const statusesToCreate = Array.isArray(bundle.statuses) && bundle.statuses.length > 0 ? bundle.statuses : DEFAULT_STATUSES;
   const categoriesToCreate = (bundle.categories || []).filter((c: { name?: unknown }) => Boolean(c.name)) as {
-    ref?: unknown;
+    ref?: string | number | null;
     name: string;
   }[];
   const milestonesToCreate = (bundle.milestones || []).filter((m: { name?: unknown }) => Boolean(m.name));

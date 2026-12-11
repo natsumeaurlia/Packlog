@@ -400,8 +400,8 @@ export async function pruneProjectDocumentSearchIndex(db: D1Database, projectId:
 /** Updates only `updated_at` in `search_index_meta` when an issue edit changed non-text fields. */
 export async function touchIssueSearchUpdatedAt(db: D1Database, issueId: number, updatedAt: string): Promise<void> {
   await db
-    .prepare("UPDATE search_index_meta SET updated_at = ? WHERE entity_type = 'issue' AND entity_id = ? AND COALESCE(updated_at, '') < ?")
-    .bind(updatedAt, issueId, updatedAt)
+    .prepare("UPDATE search_index_meta SET updated_at = ? WHERE entity_type = 'issue' AND entity_id = ?")
+    .bind(updatedAt, issueId)
     .run();
 }
 

@@ -155,19 +155,6 @@ export async function recordActivity(
   db: D1Database,
   { projectId, type, issueId = null, wikiId = null, commentId = null, content = {}, userId = null }: ActivityInput
 ): Promise<number | null> {
-  if (issueId !== null) {
-    const row = await db
-      .prepare(
-        `INSERT INTO activities (project_id, type, issue_id, wiki_id, comment_id, content_json, created_by, created_at)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?
-          WHERE EXISTS (SELECT 1 FROM issues WHERE id = ?)
-            AND (? IS NULL OR EXISTS (SELECT 1 FROM issue_comments WHERE id = ?))
-         RETURNING id`
-      )
-      .bind(projectId, type, issueId, wikiId, commentId, JSON.stringify(content), userId, nowSql(), issueId, commentId, commentId)
-      .first<{ id: number }>();
-    return row?.id ?? null;
-  }
   const res = await db
     .prepare(
       `INSERT INTO activities (project_id, type, issue_id, wiki_id, comment_id, content_json, created_by, created_at)

@@ -60,10 +60,9 @@ export async function claimInlineAttachments(
     .prepare(
       `UPDATE attachments SET issue_id = ?, wiki_id = ?
        WHERE project_id = ? AND uploaded_by = ? AND is_shared_file = 0 AND issue_id IS NULL AND wiki_id IS NULL
-         AND id IN (SELECT value FROM json_each(?))
-         AND (? IS NULL OR EXISTS (SELECT 1 FROM issues WHERE id = ?))`
+         AND id IN (SELECT value FROM json_each(?))`
     )
-    .bind(issueId, wikiId, projectId, userId, JSON.stringify(ids), issueId, issueId)
+    .bind(issueId, wikiId, projectId, userId, JSON.stringify(ids))
     .run();
 }
 

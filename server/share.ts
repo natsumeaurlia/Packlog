@@ -2,7 +2,7 @@ import { randomHex, sha256Hex } from './auth.ts';
 import { notifyUsersAndEmail, recordActivity } from './db.ts';
 import type { BackgroundContext } from './db.ts';
 import { sanitizeDisplayName } from './email.ts';
-import { error, json, MONOTONIC_UPDATED_AT_SQL, nowSql } from './http.ts';
+import { error, json, nowSql } from './http.ts';
 import { PRIORITY_MAP } from './issues.ts';
 import { reindexIssue } from './jp-search.ts';
 import { parseBoolFlag } from './projects.ts';
@@ -372,16 +372,15 @@ export async function handlePublicShareComment(
   }
 
   const now = nowSql();
-  const [, cmRes] = await env.DB.batch([
-    env.DB.prepare(`UPDATE issues SET updated_at = ${MONOTONIC_UPDATED_AT_SQL} WHERE id = ?`).bind(now, now, link.issue_id),
-    env.DB.prepare(
-      `INSERT INTO issue_comments (issue_id, content, change_log_json, is_internal, guest_author_name, created_by, created_at, updated_at)
-       SELECT i.id, ?, '[]', 0, ?, NULL, i.updated_at, i.updated_at FROM issues i WHERE i.id = ?
-       RETURNING id`
-    ).bind(content, authorName, link.issue_id),
-  ]);
-  const commentId = (cmRes.results[0] as { id: number } | undefined)?.id ?? null;
-  if (!commentId) return error('課題が見つかりません', 404, 'NOT_FOUND');
+  const cmRes = await env.DB.prepare(
+    `INSERT INTO issue_comments (issue_id, content, change_log_json, is_internal, guest_author_name, created_by, created_at, updated_at)
+     VALUES (?, ?, '[]', 0, ?, NULL, ?, ?)`
+  )
+    .bind(link.issue_id, content, authorName, now, now)
+    .run();
+  const commentId = cmRes.meta.last_row_id;
+
+  await env.DB.prepare('UPDATE issues SET updated_at = ? WHERE id = ?').bind(now, link.issue_id).run();
   await reindexIssue(env.DB, link.issue_id);
 
   await notifyShareStakeholders(env, ctx, origin, link, {
@@ -452,16 +451,15 @@ export async function handlePublicShareApprove(
     .bind(status, authorName, now, note, now, link.id)
     .run();
 
-  const [, cmRes] = await env.DB.batch([
-    env.DB.prepare(`UPDATE issues SET updated_at = ${MONOTONIC_UPDATED_AT_SQL} WHERE id = ?`).bind(now, now, link.issue_id),
-    env.DB.prepare(
-      `INSERT INTO issue_comments (issue_id, content, change_log_json, is_internal, guest_author_name, created_by, created_at, updated_at)
-       SELECT i.id, ?, '[]', 0, ?, NULL, i.updated_at, i.updated_at FROM issues i WHERE i.id = ?
-       RETURNING id`
-    ).bind(summaryComment, authorName, link.issue_id),
-  ]);
-  const commentId = (cmRes.results[0] as { id: number } | undefined)?.id ?? null;
-  if (!commentId) return error('課題が見つかりません', 404, 'NOT_FOUND');
+  const cmRes = await env.DB.prepare(
+    `INSERT INTO issue_comments (issue_id, content, change_log_json, is_internal, guest_author_name, created_by, created_at, updated_at)
+     VALUES (?, ?, '[]', 0, ?, NULL, ?, ?)`
+  )
+    .bind(link.issue_id, summaryComment, authorName, now, now)
+    .run();
+  const commentId = cmRes.meta.last_row_id;
+
+  await env.DB.prepare('UPDATE issues SET updated_at = ? WHERE id = ?').bind(now, link.issue_id).run();
   await reindexIssue(env.DB, link.issue_id);
 
   await notifyShareStakeholders(env, ctx, origin, link, {

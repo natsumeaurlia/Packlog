@@ -689,13 +689,29 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
     };
     assert.equal((await call('PATCH', `/api/projects/MKT/statuses/${other.id}`, { name: '別名' })).status, 200);
     const openId = (sqlite.prepare("SELECT id FROM statuses WHERE project_id = 3 AND name = '未対応'").get() as { id: number }).id;
-    assert.deepEqual(log(), [{ field: 'status_id', label: '状態', old: '未対応', new: 'X', old_id: openId, new_id: null }]);
+    assert.deepEqual(log(), [{ field: 'status_id', label: '状態', old: '未対応', new: 'X', old_id: openId }]);
     assert.deepEqual(await remaining(), [1, 0]);
 
-    // The null written while two statuses held the name is no answer once one holds it: its ID goes in before it is renamed.
+    // Nothing was written for X while two statuses held the name, so once one holds it its ID goes in before it is renamed.
     await call('PATCH', `/api/projects/MKT/statuses/${openX}`, { name: 'Y' });
     await call('PATCH', `/api/projects/MKT/statuses/${closedX}`, { name: 'Z' });
     assert.deepEqual([log()[0].new_id, await remaining()], [closedX, [1, 0]]);
+
+    // A null says the status was changed to none. It stays, also when a status has the name the log shows for none.
+    const none = (await call('POST', '/api/projects/MKT/statuses', { name: '未設定' })).data.status.id;
+    await call('PATCH', `/api/issues/${issue.issue_key}`, { status_id: null });
+    await call('PATCH', `/api/projects/MKT/statuses/${none}`, { name: '保管' });
+    const last = sqlite.prepare('SELECT change_log_json FROM issue_comments WHERE issue_id = ? ORDER BY id DESC').get(issue.id) as {
+      change_log_json: string;
+    };
+    assert.deepEqual(JSON.parse(last.change_log_json)[0], {
+      field: 'status_id',
+      label: '状態',
+      old: 'Z',
+      new: '未設定',
+      old_id: closedX,
+      new_id: null,
+    });
   });
 
   it('preserves POST compatibility, burndown across status renames, and colliding-name export associations', async () => {

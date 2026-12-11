@@ -289,17 +289,17 @@ const soleStatusId = (side: 'old' | 'new') =>
   `(SELECT s.id FROM statuses s WHERE s.project_id = ?1 AND s.name = json_extract(j.value, '$.${side}')
       AND NOT EXISTS (SELECT 1 FROM statuses twin WHERE twin.project_id = ?1 AND twin.name = s.name AND twin.id <> s.id))`;
 
-// Rewrites the logs where an entry gains an ID. A null written while two statuses held the name counts as none: one may hold it now.
-const BACKFILL_STATUS_HISTORY_SQL = `UPDATE issue_comments
+// An entry gains an ID on a side that has no ID key yet. A key that is there stays as it is, a null too: the status
+// was changed from or to none. Nothing is written for a name no single status holds, so a later rename can still fill it.
+const gainsStatusId = (side: 'old' | 'new') =>
+  `CASE WHEN CASE WHEN j.type = 'object' THEN json_extract(j.value, '$.field') END = 'status_id'
+     THEN json_type(j.value, '$.${side}_id') IS NULL AND ${soleStatusId(side)} IS NOT NULL END`;
+
+const backfillStatusHistorySql = (side: 'old' | 'new') => `UPDATE issue_comments
 SET change_log_json = (
   SELECT json_group_array(
     CASE
-      WHEN CASE WHEN j.type = 'object' THEN json_extract(j.value, '$.field') END = 'status_id'
-        THEN json_set(
-          j.value,
-          '$.old_id', COALESCE(json_extract(j.value, '$.old_id'), ${soleStatusId('old')}),
-          '$.new_id', COALESCE(json_extract(j.value, '$.new_id'), ${soleStatusId('new')})
-        )
+      WHEN ${gainsStatusId(side)} THEN json_set(j.value, '$.${side}_id', ${soleStatusId(side)})
       WHEN j.type IN ('object', 'array') THEN json(j.value)
       WHEN j.type = 'true' THEN json('true')
       WHEN j.type = 'false' THEN json('false')
@@ -313,13 +313,8 @@ WHERE issue_id IN (SELECT id FROM issues WHERE project_id = ?1)
   AND change_log_json LIKE '%"status_id"%'
   AND json_valid(change_log_json)
   AND json_type(change_log_json) = 'array'
-  AND EXISTS (
-    SELECT 1 FROM json_each(issue_comments.change_log_json) j
-    WHERE CASE WHEN CASE WHEN j.type = 'object' THEN json_extract(j.value, '$.field') END = 'status_id'
-      THEN (json_extract(j.value, '$.old_id') IS NULL AND ${soleStatusId('old')} IS NOT NULL)
-        OR (json_extract(j.value, '$.new_id') IS NULL AND ${soleStatusId('new')} IS NOT NULL)
-    END
-  )`;
+  AND EXISTS (SELECT 1 FROM json_each(issue_comments.change_log_json) j WHERE ${gainsStatusId(side)})`;
+const BACKFILL_STATUS_HISTORY_SQL = [backfillStatusHistorySql('old'), backfillStatusHistorySql('new')];
 
 export async function updateProjectResource(
   c: CloudContext,
@@ -341,7 +336,7 @@ export async function updateProjectResource(
     // Stamp pre-rename status IDs onto name-only logs in the same transaction before the status name changes.
     const stmts: D1PreparedStatement[] =
       table === 'statuses' && parsed.output.name !== undefined
-        ? [env.DB.prepare(BACKFILL_STATUS_HISTORY_SQL).bind(project.id, resourceId)]
+        ? BACKFILL_STATUS_HISTORY_SQL.map((sql) => env.DB.prepare(sql).bind(project.id, resourceId))
         : [];
     const updateIdx = stmts.length;
     stmts.push(

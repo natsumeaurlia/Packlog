@@ -189,9 +189,26 @@ describe('the checklist section of an issue', () => {
     submit($('#cl-item-edit-1'));
     await tick();
     await sent[2].answer(null, 400);
+
+    // An item that never had a date: the time typed goes with its empty date, and a refusal leaves it in the form too.
+    $('[data-cl-item-edit="2"]').click();
+    $('#cl-item-edit-2 [name="due_time"]').value = '09:00';
+    submit($('#cl-item-edit-2'));
+    await tick();
+    await sent[3].answer(null, 400);
     assert.deepEqual(
-      [sent.map((request) => request.body), time.value, time2.value],
-      [[{ due_date: '' }, { due_date: '2026-12-25', due_time: '15:00' }, { due_date: '', due_time: '10:00' }], '15:00', '10:00']
+      [sent.map((request) => request.body), time.value, time2.value, $('#cl-item-edit-2 [name="due_time"]').value],
+      [
+        [
+          { due_date: '' },
+          { due_date: '2026-12-25', due_time: '15:00' },
+          { due_date: '', due_time: '10:00' },
+          { due_date: '', due_time: '09:00' },
+        ],
+        '15:00',
+        '10:00',
+        '09:00',
+      ]
     );
   });
 

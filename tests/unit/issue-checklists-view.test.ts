@@ -153,21 +153,37 @@ describe('the checklist section of an issue', () => {
     await sent[1].answer(lists([item(1)]));
   });
 
-  it('sends the date again after a save was refused because another change had cleared that date', async () => {
+  it('sends a time with its date, which another change may have cleared since the form was opened', async () => {
     const dated = item(1, 0, { due_date: '2026-12-21', due_time: '' });
     mount(lists([dated]));
     $('[data-cl-item-edit="1"]').click();
     $('#cl-item-edit-1 [name="due_time"]').value = '10:00';
     submit($('#cl-item-edit-1'));
     await tick();
-    await sent[0].answer(null, 409, { ...dated, due_date: '' });
+    assert.deepEqual(sent[0].body, { due_date: '2026-12-21', due_time: '10:00' });
+    await sent[0].answer(lists([{ ...dated, due_time: '10:00' }]));
+  });
+
+  it('saves the time still in the form when a date that Enter submitted empty is typed again', async () => {
+    const timed = item(1, 0, { due_date: '2026-12-20', due_time: '15:00' });
+    mount(lists([timed]));
+    $('[data-cl-item-edit="1"]').click();
+    // No change event: Enter submits before the date field is left.
+    $('#cl-item-edit-1 [name="due_date"]').value = '';
+    submit($('#cl-item-edit-1'));
+    await tick();
+    $('#cl-item-edit-1 [name="due_date"]').value = '2026-12-25';
+    await sent[0].answer(lists([{ ...timed, due_date: '', due_time: '' }]));
     submit($('#cl-item-edit-1'));
     await tick();
     assert.deepEqual(
       sent.map((request) => request.body),
-      [{ due_time: '10:00' }, { due_date: '2026-12-21', due_time: '10:00' }]
+      [
+        { due_date: '', due_time: '' },
+        { due_date: '2026-12-25', due_time: '15:00' },
+      ]
     );
-    await sent[1].answer(lists([{ ...dated, due_time: '10:00' }]));
+    await sent[1].answer(lists([{ ...timed, due_date: '2026-12-25' }]));
   });
 
   it('sends only changed item fields, keeps non-member assignees, and rejects stale reads after redraws', async () => {

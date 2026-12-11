@@ -1,4 +1,4 @@
-import { api, esc, formatDateWithTime, optionsHtml, toast, type ApiData, type ApiError } from '../api.ts';
+import { api, esc, formatDateWithTime, optionsHtml, toast, type ApiData } from '../api.ts';
 
 interface EditInitial {
   id: number;
@@ -118,13 +118,6 @@ async function send(section: Section, path: string, method: 'POST' | 'PATCH' | '
     section.checklists = (await request).checklists ?? section.checklists;
     return true;
   } catch (err) {
-    // A refusal can carry the item as the server now holds it. The open form is compared with that from here on, so
-    // saving again sends what the form still shows and the server no longer has.
-    const current: ApiData | undefined = (err as ApiError).current;
-    if (current?.id) {
-      for (const list of section.checklists) list.items = list.items?.map((it: ApiData) => (it.id === current.id ? current : it));
-      if (section.editInitial?.id === current.id) section.editInitial = editBase(current);
-    }
     toast((err as Error).message, 'error');
     return false;
   } finally {
@@ -154,7 +147,8 @@ const editValues = (form: HTMLFormElement): EditInitial => ({
   content: fieldOf(form, 'content'),
   assignee: fieldOf(form, 'assignee_id'),
   dueDate: fieldOf(form, 'due_date'),
-  dueTime: fieldOf(form, 'due_time'),
+  // Enter can submit a cleared date before its change has cleared the time, which the server then clears too.
+  dueTime: fieldOf(form, 'due_date') && fieldOf(form, 'due_time'),
 });
 
 function formRequest(section: Section, form: HTMLFormElement): [string, 'POST' | 'PATCH', Record<string, unknown>] | null {
@@ -171,6 +165,8 @@ function formRequest(section: Section, form: HTMLFormElement): [string, 'POST' |
   if (!init || assignee !== init.assignee) patch.assignee_id = assignee ? Number(assignee) : null;
   if (!init || dueDate !== init.dueDate) patch.due_date = dueDate;
   if (!init || dueTime !== init.dueTime) patch.due_time = dueTime;
+  // A time is the time of its date, which another change may have cleared since the form was opened.
+  if (patch.due_time) patch.due_date = dueDate;
   return Object.keys(patch).length > 0 ? [`/checklist-items/${id}`, 'PATCH', patch] : null;
 }
 

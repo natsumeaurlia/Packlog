@@ -684,10 +684,23 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
     assert.equal((await call('PATCH', '/api/projects/MKT/statuses/99999', { name: '別名' })).status, 404);
     assert.deepEqual(log(), [{ field: 'status_id', label: '状態', old: '未対応', new: 'X' }]);
 
+    // A rename reaches its own project only: a log of another project keeps its bytes, and a name that only a status
+    // of another project holds gets no ID here.
+    const nameOnly = (name: string) => JSON.stringify([{ field: 'status_id', label: '状態', old: name, new: name }]);
+    const elsewhere = sqlite.prepare('SELECT id FROM issues WHERE project_id = 1 LIMIT 1').get() as { id: number };
+    const aside = (await call('POST', '/api/projects/MKT/issues', { summary: 'B' })).data.issue;
+    sqlite.prepare("INSERT INTO statuses (project_id, name) VALUES (1, '他所')").run();
+    const addLog = sqlite.prepare('INSERT INTO issue_comments (issue_id, change_log_json, created_by) VALUES (?, ?, 1)');
+    addLog.run(elsewhere.id, nameOnly('未対応'));
+    addLog.run(aside.id, nameOnly('他所'));
+    const lastLog = sqlite.prepare('SELECT change_log_json FROM issue_comments WHERE issue_id = ? ORDER BY id DESC');
+    const lastLogOf = (issueId: number) => (lastLog.get(issueId) as { change_log_json: string }).change_log_json;
+
     const other = sqlite.prepare("SELECT id FROM statuses WHERE project_id = 3 AND name NOT IN ('未対応', 'X') LIMIT 1").get() as {
       id: number;
     };
     assert.equal((await call('PATCH', `/api/projects/MKT/statuses/${other.id}`, { name: '別名' })).status, 200);
+    assert.deepEqual([lastLogOf(elsewhere.id), lastLogOf(aside.id)], [nameOnly('未対応'), nameOnly('他所')]);
     const openId = (sqlite.prepare("SELECT id FROM statuses WHERE project_id = 3 AND name = '未対応'").get() as { id: number }).id;
     assert.deepEqual(log(), [{ field: 'status_id', label: '状態', old: '未対応', new: 'X', old_id: openId }]);
     assert.deepEqual(await remaining(), [1, 0]);
@@ -697,21 +710,24 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
     await call('PATCH', `/api/projects/MKT/statuses/${closedX}`, { name: 'Z' });
     assert.deepEqual([log()[0].new_id, await remaining()], [closedX, [1, 0]]);
 
-    // A null says the status was changed to none. It stays, also when a status has the name the log shows for none.
+    // A null says the status was changed to none. It stays, also when a status has the name the log shows for none,
+    // and it stays in a copy made from the JSON export.
     const none = (await call('POST', '/api/projects/MKT/statuses', { name: '未設定' })).data.status.id;
     await call('PATCH', `/api/issues/${issue.issue_key}`, { status_id: null });
-    await call('PATCH', `/api/projects/MKT/statuses/${none}`, { name: '保管' });
-    const last = sqlite.prepare('SELECT change_log_json FROM issue_comments WHERE issue_id = ? ORDER BY id DESC').get(issue.id) as {
-      change_log_json: string;
-    };
-    assert.deepEqual(JSON.parse(last.change_log_json)[0], {
-      field: 'status_id',
-      label: '状態',
-      old: 'Z',
-      new: '未設定',
-      old_id: closedX,
-      new_id: null,
-    });
+    const twin = (await call('POST', '/api/migration/json/import', (await call('GET', '/api/projects/MKT/export/json')).data)).data.project;
+    const copied = sqlite
+      .prepare(
+        "SELECT s.id AS status, i.id AS issue FROM statuses s, issues i WHERE s.project_id = ?1 AND s.name = '未設定' AND i.project_id = ?1 AND i.summary = 'A'"
+      )
+      .get(twin.id) as { status: number; issue: number };
+    for (const [key, statusId, issueId] of [
+      ['MKT', none, issue.id],
+      [twin.project_key, copied.status, copied.issue],
+    ]) {
+      const renamed = await call('PATCH', `/api/projects/${key}/statuses/${statusId}`, { name: '保管' });
+      const entry = JSON.parse(lastLogOf(issueId))[0];
+      assert.deepEqual([renamed.status, renamed.data.status.name, entry.new, entry.new_id], [200, '保管', '未設定', null]);
+    }
   });
 
   it('preserves POST compatibility, burndown across status renames, and colliding-name export associations', async () => {

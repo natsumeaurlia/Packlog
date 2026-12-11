@@ -417,7 +417,8 @@ export async function importTasklogBundle(
         if (e.field !== 'status_id') return entry;
         const next = { ...e };
         for (const idKey of ['old_id', 'new_id'] as const) {
-          if (next[idKey] === undefined) continue;
+          // A null says the status was none. It needs no status of the copy and stays, as a key that is not there does.
+          if (next[idKey] === undefined || next[idKey] === null) continue;
           const ref = next[idKey];
           const mapped = typeof ref === 'string' || typeof ref === 'number' ? statusRefs.get(String(ref)) : undefined;
           if (mapped !== undefined) next[idKey] = mapped;

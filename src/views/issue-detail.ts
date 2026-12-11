@@ -221,6 +221,8 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
     let existingIssueEditPayload: InlineIssueDraftData = {};
 
     const savedIssueEditDraft = await draftStore.load<InlineIssueDraftData>(userId, issueEditScope);
+    // A later load can finish reading its drafts first, and has then drawn already.
+    if (seq !== loadSeq) return;
     if (savedIssueEditDraft && typeof savedIssueEditDraft.data.description === 'string') {
       existingIssueEditPayload = savedIssueEditDraft.data;
       if (savedIssueEditDraft.data.description !== descBase) {

@@ -1,8 +1,11 @@
+import { eq, sql } from 'drizzle-orm';
 import type { CloudContext } from 'void';
 import { requireAuth } from './auth.ts';
 import { parseByteRange } from './byte-range.ts';
 import { apiContext, apiNotFound, digitsParam } from './context.ts';
 import { error } from './http.ts';
+import { orm } from './orm.ts';
+import { attachments, projects, wikis } from './schema.ts';
 import { featureDisabled, isGuestRole, projectRole } from './projects.ts';
 import type { AttachmentRow, Env, ProjectRow } from './types.ts';
 
@@ -13,15 +16,25 @@ export async function requireAttachment(c: CloudContext): Promise<{ denied: Resp
   const { env } = apiContext(c);
   const { denied, user } = requireAuth(c.get('currentUser'));
   if (denied) return { denied, att: null };
-  const att = await env.DB.prepare('SELECT * FROM attachments WHERE id = ?').bind(Number(id)).first<AttachmentRow>();
+  const att = await orm(env.DB)
+    .select()
+    .from(attachments)
+    .where(eq(attachments.id, Number(id)))
+    .get();
   const role = att ? await projectRole(env.DB, user, att.project_id) : null;
   if (!att || !role) return { denied: error('ファイルが見つかりません', 404), att: null };
   if (att.wiki_id && isGuestRole(user, role)) {
-    const wiki = await env.DB.prepare('SELECT is_internal FROM wikis WHERE id = ?').bind(att.wiki_id).first<{ is_internal: number }>();
+    // Qualified, so a DB without the column fails as before instead of SQLite reading the name as a string.
+    const wiki = await orm(env.DB)
+      .select({ is_internal: sql`${wikis}.${wikis.is_internal}`.mapWith(wikis.is_internal) })
+      .from(wikis)
+      .where(eq(wikis.id, att.wiki_id))
+      .get();
     if (wiki?.is_internal === 1) return { denied: error('ファイルが見つかりません', 404), att: null };
   }
   if (att.is_shared_file) {
-    const project = await env.DB.prepare('SELECT * FROM projects WHERE id = ?').bind(att.project_id).first<ProjectRow>();
+    // A project deleted in between still fails on null.
+    const project: ProjectRow | null = (await orm(env.DB).select().from(projects).where(eq(projects.id, att.project_id)).get()) ?? null;
     const off = featureDisabled(project!, 'files');
     if (off) return { denied: off, att: null };
   }

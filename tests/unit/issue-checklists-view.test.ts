@@ -12,8 +12,17 @@ const window = new JSDOM('<div id="host"></div><div id="add-host"></div><div id=
 const modulePath = '../../src/views/issue-checklists.ts';
 let mountIssueChecklists: (...args: unknown[]) => unknown;
 
-type Item = { id: number; content: string; checked: number; assignee_id?: number | null; assignee_name?: string };
-type Sent = { path: string; method: string; body: any; answer: (checklists: unknown, status?: number) => Promise<void> };
+type Item = {
+  id: number;
+  content: string;
+  checked: number;
+  assignee_id?: number | null;
+  assignee_name?: string;
+  due_date?: string;
+  due_time?: string;
+};
+/** `answer` with a status other than 200 refuses the request; `current` is the item a refusal can carry. */
+type Sent = { path: string; method: string; body: any; answer: (checklists: unknown, status?: number, current?: Item) => Promise<void> };
 
 const lists = (...items: Item[][]) => items.map((list, at) => ({ id: at + 1, title: `リスト${at + 1}`, items: list }));
 const item = (id: number, checked = 0, more: Partial<Item> = {}): Item => ({ id, content: `項目${id}`, checked, ...more });
@@ -26,8 +35,8 @@ const fetchStub = (path: string, init: RequestInit) =>
       path,
       method: init.method!,
       body: init.body ? JSON.parse(init.body as string) : undefined,
-      answer: async (checklists, status = 200) => {
-        resolve(Response.json(status === 200 ? { checklists } : { error: '保存できませんでした' }, { status }));
+      answer: async (checklists, status = 200, current) => {
+        resolve(Response.json(status === 200 ? { checklists } : { error: '保存できませんでした', current }, { status }));
         await tick();
       },
     });
@@ -142,6 +151,23 @@ describe('the checklist section of an issue', () => {
       [{ content: '書き換え' }, { content: '項目1' }]
     );
     await sent[1].answer(lists([item(1)]));
+  });
+
+  it('sends the date again after a save was refused because another change had cleared that date', async () => {
+    const dated = item(1, 0, { due_date: '2026-12-21', due_time: '' });
+    mount(lists([dated]));
+    $('[data-cl-item-edit="1"]').click();
+    $('#cl-item-edit-1 [name="due_time"]').value = '10:00';
+    submit($('#cl-item-edit-1'));
+    await tick();
+    await sent[0].answer(null, 409, { ...dated, due_date: '' });
+    submit($('#cl-item-edit-1'));
+    await tick();
+    assert.deepEqual(
+      sent.map((request) => request.body),
+      [{ due_time: '10:00' }, { due_date: '2026-12-21', due_time: '10:00' }]
+    );
+    await sent[1].answer(lists([{ ...dated, due_time: '10:00' }]));
   });
 
   it('sends only changed item fields, keeps non-member assignees, and rejects stale reads after redraws', async () => {

@@ -1,4 +1,4 @@
-import { ICONS, avatarHtml, esc, flameIconHtml, formatDateShort, isOverdue } from '../api.ts';
+import { ICONS, avatarHtml, esc, flameIconHtml, formatDateWithTime, isOverdue } from '../api.ts';
 import type { ApiData } from '../api.ts';
 
 export type ChecklistColKind = 'summary' | 'assignee' | 'start' | 'due';
@@ -6,11 +6,6 @@ export interface ChecklistRowCol {
   kind?: ChecklistColKind;
   attrs?: string;
   overdueAttrs?: string;
-}
-
-export function formatDateWithTime(date: unknown, time?: string): string {
-  const day = formatDateShort(date);
-  return day && time ? `${day} ${time}` : day;
 }
 
 export const hasChecklistItems = (issue: ApiData): boolean => Number(issue.checklist_total || 0) > 0;

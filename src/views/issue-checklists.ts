@@ -1,5 +1,4 @@
-import { api, esc, optionsHtml, toast, type ApiData } from '../api.ts';
-import { formatDateWithTime } from './checklist-rows.ts';
+import { api, esc, formatDateWithTime, optionsHtml, toast, type ApiData, type ApiError } from '../api.ts';
 
 interface EditInitial {
   id: number;
@@ -119,6 +118,13 @@ async function send(section: Section, path: string, method: 'POST' | 'PATCH' | '
     section.checklists = (await request).checklists ?? section.checklists;
     return true;
   } catch (err) {
+    // A refusal can carry the item as the server now holds it. The open form is compared with that from here on, so
+    // saving again sends what the form still shows and the server no longer has.
+    const current: ApiData | undefined = (err as ApiError).current;
+    if (current?.id) {
+      for (const list of section.checklists) list.items = list.items?.map((it: ApiData) => (it.id === current.id ? current : it));
+      if (section.editInitial?.id === current.id) section.editInitial = editBase(current);
+    }
     toast((err as Error).message, 'error');
     return false;
   } finally {
@@ -134,6 +140,14 @@ const formSnapshot = (form: HTMLFormElement): string[] =>
   ['title', 'content', 'assignee_id', 'due_date', 'due_time'].map((name) => fieldOf(form, name));
 
 const sameSnapshot = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+const editBase = (it: ApiData): EditInitial => ({
+  id: it.id,
+  content: String(it.content || ''),
+  assignee: it.assignee_id == null ? '' : String(it.assignee_id),
+  dueDate: String(it.due_date || ''),
+  dueTime: String(it.due_time || ''),
+});
 
 const editValues = (form: HTMLFormElement): EditInitial => ({
   id: Number(form.dataset.clItemEditForm),
@@ -189,15 +203,7 @@ function onClick(section: Section, e: MouseEvent) {
     const it = section.checklists.flatMap((l) => l.items || []).find((row: ApiData) => row.id === id);
     section.editing = { kind: 'item', id };
     section.editToken += 1;
-    section.editInitial = it
-      ? {
-          id,
-          content: String(it.content || ''),
-          assignee: it.assignee_id == null ? '' : String(it.assignee_id),
-          dueDate: String(it.due_date || ''),
-          dueTime: String(it.due_time || ''),
-        }
-      : null;
+    section.editInitial = it ? editBase(it) : null;
     render(section);
   } else if (clTimeToggle !== undefined) {
     const time = button.closest('form')?.querySelector<HTMLInputElement>('input[name="due_time"]');

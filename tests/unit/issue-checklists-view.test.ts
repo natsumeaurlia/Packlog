@@ -143,7 +143,12 @@ describe('the checklist section of an issue', () => {
     const items = ['/api/issues/TASK-1/checklists/1/items', 'POST', { content: '新しい項目' }];
     assert.deepEqual(
       sent.map(({ path, method, body }) => [path, method, body]),
-      [items, items, ['/api/issues/TASK-1/checklists', 'POST', { title: 'リストA' }], ['/api/issues/TASK-1/checklists/1', 'PATCH', { title: '改名' }]]
+      [
+        items,
+        items,
+        ['/api/issues/TASK-1/checklists', 'POST', { title: 'リストA' }],
+        ['/api/issues/TASK-1/checklists/1', 'PATCH', { title: '改名' }],
+      ]
     );
     await sent[3].answer([{ id: 1, title: '改名', items: [item(1), item(3)] }]);
     assert.equal($('#cl-rename-1'), null);
@@ -264,12 +269,7 @@ describe('the checklist section of an issue', () => {
     assert.deepEqual(
       [sent.map((request) => request.body), time.value, time2.value, $('#cl-item-edit-2 [name="due_time"]').value],
       [
-        [
-          { due_date: '' },
-          { due_date: '2026-12-25', due_time: '15:00' },
-          { due_date: '', due_time: '10:00' },
-          { due_time: '09:00' },
-        ],
+        [{ due_date: '' }, { due_date: '2026-12-25', due_time: '15:00' }, { due_date: '', due_time: '10:00' }, { due_time: '09:00' }],
         '15:00',
         '10:00',
         '09:00',

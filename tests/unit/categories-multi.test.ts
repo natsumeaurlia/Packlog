@@ -292,6 +292,14 @@ describe('multiple categories per issue', () => {
       const logs = sqlite.prepare('SELECT change_log_json FROM issue_comments WHERE issue_id = ?').all(made.id);
       assert.deepEqual([named.category_id, named.category_ids, others, logs], [catC, [catC], [], []]);
     }
+    // A change between two categories of one name is a change, and the history shows that name on both sides.
+    const [twinA, twinB] = [await addCategory('同名'), await addCategory('同名')];
+    const twin = (await call('POST', '/api/projects/TASK/issues', { summary: '同名へ', category_id: twinA })).data.issue;
+    const moved = (await call('PATCH', `/api/issues/${twin.issue_key}`, { category_id: twinB })).data;
+    assert.deepEqual(
+      [moved.issue.category_id, moved.changeLog],
+      [twinB, [{ field: 'category_id', label: 'カテゴリー', old: '同名', new: '同名' }]]
+    );
 
     // 2. JSON import rejects unknown category_refs with 400 before creating users or projects.
     const usersBefore = (sqlite.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;
@@ -382,18 +390,18 @@ describe('multiple categories per issue', () => {
           { issue_key: string } | undefined;
         if (made && !patching) {
           patching = true;
-          patched = (await call('PATCH', `/api/issues/${made.issue_key}`, { category_id: catB })).data.issue.category_ids;
+          patched = (await call('PATCH', `/api/issues/${made.issue_key}`, { category_ids: [catB, catA] })).data.issue.category_ids;
         }
         return run();
       },
       async () => {
         const made = await call('POST', '/api/projects/TASK/issues', {
           summary: '作成中に編集',
-          category_id: catA,
+          category_ids: [catA, catC],
           assignee_ids: [satoId],
         });
         const read = await call('GET', `/api/issues/${made.data.issue.issue_key}`);
-        assert.deepEqual([made.status, patched, read.data.issue.category_ids], [201, [catB], [catB]]);
+        assert.deepEqual([made.status, patched, read.data.issue.category_ids], [201, [catB, catA], [catB, catA]]);
       }
     );
 

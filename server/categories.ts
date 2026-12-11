@@ -24,6 +24,8 @@ export interface CategoryChange {
   current: number[];
   next: number[];
   added: number[];
+  /** The issue lists the same categories before and after: only the primary, which an old Worker cleared, is stored again. */
+  restoresPrimary: boolean;
 }
 
 const BAD_ID = 'カテゴリーには正しいカテゴリーIDを指定してください';
@@ -144,9 +146,10 @@ export async function readCategoryChange(
   if (next === undefined) return { error: null, change: null };
   const { results } = await categoryHydrationStatement(db, JSON.stringify([issue.id])).all<CategoryHydrationRow>();
   const current = attachCategories([issue], results)[0].category_ids;
-  // The stored primary, not the first of the list: after an old Worker cleared it, the list starts with another category.
-  const same = (issue.category_id ?? undefined) === next[0] && current.length === next.length && current.every((id) => next.includes(id));
-  return { error: null, change: same ? null : { current, next, added: next.filter((id) => !current.includes(id)) } };
+  const sameList = current[0] === next[0] && current.length === next.length && current.every((id) => next.includes(id));
+  // The same list can still have another primary stored: after an old Worker cleared it, the list starts with one of the others.
+  if (sameList && (issue.category_id ?? undefined) === next[0]) return { error: null, change: null };
+  return { error: null, change: { current, next, added: next.filter((id) => !current.includes(id)), restoresPrimary: sameList } };
 }
 
 /** The order SQLite gives names. A plain sort puts a surrogate pair before the characters from U+E000 on. */

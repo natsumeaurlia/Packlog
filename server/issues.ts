@@ -576,12 +576,11 @@ export async function applyIssueUpdate(
     ...peopleChangeLogs,
     ...extraCustomLogs,
   ];
-  if (categories) {
+  // A restored primary changes nothing the issue lists, so it gets no entry.
+  if (categories && !categories.restoresPrimary) {
     // Keep category in its usual field order: after text fields, status, and issue type.
     const at = pendingChanges.filter((ch) => FIELDS_BEFORE_CATEGORY.has(ch.field)).length;
-    const entry = categoryChangeLog(categories, resolveFk);
-    // Naming again the category an old Worker left without a primary changes no name, so it gets no entry.
-    if (entry.old !== entry.new) changeLog.splice(at, 0, entry);
+    changeLog.splice(at, 0, categoryChangeLog(categories, resolveFk));
   }
 
   const now = nextUpdatedAt(issue.updated_at);

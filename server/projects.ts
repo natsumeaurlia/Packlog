@@ -21,6 +21,10 @@ export async function projectRole(db: D1Database, user: AuthUser, projectId: num
   return user.role === 'guest' ? 'member' : row.role;
 }
 
+// Every project page loads its milestones and categories whole, and any member can add to them.
+export const MAX_NAME_LENGTH = 100;
+export const MAX_LIST_ROWS_PER_PROJECT = 300;
+
 /** Parses a boolean flag from JSON or form payloads (`true`, `1`, `'1'`, `'true'`). */
 export function parseBoolFlag(value: unknown): boolean {
   if (typeof value === 'boolean') return value;
@@ -168,4 +172,12 @@ export async function deleteProjectResource(
   if (id === null || (checkZeroId && !Number(id))) return apiNotFound(c);
   await c.env.DB.prepare(`DELETE FROM ${table} WHERE ${idCol} = ? AND project_id = ?`).bind(Number(id), guard.project.id).run();
   return json({ ok: true });
+}
+
+// `.` and `..` are read as path steps in a page URL. Pages are looked up by name before id, so a guest's
+// digits-only name would answer for the page that has that id.
+export function wikiNameProblem(name: string, guest: boolean): string | null {
+  if (name === '.' || name === '..') return 'Wikiページ名に「.」「..」は使えません';
+  if (guest && /^\d+$/.test(name)) return 'ゲストユーザーは数字だけのWikiページ名を付けられません';
+  return null;
 }

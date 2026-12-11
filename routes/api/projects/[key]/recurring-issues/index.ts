@@ -8,6 +8,7 @@ import {
   formatSqlUtc,
   getRecurringRuleById,
   listRecurringRules,
+  MAX_RECURRING_RULES_PER_PROJECT,
   parseRecurringInput,
 } from '#server/recurring.ts';
 
@@ -46,7 +47,8 @@ export const POST = defineHandler(async (c) => {
       issue_type_id, priority_id, assignee_id, category_id, milestone_id,
       frequency, interval_value, day_of_week, day_of_month, run_hour, timezone,
       due_offset_days, active, next_run_at, created_by, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE (SELECT COUNT(*) FROM recurring_issues WHERE project_id = ?) < ?
     RETURNING id`
   )
     .bind(
@@ -70,10 +72,15 @@ export const POST = defineHandler(async (c) => {
       nextRunAt,
       user.id,
       nowStr,
-      nowStr
+      nowStr,
+      project.id,
+      MAX_RECURRING_RULES_PER_PROJECT
     )
     .first<{ id: number }>();
+  if (!inserted) {
+    return error(`繰り返しタスクは1プロジェクトに${MAX_RECURRING_RULES_PER_PROJECT}件までです`, 400, 'LIMIT_EXCEEDED');
+  }
 
-  const rule = await getRecurringRuleById(env.DB, project.id, inserted!.id);
+  const rule = await getRecurringRuleById(env.DB, project.id, inserted.id);
   return json({ rule }, 201);
 });

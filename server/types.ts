@@ -298,7 +298,6 @@ export interface AttachmentRow {
   size_bytes: number;
   r2_key: string | null;
   uploaded_by: number | null;
-  is_internal: number;
   created_at: string;
 }
 

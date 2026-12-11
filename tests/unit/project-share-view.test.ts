@@ -111,7 +111,7 @@ describe('the project share entry', () => {
     }
   });
 
-  it('hides every write control from a link, shows it the status inert, and marks what the comment box uploads internal', async () => {
+  it('hides every write control from a link, and shows it the status inert', async () => {
     const { env, sqlite } = await seededEnv({ STORAGE: createMemoryBucket(), APP_URL: ORIGIN });
     const app = createRouteApp(env, await loadApiRoutes());
     const admin = { 'X-API-Key': seededApiKey(sqlite, 'admin') };
@@ -163,12 +163,6 @@ describe('the project share entry', () => {
       };
       await render('issue-detail', 'renderIssueDetail', 'TASK-1', '/view/TASK-1');
       assert.equal(main.querySelector('#inline-status-btn')!.hasAttribute('disabled'), false);
-      const upload = main.querySelector('#cm-inline-upload')!;
-      Object.defineProperty(upload, 'files', { value: [new File(['x'], 'comment.txt')] });
-      upload.dispatchEvent(new window.Event('change'));
-      const uploaded = () => sqlite.prepare("SELECT is_internal FROM attachments WHERE filename = 'comment.txt'").get();
-      for (let i = 0; i < 100 && !uploaded(); i++) await Bun.sleep(5);
-      assert.deepEqual({ ...uploaded() }, { is_internal: 1 });
       Object.defineProperty(window, 'scrollY', { value: 200, configurable: true });
       window.dispatchEvent(new window.Event('scroll'));
       check('issue-detail scrolled');

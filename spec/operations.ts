@@ -875,7 +875,6 @@ const SECTIONS = [
         folder: str('共有ファイルの保存先フォルダ。省略時は /'),
         issue_id: int('添付先の課題ID'),
         wiki_id: int('添付先の Wiki ページID'),
-        is_internal: bool('課題の添付を、アップロードした本人が公開コメントか説明に載せるまでゲストユーザーと共有リンクから隠す'),
       },
     }),
     patch('attachments.update', ATT, 'ファイルの名前を変更する、または別のフォルダへ移動する', {

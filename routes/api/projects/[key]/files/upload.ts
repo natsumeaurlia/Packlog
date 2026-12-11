@@ -4,7 +4,7 @@ import { apiContext } from '#server/context.ts';
 import { recordActivity } from '#server/db.ts';
 import { normalizeFolder } from '#server/files.ts';
 import { json, error, parseBody, nowSql } from '#server/http.ts';
-import { featureDisabled, isGuestRole, parseBoolFlag, requireProject } from '#server/projects.ts';
+import { featureDisabled, isGuestRole, requireProject } from '#server/projects.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
 import type { AttachmentRow } from '#server/types.ts';
 
@@ -30,7 +30,6 @@ export const POST = defineHandler(async (c) => {
   let issueId: number | null = null;
   let wikiId: number | null = null;
   let inline = false;
-  let internal = 0;
 
   if (ct.includes('multipart/form-data')) {
     const fd = await request.formData();
@@ -44,7 +43,6 @@ export const POST = defineHandler(async (c) => {
     issueId = fd.get('issue_id') ? Number(fd.get('issue_id')) : null;
     wikiId = fd.get('wiki_id') ? Number(fd.get('wiki_id')) : null;
     inline = fd.get('inline') === '1';
-    internal = issueId !== null && parseBoolFlag(fd.get('is_internal')) ? 1 : 0;
   } else {
     const body = await parseBody(request);
     if (!body.filename || !body.content_base64) return error('filename と content_base64 が必要です', 400);
@@ -67,7 +65,6 @@ export const POST = defineHandler(async (c) => {
     issueId = body.issue_id ? Number(body.issue_id) : null;
     wikiId = body.wiki_id ? Number(body.wiki_id) : null;
     inline = body.inline === true || body.inline === '1';
-    internal = issueId !== null && parseBoolFlag(body.is_internal) ? 1 : 0;
   }
 
   // An attachment of an issue or a wiki page, or an image pasted into an editor before its page exists,
@@ -98,10 +95,10 @@ export const POST = defineHandler(async (c) => {
   await env.STORAGE.put(r2Key, dataBuffer, { httpMetadata: { contentType } });
 
   const res = await env.DB.prepare(
-    `INSERT INTO attachments (project_id, issue_id, wiki_id, folder_path, is_shared_file, is_folder, filename, content_type, size_bytes, r2_key, uploaded_by, is_internal, created_at)
-       VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO attachments (project_id, issue_id, wiki_id, folder_path, is_shared_file, is_folder, filename, content_type, size_bytes, r2_key, uploaded_by, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(project.id, issueId, wikiId, folder, isShared, filename, contentType, dataBuffer.byteLength, r2Key, user.id, internal, nowSql())
+    .bind(project.id, issueId, wikiId, folder, isShared, filename, contentType, dataBuffer.byteLength, r2Key, user.id, nowSql())
     .run();
 
   if (isShared) {

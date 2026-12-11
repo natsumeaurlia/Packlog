@@ -15,7 +15,7 @@ import { apiContext, rawParam } from './context.ts';
 import { CONFLICT_MESSAGE, conflict, error, extractMentions, json, nextUpdatedAt, nowSql, parseBody, safeJsonParse } from './http.ts';
 import { recordActivity, notifyUsersAndEmail, PRIORITIES, RESOLUTIONS } from './db.ts';
 import type { BackgroundContext } from './db.ts';
-import { claimInlineAttachments, publishAttachments } from './files.ts';
+import { claimInlineAttachments } from './files.ts';
 import { reindexIssue, touchIssueSearchUpdatedAt, upsertSearchIndex } from './jp-search.ts';
 import { gatherIssueParticipants } from './notification-prefs.ts';
 import { isGuestRole, isProjectGuest, parseBoolFlag, projectRole } from './projects.ts';
@@ -569,6 +569,7 @@ export async function applyIssueUpdate(
       issueId: issue.id,
     });
   }
+
   let commentId: number | null = null;
   if (changeLog.length > 0 || commentText) {
     const storeInternal = isInternal ? 1 : 0;
@@ -578,7 +579,6 @@ export async function applyIssueUpdate(
       .bind(issue.id, commentText, JSON.stringify(changeLog), storeInternal, user.id, now, now)
       .run();
     commentId = cmRes.meta.last_row_id;
-    await publishAttachments(env.DB, issue.project_id, user.id, [body.description, isInternal ? '' : commentText].join('\n'));
 
     const activityContent: Record<string, unknown> = {
       issue_key: issue.issue_key,

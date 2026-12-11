@@ -163,7 +163,6 @@ interface UploadOpts {
   projectKey?: string;
   issueId?: ApiData;
   wikiId?: ApiData;
-  internal?: boolean;
   onUploaded?: (att: ApiData) => void;
 }
 
@@ -214,7 +213,7 @@ export function bindNotifyChips(root: HTMLElement, selectedIds: Set<number>) {
   });
 }
 
-async function uploadEditorFile(file: File, { projectKey, issueId = null, wikiId = null, internal = false }: UploadOpts) {
+async function uploadEditorFile(file: File, { projectKey, issueId = null, wikiId = null }: UploadOpts) {
   if (!projectKey) {
     toast('アップロード先のプロジェクトが特定できません', 'error');
     return null;
@@ -223,7 +222,6 @@ async function uploadEditorFile(file: File, { projectKey, issueId = null, wikiId
   fd.append('file', file);
   if (issueId) fd.append('issue_id', String(issueId));
   if (wikiId) fd.append('wiki_id', String(wikiId));
-  if (internal) fd.append('is_internal', '1');
   // Without an issue or page yet, the file is kept out of the shared files and attached when the issue or page is saved.
   if (!issueId && !wikiId) fd.append('inline', '1');
   toast(`${file.name} をアップロード中...`);
@@ -418,7 +416,6 @@ export function bindMarkdownToolbar(
           projectKey,
           issueId: uploadOpts.issueId || null,
           wikiId: uploadOpts.wikiId || null,
-          internal: uploadOpts.internal,
         });
         if (!att) continue;
         const url = `/api/attachments/${att.id}/download`;

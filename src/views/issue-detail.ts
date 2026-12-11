@@ -721,7 +721,6 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
     bindMarkdownToolbar(container.querySelector<HTMLElement>('#comment-md-editor')!, cmTa, cmPrev, 'cm', meta?.members || [], {
       projectKey: i.project_key,
       issueId: i.id,
-      internal: true,
     });
     bindNotifyChips(cmNotifyHost, cmNotifyIds);
     bindBallPassButton(container.querySelector<HTMLElement>('#pass-ball-btn')!, i, meta?.members || [], () => reloadPreservingDrafts());

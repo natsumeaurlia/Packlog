@@ -1,6 +1,5 @@
-import { describe, it, setSystemTime, spyOn } from 'bun:test';
+import { describe, it, setSystemTime } from 'bun:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { sha256Hex } from '../../server/auth.ts';
 import { reindexIssue } from '../../server/jp-search.ts';
 import { LINK_ROUTES } from '../../server/project-share.ts';
@@ -265,110 +264,6 @@ describe('project share links', () => {
     }
     assert.equal((await view.call('GET', '/api/projects/TASK/wikis/Secret')).status, 404);
     assert.equal((await view.call('GET', paths['GET /api/attachments/:id/download'])).data, 'file of TASK');
-
-    const issueId = w.one<{ id: number }>("SELECT id FROM issues WHERE issue_key = 'TASK-1'").id;
-    const plan = { filename: 'plan.txt', issue_id: issueId, content_base64: Buffer.from('plan').toString('base64') };
-    const planId = (await w.adminCall('POST', '/api/projects/TASK/files/upload', plan)).data.attachment.id;
-    await w.adminCall('POST', '/api/issues/TASK-1/comments', { content: `[plan](/api/attachments/${planId}/download)`, is_internal: true });
-    for (const get of [(url: string) => view.call('GET', url), suzuki]) {
-      const listed = (await get('/api/issues/TASK-1')).data.attachments.map((a: { id: number }) => a.id);
-      assert.ok(listed.includes(planId), 'an internal note that quotes a public file hides nothing');
-      assert.equal((await get(`/api/attachments/${planId}/download`)).status, 200);
-    }
-  });
-
-  it('hides from every guest the files of the comment box until their uploader puts them in public text', async () => {
-    const w = await setup();
-    const view = await w.link();
-    w.sqlite.prepare("UPDATE project_members SET role = 'guest' WHERE user_id = ?").run(userIdOf(w.sqlite, 'suzuki'));
-    w.sqlite.prepare("UPDATE users SET role = 'guest' WHERE user_id = 'tanaka'").run();
-    const issue_id = w.one<{ id: number }>("SELECT id FROM issues WHERE issue_key = 'TASK-1'").id;
-    const md = (id: number) => `![f](/api/attachments/${id}/download)`;
-    const upload = async (headers: Record<string, string>, is_internal: boolean) =>
-      (
-        await w.app.request('/api/projects/TASK/files/upload', {
-          method: 'POST',
-          headers,
-          body: { filename: 'f.txt', content_base64: Buffer.from('f').toString('base64'), issue_id, is_internal },
-        })
-      ).data.attachment.id as number;
-    const comment = async (headers: Record<string, string>, content: string, is_internal = false) => {
-      const res = await w.app.request('/api/issues/TASK-1/comments', { method: 'POST', headers, body: { content, is_internal } });
-      assert.equal(res.status, 200, content);
-      return res.data.commentId as number;
-    };
-    const files: Record<string, number> = {};
-    for (const [name, flag] of [
-      ['pasted', '1'],
-      ['pastedAsTrue', 'true'],
-    ]) {
-      const form = new FormData();
-      form.set('file', new File(['f'], 'f.txt'));
-      form.set('issue_id', String(issue_id));
-      form.set('is_internal', flag);
-      files[name] = (
-        await w.app.request('/api/projects/TASK/files/upload', { method: 'POST', headers: w.admin, body: form })
-      ).data.attachment.id;
-    }
-    for (const name of ['noted', 'both', 'quotedByOthers', 'addedByEdit', 'described', 'quotedElsewhere']) {
-      files[name] = await upload(w.admin, true);
-    }
-    files.publicQuoted = await upload(w.admin, false);
-    const note = await comment(w.admin, `note ${md(files.noted)}`, true);
-    const noteUrl = `/api/issues/TASK-1/comments/${note}`;
-    assert.equal((await w.adminCall('PATCH', noteUrl, { content: `note, edited ${md(files.noted)}` })).status, 200);
-    assert.equal((await w.adminCall('DELETE', noteUrl)).status, 200);
-    await comment(w.admin, `note ${md(files.publicQuoted)} ${md(files.both)} ${md(files.quotedByOthers)}`, true);
-    await comment(w.admin, `public ${md(files.both)}`);
-    await comment(w.as('sato'), `quote ${md(files.quotedByOthers)}`);
-    const later = await comment(w.admin, 'public, file added later');
-    await w.adminCall('PATCH', `/api/issues/TASK-1/comments/${later}`, { content: `public ${md(files.addedByEdit)}` });
-    await w.adminCall('PATCH', '/api/issues/TASK-1', { description: `spec ${md(files.described)}` });
-    await w.adminCall('POST', '/api/issues/TASK-2/comments', { content: `see ${md(files.quotedElsewhere)}` });
-    const guestOwn = await upload(w.as('suzuki'), true);
-
-    const seen = async (call: (url: string) => Promise<{ status: number; data: any }>) => {
-      const listed = (await call('/api/issues/TASK-1')).data.attachments.map((a: { id: number }) => a.id);
-      const shown: string[] = [];
-      for (const [name, id] of Object.entries({ ...files, guestOwn })) {
-        const status = (await call(`/api/attachments/${id}/download`)).status;
-        assert.equal(listed.includes(id), status === 200, name);
-        if (status === 200) shown.push(name);
-      }
-      for (const query of ['', '?keyword=TASK-1']) {
-        const rows = (await call(`/api/projects/TASK/issues${query}`)).data.issues;
-        assert.equal(rows.find((i: { issue_key: string }) => i.issue_key === 'TASK-1').attachment_count, listed.length, query);
-      }
-      return shown;
-    };
-    const everything = [
-      'pasted',
-      'pastedAsTrue',
-      'noted',
-      'both',
-      'quotedByOthers',
-      'addedByEdit',
-      'described',
-      'quotedElsewhere',
-      'publicQuoted',
-      'guestOwn',
-    ];
-    const shown = (...mine: string[]) =>
-      everything.filter((n) => !['pasted', 'pastedAsTrue', 'noted', 'quotedByOthers', 'guestOwn'].includes(n) || mine.includes(n));
-    const as = (handle: string) => (url: string) => w.app.request(url, { headers: w.as(handle) });
-    assert.deepEqual(await seen((url) => view.call('GET', url)), shown());
-    assert.deepEqual(await seen(as('suzuki')), shown('guestOwn'), 'project guest');
-    assert.deepEqual(await seen(as('tanaka')), shown(), 'space guest');
-    assert.deepEqual(await seen(as('admin')), everything);
-
-    await w.adminCall('POST', '/api/projects/TASK/wikis', { name: 'Public', content: 'x' });
-    const wiki_id = w.one<{ id: number }>("SELECT id FROM wikis WHERE name = 'Public'").id;
-    const body = { filename: 'w.txt', content_base64: 'eA==', issue_id, wiki_id, is_internal: true };
-    const { data } = await w.app.request('/api/projects/TASK/files/upload', { method: 'POST', headers: w.as('suzuki'), body });
-    const onPage = async (call: (url: string) => Promise<{ data: any }>) =>
-      (await call('/api/projects/TASK/wikis/Public')).data.attachments.some((a: { id: number }) => a.id === data.attachment.id);
-    const readers = [(url: string) => view.call('GET', url), as('tanaka'), as('suzuki'), as('sato')];
-    assert.deepEqual(await Promise.all(readers.map(onPage)), [false, false, true, true]);
   });
 
   it('shows a link no wiki history, and no guest what a page said while it was internal', async () => {
@@ -426,67 +321,6 @@ describe('project share links', () => {
       const shown = (await view.call('GET', `/api/issues/${key}`)).data.comments.length;
       assert.equal(rows.find((i: { issue_key: string }) => i.issue_key === key).comment_count, shown, key);
     }
-  });
-
-  it("marks in 0018 the files their uploader's internal note holds and no public text does", async () => {
-    const w = await setup();
-    const issue_id = w.one<{ id: number }>("SELECT id FROM issues WHERE issue_key = 'TASK-1'").id;
-    const ids: Record<string, number> = {};
-    const names = ['noted', 'padded', 'suffixed', 'othersNote', 'alsoPublic', 'described', 'nowhere', 'uploaderDeleted'];
-    for (const name of [...names, 'quotedElsewhere', 'describedElsewhere', 'quotedInWeb']) {
-      ids[name] = (
-        await w.adminCall('POST', '/api/projects/TASK/files/upload', { filename: `${name}.txt`, content_base64: 'eA==', issue_id })
-      ).data.attachment.id;
-    }
-    const url = (id: number | string) => `/api/attachments/${id}/download`;
-    const notedIds = [ids.noted, `000${ids.padded}`, `9${ids.suffixed}`, ids.alsoPublic, ids.described];
-    const note = [...notedIds, ids.quotedElsewhere, ids.describedElsewhere, ids.quotedInWeb].map(url).join(' ');
-    await w.adminCall('POST', '/api/issues/TASK-1/comments', { content: note, is_internal: true });
-    await w.app.request('/api/issues/TASK-1/comments', {
-      method: 'POST',
-      headers: w.as('sato'),
-      body: { content: url(ids.othersNote), is_internal: true },
-    });
-    await w.adminCall('POST', '/api/issues/TASK-1/comments', { content: url(ids.alsoPublic) });
-    await w.adminCall('PATCH', '/api/issues/TASK-1', { description: url(ids.described) });
-    await w.adminCall('POST', '/api/issues/TASK-2/comments', { content: url(ids.quotedElsewhere) });
-    await w.adminCall('PATCH', '/api/issues/TASK-2', { description: url(ids.describedElsewhere) });
-    await w.adminCall('POST', '/api/issues/WEB-1/comments', { content: url(ids.quotedInWeb) });
-    const gone = await w.adminCall('POST', '/api/issues/TASK-1/comments', { content: url(ids.uploaderDeleted), is_internal: true });
-    w.sqlite.prepare('UPDATE attachments SET uploaded_by = NULL WHERE id = ?').run(ids.uploaderDeleted);
-    w.sqlite.prepare('UPDATE issue_comments SET created_by = NULL WHERE id = ?').run(gone.data.commentId);
-    const sql = readFileSync(`${import.meta.dirname}/../../db/migrations/0018_project_share_links.sql`, 'utf8');
-    w.sqlite.exec(sql.split('--> statement-breakpoint').find((s) => s.includes('UPDATE attachments SET is_internal = 1'))!);
-    const marked = (id: number) => w.one<{ is_internal: number }>('SELECT is_internal FROM attachments WHERE id = ?', id).is_internal;
-    assert.deepEqual(Object.fromEntries(Object.entries(ids).map(([name, id]) => [name, marked(id)])), {
-      noted: 1,
-      padded: 0,
-      suffixed: 0,
-      othersNote: 0,
-      alsoPublic: 0,
-      described: 0,
-      nowhere: 0,
-      uploaderDeleted: 1,
-      quotedElsewhere: 0,
-      describedElsewhere: 0,
-      quotedInWeb: 1,
-    });
-  });
-
-  it('leaves a file internal when the comment that makes it public is not stored', async () => {
-    const w = await setup();
-    const issue_id = w.one<{ id: number }>("SELECT id FROM issues WHERE issue_key = 'TASK-1'").id;
-    const file = { filename: 'f.txt', content_base64: 'eA==', issue_id, is_internal: true };
-    const { id } = (await w.adminCall('POST', '/api/projects/TASK/files/upload', file)).data.attachment;
-    w.sqlite.exec("CREATE TRIGGER no_comment BEFORE INSERT ON issue_comments BEGIN SELECT RAISE(ABORT, 'no comment'); END");
-    const quiet = spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      const res = await w.adminCall('POST', '/api/issues/TASK-1/comments', { content: `/api/attachments/${id}/download` });
-      assert.equal(res.status, 500);
-    } finally {
-      quiet.mockRestore();
-    }
-    assert.equal(w.one<{ is_internal: number }>('SELECT is_internal FROM attachments WHERE id = ?', id).is_internal, 1);
   });
 
   it('never opens settings, members, integrations, keys, exports or imports', async () => {

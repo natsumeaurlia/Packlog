@@ -3,7 +3,6 @@ import { hydrateIssuesWithPeople } from '#server/assignees.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody, csvEscape, safeJsonParse } from '#server/http.ts';
 import { PRIORITY_MAP, checkIssueInput, createIssue, mergeCustomFields, visibleCommentsSql } from '#server/issues.ts';
-import { hidesInternalFiles } from '#server/files.ts';
 import { buildFtsQuery, containsLikePattern, ensureSearchIndexBackfilled } from '#server/jp-search.ts';
 import { requireProject } from '#server/projects.ts';
 import type { CustomFieldRow, IssueRow } from '#server/types.ts';
@@ -33,7 +32,6 @@ export const GET = defineHandler(async (c) => {
   const { env, url } = apiContext(c);
   const { denied, user, project, role } = await requireProject(c);
   if (denied) return denied;
-  const hidesFiles = hidesInternalFiles(user, role);
 
   const sp = url.searchParams;
   const where = ['i.project_id = ?'];
@@ -309,7 +307,7 @@ export const GET = defineHandler(async (c) => {
          LEFT JOIN (
            SELECT issue_id, COUNT(*) as attachment_count
              FROM attachments
-             WHERE issue_id IN (SELECT id FROM page) ${hidesFiles ? 'AND (is_internal = 0 OR uploaded_by = ?)' : ''}
+             WHERE issue_id IN (SELECT id FROM page)
              GROUP BY issue_id
          ) atc ON atc.issue_id = i.id
          LEFT JOIN (
@@ -319,7 +317,7 @@ export const GET = defineHandler(async (c) => {
              GROUP BY target_id
          ) src ON src.target_id = i.id
          ORDER BY ${sortCol} ${orderDir}, i.key_id DESC`
-    ).bind(...params, limit, offset, ...(hidesFiles ? [user.id] : [])),
+    ).bind(...params, limit, offset),
   ]);
 
   const countRow = countRes.results[0] as { total: number } | undefined;

@@ -21,8 +21,8 @@ type Item = {
   due_date?: string;
   due_time?: string;
 };
-/** `answer` with a status other than 200 refuses the request; `current` is the item a refusal can carry. */
-type Sent = { path: string; method: string; body: any; answer: (checklists: unknown, status?: number, current?: Item) => Promise<void> };
+/** `answer` with a status other than 200 refuses the request, with `code` when the server gives one. */
+type Sent = { path: string; method: string; body: any; answer: (checklists: unknown, status?: number, code?: string) => Promise<void> };
 
 const lists = (...items: Item[][]) => items.map((list, at) => ({ id: at + 1, title: `リスト${at + 1}`, items: list }));
 const item = (id: number, checked = 0, more: Partial<Item> = {}): Item => ({ id, content: `項目${id}`, checked, ...more });
@@ -35,8 +35,8 @@ const fetchStub = (path: string, init: RequestInit) =>
       path,
       method: init.method!,
       body: init.body ? JSON.parse(init.body as string) : undefined,
-      answer: async (checklists, status = 200, current) => {
-        resolve(Response.json(status === 200 ? { checklists } : { error: '保存できませんでした', current }, { status }));
+      answer: async (checklists, status = 200, code) => {
+        resolve(Response.json(status === 200 ? { checklists } : { error: '保存できませんでした', code }, { status }));
         await tick();
       },
     });
@@ -135,6 +135,18 @@ describe('the checklist section of an issue', () => {
     await sent[2].answer(lists([item(1), item(3)]));
     assert.equal($('#cl-add-form [name="title"]').value, '書き直し');
     $('#cl-add-form [data-cl-cancel]').click();
+
+    $('[data-cl-rename="1"]').click();
+    $('#cl-rename-1 [name="title"]').value = '改名';
+    submit($('#cl-rename-1'));
+    await tick();
+    const items = ['/api/issues/TASK-1/checklists/1/items', 'POST', { content: '新しい項目' }];
+    assert.deepEqual(
+      sent.map(({ path, method, body }) => [path, method, body]),
+      [items, items, ['/api/issues/TASK-1/checklists', 'POST', { title: 'リストA' }], ['/api/issues/TASK-1/checklists/1', 'PATCH', { title: '改名' }]]
+    );
+    await sent[3].answer([{ id: 1, title: '改名', items: [item(1), item(3)] }]);
+    assert.equal($('#cl-rename-1'), null);
   });
 
   /** Opens item 1, rewrites its content and submits. The save is on its way. */
@@ -174,16 +186,48 @@ describe('the checklist section of an issue', () => {
     await sent[1].answer(lists([{ ...item(1), content: '書き換え', due_date: '2026-12-25' }]));
   });
 
-  it('sends a time with its date, which another change may have cleared since the form was opened', async () => {
-    const dated = item(1, 0, { due_date: '2026-12-21', due_time: '' });
-    mount(lists([dated]));
+  it('sends a new time without the date the form was opened with, which an earlier save or someone else may have changed', async () => {
+    mount(lists([item(1, 0, { due_date: '2026-12-20' })]));
     $('[data-cl-item-edit="1"]').click();
+    $('#cl-item-edit-1 [name="due_date"]').value = '2026-12-25';
+    submit($('#cl-item-edit-1'));
+    await tick();
+    // Opened again before the save answers, the form shows the date as it was.
+    $('#cl-item-edit-1 [data-cl-cancel]').click();
+    $('[data-cl-item-edit="1"]').click();
+    await sent[0].answer(lists([item(1, 0, { due_date: '2026-12-25' })]));
     $('#cl-item-edit-1 [name="due_time"]').value = '10:00';
     submit($('#cl-item-edit-1'));
     await tick();
-    assert.deepEqual(sent[0].body, { due_date: '2026-12-21', due_time: '10:00' });
-    await sent[0].answer(lists([{ ...dated, due_time: '10:00' }]));
+    assert.deepEqual(
+      [sent.map((request) => request.body), $('#cl-item-edit-1 [name="due_date"]').value],
+      [[{ due_date: '2026-12-25' }, { due_time: '10:00' }], '2026-12-20']
+    );
+    await sent[1].answer(lists([item(1, 0, { due_date: '2026-12-25', due_time: '10:00' })]));
   });
+
+  for (const [code, status] of [
+    ['TIME_WITHOUT_DATE', 400],
+    ['CONFLICT', 409],
+  ] as const) {
+    it(`sends the date the form shows after a time was refused with ${code}, and after another refusal does not`, async () => {
+      mount(lists([item(1, 0, { due_date: '2026-12-20' })]));
+      $('[data-cl-item-edit="1"]').click();
+      $('#cl-item-edit-1 [name="due_time"]').value = '10:00';
+      for (const refusal of [undefined, code]) {
+        submit($('#cl-item-edit-1'));
+        await tick();
+        await sent.at(-1)!.answer(null, status, refusal);
+      }
+      submit($('#cl-item-edit-1'));
+      await tick();
+      assert.deepEqual(
+        sent.map((request) => request.body),
+        [{ due_time: '10:00' }, { due_time: '10:00' }, { due_date: '2026-12-20', due_time: '10:00' }]
+      );
+      await sent[2].answer(lists([item(1, 0, { due_date: '2026-12-20', due_time: '10:00' })]));
+    });
+  }
 
   it('sends the time the form shows: with a date typed again after it was stored empty, and without a date for the server to refuse', async () => {
     const timed = item(1, 0, { due_date: '2026-12-20', due_time: '15:00' });
@@ -211,7 +255,7 @@ describe('the checklist section of an issue', () => {
     await tick();
     await sent[2].answer(null, 400);
 
-    // An item that never had a date: the time typed goes with its empty date, and a refusal leaves it in the form too.
+    // An item that never had a date: the time typed goes alone, and a refusal leaves it in the form too.
     $('[data-cl-item-edit="2"]').click();
     $('#cl-item-edit-2 [name="due_time"]').value = '09:00';
     submit($('#cl-item-edit-2'));
@@ -224,7 +268,7 @@ describe('the checklist section of an issue', () => {
           { due_date: '' },
           { due_date: '2026-12-25', due_time: '15:00' },
           { due_date: '', due_time: '10:00' },
-          { due_date: '', due_time: '09:00' },
+          { due_time: '09:00' },
         ],
         '15:00',
         '10:00',

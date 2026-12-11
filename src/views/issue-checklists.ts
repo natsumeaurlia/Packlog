@@ -1,4 +1,4 @@
-import { api, esc, formatDateWithTime, optionsHtml, toast, type ApiData } from '../api.ts';
+import { api, esc, formatDateWithTime, optionsHtml, toast, type ApiData, type ApiError } from '../api.ts';
 
 interface EditInitial {
   id: number;
@@ -109,6 +109,10 @@ function render(section: Section, forms = [...section.host.querySelectorAll('for
   (focused?.isConnected ? focused : focused?.id ? document.getElementById(focused.id) : null)?.focus();
 }
 
+// The codes of a save of a time refused for want of its date: the item had none, or lost it while the save was on its way.
+const NO_DATE_FOR_TIME = ['TIME_WITHOUT_DATE', 'CONFLICT'];
+
+/** Null once the server took the write, else the refusal, which is already shown. */
 async function send(section: Section, path: string, method: 'POST' | 'PATCH' | 'DELETE', body?: Record<string, unknown>) {
   section.version += 1;
   section.pendingWrites += 1;
@@ -116,10 +120,10 @@ async function send(section: Section, path: string, method: 'POST' | 'PATCH' | '
   section.queue = request.catch(() => {});
   try {
     section.checklists = (await request).checklists ?? section.checklists;
-    return true;
+    return null;
   } catch (err) {
     toast((err as Error).message, 'error');
-    return false;
+    return err as ApiError;
   } finally {
     section.pendingWrites -= 1;
     section.version += 1;
@@ -164,8 +168,6 @@ function formRequest(section: Section, form: HTMLFormElement): [string, 'POST' |
   if (!init || assignee !== init.assignee) patch.assignee_id = assignee ? Number(assignee) : null;
   if (!init || dueDate !== init.dueDate) patch.due_date = dueDate;
   if (!init || dueTime !== init.dueTime) patch.due_time = dueTime;
-  // A time is the time of its date, which another change may have cleared since the form was opened.
-  if (patch.due_time) patch.due_date = dueDate;
   return Object.keys(patch).length > 0 ? [`/checklist-items/${id}`, 'PATCH', patch] : null;
 }
 
@@ -276,8 +278,9 @@ export function mountIssueChecklists(
     const editToken = section.editToken;
     const addInput = form.dataset.clItemForm ? form.querySelector<HTMLInputElement>('input[name="content"]') : null;
     const sent = form.dataset.clItemEditForm ? editValues(form) : null;
-    void send(section, ...req).then((ok) => {
+    void send(section, ...req).then((refused) => {
       delete form.dataset.sending;
+      const ok = !refused;
       if (ok) {
         const unchanged = sameSnapshot(formSnapshot(form), snapshot);
         if (form.dataset.clItemForm) {
@@ -298,6 +301,9 @@ export function mountIssueChecklists(
           // A date stored empty took its time with it, also a time the form still shows.
           section.editInitial = sent.dueDate ? sent : { ...sent, dueTime: '' };
         }
+      } else if (section.editToken === editToken && section.editInitial && NO_DATE_FOR_TIME.includes(refused.code)) {
+        // The item holds no date for the time sent, whatever the form was opened with. Its next save sends the date it shows.
+        Object.assign(section.editInitial, { dueDate: '', dueTime: '' });
       }
       const active = document.activeElement;
       render(section);

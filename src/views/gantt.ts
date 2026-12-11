@@ -728,16 +728,21 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
           // An item's bar moves only the item's dates; its times are left untouched.
           const itemId = bar.dataset.itemId;
           const id = barId(bar);
+          const row = (): ApiData | undefined =>
+            itemId
+              ? drawn.checklistItems?.find((item: ApiData) => String(item.id) === itemId)
+              : drawn.issues?.find((issue: ApiData) => issue.issue_key === bar.dataset.barKey);
+          const dragged = row();
           saving.add(id);
           try {
             await api(itemId ? `${issuePath}/checklist-items/${encodeURIComponent(itemId)}` : issuePath, {
               method: 'PATCH',
               body,
             });
-            const saved = itemId
-              ? drawn.checklistItems?.find((item: ApiData) => String(item.id) === itemId)
-              : drawn.issues?.find((issue: ApiData) => issue.issue_key === bar.dataset.barKey);
-            if (saved) Object.assign(saved, body);
+            // The chart may have been read again meanwhile, with dates another session set after this save. Only the
+            // dates the drag began with are replaced.
+            const now = row();
+            if (now && now.start_date === dragged?.start_date && now.due_date === dragged?.due_date) Object.assign(now, body);
             toast(
               `${bar.dataset.barKey}${itemId ? ' のチェックリストの項目' : ''} の日程を更新しました (${body.start_date || '未設定'} 〜 ${body.due_date || '未設定'})`
             );

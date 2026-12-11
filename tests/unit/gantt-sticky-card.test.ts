@@ -527,15 +527,16 @@ describe('Gantt view markup and row click behavior', () => {
       if (init?.method === 'PATCH') {
         const body = JSON.parse(init.body as string);
         patchCalls.push({ url, body });
-        if (holdNextPatch) {
-          holdNextPatch = false;
-          await new Promise<void>((resolve) => (releasePatch = resolve));
-        }
         if (failNextPatch) {
           failNextPatch = false;
           return new Response(JSON.stringify({ error: 'Not Found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
         }
         Object.assign(items.find((item) => url.endsWith(`/checklist-items/${item.id}`)) ?? {}, body);
+        // A held save is stored already; it is its answer that waits.
+        if (holdNextPatch) {
+          holdNextPatch = false;
+          await new Promise<void>((resolve) => (releasePatch = resolve));
+        }
         return jsonResponse({ ok: true });
       }
       if (url.startsWith('/api/issues/')) {
@@ -626,13 +627,30 @@ describe('Gantt view markup and row click behavior', () => {
         await flushAsync();
         assert.deepEqual([patchCalls[2].body, bar().dataset.end], [{ due_date: '2026-12-10' }, '2026-12-10']);
 
-        // A refused save, with the read after it failing too, leaves the bar where it was.
+        // The answer of a save comes after the chart was read again, with a date another session set after that save.
+        // That date stays, also when the read after the save fails.
+        holdNextPatch = true;
+        releasePatch = null;
+        const late = dragBar(bar(), 56);
+        await waitFor(() => releasePatch !== null);
+        items.find((item) => item.id === 99)!.due_date = '2026-12-20';
+        harness.getControl('#g-items')!.onchange!({ target: { value: 'show' } });
+        await waitFor(() => bar().dataset.end === '2026-12-20');
+        failGets = 1;
+        releasePatch!();
+        await late;
+        await flushAsync();
+        assert.deepEqual([patchCalls[3].body, failGets, bar().dataset.end], [{ due_date: '2026-12-12' }, 0, '2026-12-20']);
+
+        // A refused save, with the read after it failing too, draws the bar again where it was.
         const before = bar();
         failNextPatch = true;
         failGets = 1;
+        harness.getRight()!.scrollLeft = 140;
+        harness.events.length = 0;
         await dragBar(bar(), 56);
         await flushAsync();
-        assert.deepEqual([patchCalls.length, bar()], [4, before]);
+        assert.deepEqual([patchCalls.length, bar(), harness.events], [5, before, ['replaceWith', 'scrollLeft=140']]);
 
         // Month-scale 1-day bar inward resize clamps to no date change, sends no PATCH, and restores 14px width.
         harness.getControl('#g-scale')!.onchange!({ target: { value: 'month' } });
@@ -640,8 +658,8 @@ describe('Gantt view markup and row click behavior', () => {
         const monthBar = parseBar(harness.container.innerHTML, 99);
         await dragBar(monthBar, -28, 'right');
         await flushAsync();
-        assert.equal(patchCalls.length, 4);
-        assert.equal(parseBar(harness.container.innerHTML, 99).style.width, '14px');
+        assert.equal(patchCalls.length, 5);
+        assert.equal(monthBar.style.width, '14px');
 
         // Out-of-order responses from show/hide toggles keep the latest selection, then hiding drops items while keeping toggle.
         holdNextGet = true;

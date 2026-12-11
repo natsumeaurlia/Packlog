@@ -1,6 +1,6 @@
 import { and, eq } from 'drizzle-orm';
 import { defineHandler } from 'void';
-import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
+import { apiNotFound, digitsParam } from '#server/context.ts';
 import { shareManagersOnly } from '#server/file-share.ts';
 import { error, json } from '#server/http.ts';
 import { orm } from '#server/orm.ts';
@@ -12,7 +12,7 @@ export const DELETE = defineHandler(async (c) => {
   if (denied) return denied;
   const id = digitsParam(c, 'id');
   if (id === null) return apiNotFound(c);
-  const res = await orm(apiContext(c).env.DB)
+  const res = await orm(c.env.DB)
     .delete(fileShareLinks)
     .where(and(eq(fileShareLinks.id, Number(id)), eq(fileShareLinks.project_id, project.id)));
   return res.meta.changes ? json({ ok: true }) : error('共有リンクが見つかりません', 404);

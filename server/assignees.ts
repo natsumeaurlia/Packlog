@@ -428,7 +428,8 @@ export async function passIssueBall(
     now
   );
   const db = orm(env.DB);
-  const [, [updated = issue], [{ id: commentId }], [ball]] = await db.batch([
+  const noHolder = { ball_holder_id: null, ball_holder_name: null, ball_holder_color: null };
+  const [, [updated = issue], [{ id: commentId }], [ball = noHolder]] = await db.batch([
     ballUpsert,
     db.update(issues).set({ updated_by: user.id, updated_at: now }).where(eq(issues.id, issue.id)).returning(),
     db
@@ -495,6 +496,5 @@ export async function passIssueBall(
   });
 
   const [hydrated] = await hydrateIssuesWithPeople(env.DB, [updated]);
-  const noHolder = { ball_holder_id: null, ball_holder_name: null, ball_holder_color: null };
-  return { error: null, issue: { ...hydrated, ...(ball ?? noHolder) }, changeLog, commentId };
+  return { error: null, issue: { ...hydrated, ...ball }, changeLog, commentId };
 }

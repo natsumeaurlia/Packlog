@@ -281,10 +281,10 @@ describe('multiple categories per issue', () => {
     const asWritten = async (sql: RegExp, before: () => void, fn: () => Promise<void>) => {
       const prepare = DB.prepare.bind(DB);
       let fired = 0;
-      DB.prepare = ((text: string) => {
+      DB.prepare = (text: string) => {
         if (sql.test(text) && ++fired === 1) before();
         return prepare(text);
-      }) as D1Database['prepare'];
+      };
       try {
         await fn();
       } finally {

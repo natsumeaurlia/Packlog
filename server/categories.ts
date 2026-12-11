@@ -139,19 +139,24 @@ export async function readCategoryChange(
   db: D1Database,
   issue: { id: number },
   body: RequestBody
-): Promise<{ error: string; change: null } | { error: null; change: CategoryChange | null }> {
+): Promise<{ error: string; change: null } | { error: null; change: CategoryChange | null; readAt?: string }> {
   const parsed = parseCategoryIds(body);
   if (parsed.error !== null) return { error: parsed.error, change: null };
   const next = parsed.ids;
   if (next === undefined) return { error: null, change: null };
-  const { results } = await categoryHydrationStatement(db, JSON.stringify([issue.id])).all<CategoryHydrationRow>();
+  // Read in one batch, so the version is the one the list was read at.
+  const [{ results }, version] = await db.batch<CategoryHydrationRow & { updated_at: string }>([
+    categoryHydrationStatement(db, JSON.stringify([issue.id])),
+    db.prepare('SELECT updated_at FROM issues WHERE id = ?').bind(issue.id),
+  ]);
+  const readAt = version.results[0]?.updated_at;
   const current = results.map((row) => row.id);
   const sameList = current[0] === next[0] && current.length === next.length && current.every((id) => next.includes(id));
   // The first one listed is the primary, unless an old Worker cleared the primary: then it is one of the others, and
   // naming it stores it as the primary. `is_primary` is read with the list, so the two are of one moment.
   const restoresPrimary = sameList && results.length > 0 && !results[0].is_primary;
-  if (sameList && !restoresPrimary) return { error: null, change: null };
-  return { error: null, change: { current, next, added: next.filter((id) => !current.includes(id)), restoresPrimary } };
+  if (sameList && !restoresPrimary) return { error: null, change: null, readAt };
+  return { error: null, change: { current, next, added: next.filter((id) => !current.includes(id)), restoresPrimary }, readAt };
 }
 
 /** The order SQLite gives names. A plain sort puts a surrogate pair before the characters from U+E000 on. */

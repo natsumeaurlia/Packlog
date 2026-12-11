@@ -77,7 +77,12 @@ describe('multiple categories per issue', () => {
     ]);
 
     const key = issue.issue_key as string;
-    assert.equal((await call('PATCH', `/api/issues/${key}`, { category_ids: [review, design] })).data.commentId, null);
+    // Saving what the issue has writes nothing, with categories or with none.
+    const same = await call('PATCH', `/api/issues/${key}`, { category_ids: [review, design] });
+    assert.deepEqual([same.data.commentId, same.data.issue.updated_at], [null, issue.updated_at]);
+    const bare = (await call('POST', '/api/projects/TASK/issues', { summary: 'カテゴリーなし' })).data.issue;
+    for (const body of [{ category_ids: [] }, { category_id: null }])
+      assert.equal((await call('PATCH', `/api/issues/${bare.issue_key}`, body)).data.issue.updated_at, bare.updated_at);
 
     const reordered = await call('PATCH', `/api/issues/${key}`, { category_ids: [ops, review] });
     assert.equal(reordered.data.issue.category_id, ops);
@@ -486,6 +491,18 @@ describe('multiple categories per issue', () => {
         const body = { category_ids: [catA, catB], expected_updated_at: swapped.updated_at };
         const late = await call('PATCH', `/api/issues/${swapped.issue_key}`, body);
         assert.deepEqual([late.status, late.data.current.category_ids], [409, [catB, catA]]);
+      }
+    );
+    // So is one that stores what this request names: nothing is left to write, and the version it read is still stale.
+    const matched = (await call('POST', '/api/projects/TASK/issues', { summary: '同じ変更', category_id: catA })).data.issue;
+    await asWritten(
+      /^SELECT i\.id AS issue_id, c\.id, c\.name/,
+      () => sqlite.prepare("UPDATE issues SET category_id = ?, updated_at = '2999-01-01 00:00:00' WHERE id = ?").run(catB, matched.id),
+      async () => {
+        const body = { category_id: catB, comment: '同時', expected_updated_at: matched.updated_at };
+        const late = await call('PATCH', `/api/issues/${matched.issue_key}`, body);
+        const comments = sqlite.prepare('SELECT COUNT(*) AS n FROM issue_comments WHERE issue_id = ?').get(matched.id) as Row;
+        assert.deepEqual([late.status, late.data.current.category_ids, comments.n], [409, [catB], 0]);
       }
     );
   });

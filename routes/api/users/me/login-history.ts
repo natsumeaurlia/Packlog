@@ -1,7 +1,6 @@
 import { and, desc, eq, gte } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import { requireAuth, sqlTime } from '#server/auth.ts';
-import { apiContext } from '#server/context.ts';
 import { json } from '#server/http.ts';
 import { orm } from '#server/orm.ts';
 import { auditLogs } from '#server/schema.ts';
@@ -10,11 +9,10 @@ const HISTORY_DAYS = 30;
 
 /** The caller's sign-in, failed sign-in and sign-out events of the last 30 days, newest first. */
 export const GET = defineHandler(async (c) => {
-  const { env } = apiContext(c);
   const { denied, user } = requireAuth(c.get('currentUser'));
   if (denied) return denied;
   const since = sqlTime(Date.now() - HISTORY_DAYS * 24 * 60 * 60 * 1000);
-  const events = await orm(env.DB)
+  const events = await orm(c.env.DB)
     .select({
       id: auditLogs.id,
       action: auditLogs.action,

@@ -256,8 +256,12 @@ function coerce(value: unknown, field: Field, name: string): unknown {
 
 /** Resolves names to ids. The result keeps the shape of the field: a list, comma-separated text, or one id. */
 async function lookUp(value: unknown, name: string, field: Field, lookup: Lookup, resolver: Resolver): Promise<unknown> {
-  const one = async (item: unknown): Promise<string | number> =>
-    field.keep?.includes(String(item).trim()) ? String(item).trim() : resolver(lookup, item);
+  const one = async (item: unknown): Promise<string | number> => {
+    // An object would be looked up as an empty name, which a user can have.
+    if (typeof item === 'object') throw new UsageError(`${name} には名前か ID を指定してください`);
+    const text = scalarText(item).trim();
+    return field.keep?.includes(text) ? text : resolver(lookup, item);
+  };
   if (field.type === 'integer[]') return Promise.all(splitList(value, name).map(one));
   if (field.type === 'string') return (await Promise.all(splitList(value, name).map(one))).join(',');
   return one(value);

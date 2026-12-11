@@ -597,11 +597,14 @@ export async function renderProjectSettings(
     const cfTypeSel = container.querySelector<HTMLSelectElement>('#cf-type-sel');
     const cfOptionsIn = container.querySelector<HTMLTextAreaElement>('#cf-options-in');
     if (cfTypeSel && cfOptionsIn) {
-      cfTypeSel.onchange = () => {
+      const showOptions = () => {
         const isSelect = cfTypeSel.value === 'select';
         cfOptionsIn.style.display = isSelect ? '' : 'none';
         cfOptionsIn.required = isSelect;
       };
+      cfTypeSel.onchange = showOptions;
+      // A reset changes the type without a change event, and only after its own event.
+      cfTypeSel.form?.addEventListener('reset', () => setTimeout(showOptions));
     }
     bindPost('#add-template-form', `/api/projects/${encodeURIComponent(projectKey)}/templates`);
 

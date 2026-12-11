@@ -52,7 +52,8 @@ function truncate(text: string, max: number): string {
 function cellText(value: unknown): string {
   if (value === null || value === undefined) return '';
   const isList = Array.isArray(value) && value.every(isScalar);
-  const text = isList ? value.join(', ') : isScalar(value) ? String(value) : JSON.stringify(value);
+  // A column can name an inherited function, which has no JSON text.
+  const text = isList ? value.join(', ') : isScalar(value) ? String(value) : typeof value === 'object' ? JSON.stringify(value) : '';
   return truncate(text.replace(/\s+/g, ' ').trim(), MAX_CELL_WIDTH);
 }
 

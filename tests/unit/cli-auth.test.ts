@@ -156,6 +156,27 @@ describe('CLI sign-in through the browser', () => {
     assert.deepEqual((await h.poll(fourth.device_code)).data, { status: 'expired' });
   });
 
+  it('records the address a request came from in full, while counting an IPv6 /64 as one sender', async () => {
+    const h = await harness();
+    const startFrom = (ip: string) =>
+      h.app.request('/api/cli-auth/requests', { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: {} });
+    assert.equal((await startFrom('2001:db8:85a3:42:1000:8a2e:370:7334')).status, 201);
+    assert.equal((await startFrom('2001:db8:85a3:42::1')).status, 201);
+    const stored = h.sqlite.prepare('SELECT requester_ip FROM cli_auth_requests ORDER BY id').all() as { requester_ip: string }[];
+    assert.deepEqual(
+      stored.map((row) => row.requester_ip),
+      ['2001:db8:85a3:42:1000:8a2e:370:7334', '2001:db8:85a3:42::1']
+    );
+    const buckets = h.sqlite.prepare("SELECT bucket_key, count FROM rate_limits WHERE bucket_key LIKE 'cliauth:start:%'").all() as {
+      bucket_key: string;
+      count: number;
+    }[];
+    assert.deepEqual(
+      buckets.map((row) => [row.bucket_key, row.count]),
+      [['cliauth:start:2001:db8:85a3:42::/64', 2]]
+    );
+  });
+
   it('rate-limits starts and misses while answering valid device codes, and prunes old requests', async () => {
     const h = await harness();
     const { device_code: deviceCode, user_code: userCode } = (await h.start()).data;

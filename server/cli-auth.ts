@@ -6,6 +6,7 @@ import * as v from 'valibot';
 import { recordAuditLog, requestLocation } from './audit.ts';
 import { newApiKey, randomHex, sessionTokenHash, sha256Hex, sqlTime } from './auth.ts';
 import { error, json, nowSql } from './http.ts';
+import { getClientIp } from './ip-guard.ts';
 import { clientRateKey, consumeRateLimit, isRateLimited, rateLimitError } from './rate-limit.ts';
 import type { RateLimitRule, RateLimitVerdict } from './rate-limit.ts';
 import type { AuthUser, CliAuthRequestRow, UserRow } from './types.ts';
@@ -75,8 +76,7 @@ async function countRequest(db: D1Database, rule: RateLimitRule): Promise<RateLi
 export async function startCliAuth(db: D1Database, request: Request, body: unknown): Promise<Response> {
   const parsed = v.safeParse(StartBody, body);
   if (!parsed.success) return error('リクエストの本文は JSON のオブジェクトにしてください', 400);
-  const ip = clientRateKey(request);
-  const allowed = await countRequest(db, { key: `cliauth:start:${ip}`, ...START_LIMIT });
+  const allowed = await countRequest(db, { key: `cliauth:start:${clientRateKey(request)}`, ...START_LIMIT });
   if (!allowed.allowed) return rateLimitError(allowed.retryAfterSec);
 
   const clientName = clean(parsed.output.client_name, 60);
@@ -92,7 +92,7 @@ export async function startCliAuth(db: D1Database, request: Request, body: unkno
     const deviceCode = randomHex(32);
     const userCode = newUserCode();
     const [deviceCodeHash, userCodeHash] = await Promise.all([sha256Hex(deviceCode), sha256Hex(userCode)]);
-    const res = await insert.bind(deviceCodeHash, userCodeHash, clientName, clientVersion, ip, location, expiresAt).run();
+    const res = await insert.bind(deviceCodeHash, userCodeHash, clientName, clientVersion, getClientIp(request), location, expiresAt).run();
     if (res.meta.changes === 1) {
       const shown = formatUserCode(userCode);
       return json(

@@ -1,4 +1,4 @@
-import { and, eq, exists, sql } from 'drizzle-orm';
+import { and, asc, eq, exists, sql } from 'drizzle-orm';
 import type { CloudContext } from 'void';
 import {
   buildPeopleSyncStatements,
@@ -21,7 +21,7 @@ import { reindexIssue, touchIssueSearchUpdatedAt, upsertSearchIndex } from './jp
 import { gatherIssueParticipants } from './notification-prefs.ts';
 import { orm } from './orm.ts';
 import { isGuestRole, isProjectGuest, parseBoolFlag, projectRole } from './projects.ts';
-import { issues, projects, users } from './schema.ts';
+import { customFields, issues, projects, users } from './schema.ts';
 import { DATE_TIME_PAIRS, isIssueDate, resolveTimes } from './time-of-day.ts';
 import type { TimeField } from './time-of-day.ts';
 import { dispatchProjectWebhooks } from './webhooks.ts';
@@ -61,10 +61,11 @@ export async function mergeCustomFields(
   input: unknown,
   current: CustomFieldValues
 ): Promise<CustomFieldCheck> {
-  const { results: fields } = await db
-    .prepare('SELECT * FROM custom_fields WHERE project_id = ? ORDER BY display_order ASC, id ASC')
-    .bind(projectId)
-    .all<CustomFieldRow>();
+  const fields = await orm(db)
+    .select()
+    .from(customFields)
+    .where(eq(customFields.project_id, projectId))
+    .orderBy(asc(customFields.display_order), asc(customFields.id));
   return checkCustomFields(fields, input, current);
 }
 

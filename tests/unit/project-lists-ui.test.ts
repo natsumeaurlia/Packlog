@@ -110,6 +110,8 @@ describe('settings list interactions', () => {
   type Lists = {
     win: JSDOM['window'];
     host: Page['body'];
+    /** What the server holds. */
+    rows: Row[];
     calls: Call[];
     /** Reads a project and draws its page, as opening the settings or changing the tab does. */
     render: (key?: string, into?: Page['body']) => Promise<{ statuses: Row[]; categories: Row[] }>;
@@ -135,11 +137,16 @@ describe('settings list interactions', () => {
         if (await gates.shift()) return Response.json({ error: { message: '失敗' } }, { status: 500 });
         if (call.method === 'GET') return Response.json({ statuses: call.url.endsWith('/TASK') ? rows : [], categories: [] });
         const target = rows.find((r) => call.url.endsWith(`/statuses/${r.id}`));
-        if (call.method === 'PATCH') return Response.json({ status: Object.assign(target!, call.body) });
+        if (call.method === 'PATCH') Object.assign(target!, call.body);
         if (call.method === 'DELETE') rows.splice(rows.indexOf(target!), 1);
-        if (call.method === 'PUT') rows.sort((x, y) => call.body!.ids.indexOf(x.id) - call.body!.ids.indexOf(y.id));
+        if (call.method === 'PUT') {
+          const ids: number[] = call.body!.ids;
+          if (ids.length !== rows.length || rows.some((r) => !ids.includes(r.id)))
+            return Response.json({ error: { message: '失敗' } }, { status: 409 });
+          rows.sort((x, y) => ids.indexOf(x.id) - ids.indexOf(y.id));
+        }
         if (call.method === 'POST') rows.push({ ...row(rows.length + 1, ''), ...call.body });
-        return Response.json({ status: rows.at(-1), statuses: rows });
+        return Response.json({ statuses: rows });
       }) as typeof fetch;
       const render = async (key = 'TASK', into = host) => {
         const meta = await readProject(key);
@@ -153,7 +160,7 @@ describe('settings list interactions', () => {
         return (fail = false) => release(fail);
       };
       try {
-        await fn({ win, host, calls, render, hold });
+        await fn({ win, host, rows, calls, render, hold });
       } finally {
         // The line of saves is shared by every test of this file: a request left waiting would stop the tests after it.
         for (const release of releases) release(false);
@@ -311,6 +318,86 @@ describe('settings list interactions', () => {
     });
   });
 
+  // Every failure found in these lists was a save on its way meeting something else. Each pair is checked for the same
+  // three things: the page shows what the server holds, no row is left locked, and the next move starts from that order.
+  const up = (lists: Lists, id: number) => lists.host.querySelector(`[data-row="status:${id}"] [data-move="-1"]`).click();
+  const SAVES: Record<string, (lists: Lists) => void> = {
+    'change of a row': (lists) => void toggle(lists, 1),
+    move: (lists) => lists.host.querySelector('[data-row="status:1"] [data-move="1"]').click(),
+    'new row': (lists) => {
+      const form = lists.host.querySelector('#add-status-form')!;
+      form.querySelector('input[name="name"]')!.value = 'N';
+      fire(lists.win, form, 'submit');
+    },
+    delete: (lists) => lists.host.querySelector('[data-row="status:1"] [data-del]').click(),
+  };
+  const MEETS: Record<string, (lists: Lists, save: () => void) => Promise<unknown>> = {
+    'is refused': async (lists, save) => {
+      const answer = lists.hold();
+      save();
+      answer(true);
+    },
+    'is refused with a move waiting behind it': async (lists, save) => {
+      const answer = lists.hold();
+      save();
+      up(lists, 3);
+      answer(true);
+    },
+    'has a move waiting behind it': async (lists, save) => {
+      const answer = lists.hold();
+      save();
+      up(lists, 3);
+      answer();
+    },
+    'is answered while the page waits to be read again': async (lists, save) => {
+      const answer = lists.hold();
+      save();
+      const page = lists.render();
+      answer();
+      await page;
+    },
+    'is answered after the page was drawn again': async (lists, save) => {
+      const read = lists.hold();
+      const page = lists.render();
+      const answer = lists.hold();
+      save();
+      read();
+      await page;
+      await settle();
+      answer();
+    },
+    'is answered after the settings of another project opened': async (lists, save) => {
+      const answer = lists.hold();
+      save();
+      const other = lists.render('OTHER');
+      answer();
+      await other;
+      await lists.render();
+    },
+  };
+  for (const [what, save] of Object.entries(SAVES)) {
+    for (const [meets, run] of Object.entries(MEETS)) {
+      it(`shows what the server holds when a ${what} ${meets}`, async () => {
+        await withLists([row(1, 'A'), row(2, 'B'), row(3, 'C')], async (lists) => {
+          await lists.render();
+          await run(lists, () => save(lists));
+          await settle();
+          assert.deepEqual(
+            names(lists.host),
+            lists.rows.map((r) => r.name)
+          );
+          assert.equal(lists.host.querySelector('[data-row] input:disabled, [data-row] [data-edit]:disabled'), null);
+          assert.equal(lists.win.document.querySelector('#toast-root')!.textContent.includes('失敗'), meets.startsWith('is refused'));
+
+          const ids = lists.rows.map((r) => r.id);
+          up(lists, ids.at(-1)!);
+          await settle();
+          assert.deepEqual(lists.calls.at(-1)!.body, { ids: [...ids.slice(0, -2), ids.at(-1), ids.at(-2)] });
+        });
+      });
+    }
+  }
+
   it('draws a save on the page now shown after a page left behind has finished loading', async () => {
     await withLists([row(1, 'A'), row(2, 'B')], async (lists) => {
       await lists.render();
@@ -332,12 +419,10 @@ describe('settings list interactions', () => {
         const body = init?.body ? JSON.parse(init.body as string) : null;
         calls.push({ url: String(url), method: init?.method ?? 'GET', body });
         if (init?.method === 'PATCH')
-          return Response.json({
-            category: Object.assign(
-              cats.find((c) => String(url).endsWith(`/${c.id}`))!,
-              body
-            ),
-          });
+          Object.assign(
+            cats.find((c) => String(url).endsWith(`/${c.id}`))!,
+            body
+          );
         return Response.json({ statuses: [], categories: [...cats].sort((x, y) => x.name.localeCompare(y.name)) });
       }) as typeof fetch;
       host.innerHTML = categorySettingsHtml((await readProject('CATS')).categories);
@@ -358,7 +443,6 @@ describe('settings list interactions', () => {
         [
           ['GET', null],
           ['PATCH', { name: 'D' }],
-          ['GET', null],
           ['PUT', { ids: [3, 2, 1] }],
         ]
       );

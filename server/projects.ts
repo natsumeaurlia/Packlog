@@ -196,6 +196,12 @@ const OrderIdsSchema = v.object(
   ORDER_ERROR
 );
 
+/** A project's statuses or categories as it lists them: categories go by name until someone orders them by hand. */
+const listStatement = (db: D1Database, table: 'statuses' | 'categories', projectId: number) =>
+  db
+    .prepare(`SELECT * FROM ${table} WHERE project_id = ? ORDER BY display_order ASC${table === 'categories' ? ', name ASC' : ''}, id ASC`)
+    .bind(projectId);
+
 export async function createColorOrderedResource(
   c: CloudContext,
   guard: ProjectGuard,
@@ -241,15 +247,15 @@ export async function createColorOrderedResource(
     const binds: (string | number)[] = [project.id, name, color, project.id];
     if (withClosed) binds.push(isClosed, hiddenOnBoard);
     if (bounded) binds.push(project.id, MAX_LIST_ROWS_PER_PROJECT);
-    const res = await env.DB.prepare(sql)
-      .bind(...binds)
-      .run();
+    const insert = env.DB.prepare(sql).bind(...binds);
+    // The answer carries the list as well: only the server knows where the new row went.
+    const [res, list] = await env.DB.batch(table === 'issue_types' ? [insert] : [insert, listStatement(env.DB, table, project.id)]);
     if (!res.meta.changes) {
       return error(`カテゴリーは1プロジェクトに${MAX_LIST_ROWS_PER_PROJECT}件まで登録できます`, 400, 'LIMIT_EXCEEDED');
     }
     const item: Record<string, unknown> = { id: res.meta.last_row_id, project_id: project.id, name, color };
     if (withClosed) Object.assign(item, { is_closed: isClosed, hidden_on_board: hiddenOnBoard });
-    return json({ [key]: item }, 201);
+    return json({ [key]: item, ...(table !== 'issue_types' && { [table]: list.results }) }, 201);
   });
 }
 
@@ -316,11 +322,13 @@ export async function updateProjectResource(
         resourceId,
         project.id
       ),
-      env.DB.prepare(`SELECT * FROM ${table} WHERE id = ? AND project_id = ?`).bind(resourceId, project.id)
+      env.DB.prepare(`SELECT * FROM ${table} WHERE id = ? AND project_id = ?`).bind(resourceId, project.id),
+      listStatement(env.DB, table, project.id)
     );
     const res = await env.DB.batch(stmts);
     if (res[updateIdx].meta.changes === 0) return apiNotFound(c);
-    return json({ [key]: res[updateIdx + 1].results[0] });
+    // A renamed category may have moved, so the answer carries the list as well.
+    return json({ [key]: res[updateIdx + 1].results[0], [table]: res[updateIdx + 2].results });
   });
 }
 
@@ -338,7 +346,6 @@ export async function reorderProjectResource(
     if (!parsed.success) return error(parsed.issues[0].message, 400);
 
     const { ids } = parsed.output;
-    const orderBy = table === 'categories' ? 'display_order ASC, name ASC, id ASC' : 'display_order ASC, id ASC';
     const [updated, read] = await env.DB.batch([
       env.DB.prepare(
         `UPDATE ${table} SET display_order = (SELECT j.key + 1 FROM json_each(?1) j WHERE j.value = ${table}.id)
@@ -346,7 +353,7 @@ export async function reorderProjectResource(
             AND (SELECT COUNT(*) FROM ${table} WHERE project_id = ?2) = ?3
             AND (SELECT COUNT(*) FROM ${table} WHERE project_id = ?2 AND id IN (SELECT value FROM json_each(?1))) = ?3`
       ).bind(JSON.stringify(ids), project.id, ids.length),
-      env.DB.prepare(`SELECT * FROM ${table} WHERE project_id = ? ORDER BY ${orderBy}`).bind(project.id),
+      listStatement(env.DB, table, project.id),
     ]);
     if (updated.meta.changes !== ids.length) return error('一覧が変わっています。読み込み直してから並べ替えてください', 409, 'CONFLICT');
     return json({ [key]: read.results });

@@ -110,6 +110,24 @@ describe('project status and category editing', () => {
     assert.equal((await call('PATCH', catPath, { color: '', name: 'UI' })).data.category.color, '');
   });
 
+  it('answers a save with the whole list, each row where the project now lists it', async () => {
+    const { call, idOf } = await workspace();
+    const names = (res: { data: Record<string, { name: string }[]> }, key: string) => res.data[key].map((row) => row.name);
+    const listed = async (key: string) => names(await call('GET', '/api/projects/TASK'), key);
+
+    // Never ordered by hand, the categories list by name: a renamed one moves, and a new one does not go last.
+    const renamed = await call('PATCH', `/api/projects/TASK/categories/${idOf('categories', 'Cloudflareインフラ')}`, { name: 'インフラ' });
+    assert.deepEqual(names(renamed, 'categories'), ['Workers API', 'インフラ', 'フロントエンド']);
+    const added = await call('POST', '/api/projects/TASK/categories', { name: 'アプリ' });
+    assert.deepEqual(names(added, 'categories'), ['Workers API', 'アプリ', 'インフラ', 'フロントエンド']);
+    assert.deepEqual(names(added, 'categories'), await listed('categories'));
+
+    const status = await call('POST', '/api/projects/TASK/statuses', { name: '保留' });
+    assert.equal(names(status, 'statuses').at(-1), '保留');
+    const edited = await call('PATCH', `/api/projects/TASK/statuses/${status.data.status.id}`, { name: '保留中' });
+    assert.deepEqual(names(edited, 'statuses'), await listed('statuses'));
+  });
+
   it('reorders atomically for project admins and returns 409 on incomplete or cross-project lists', async () => {
     const { call, ids } = await workspace();
     const reversed = ids('statuses').reverse();

@@ -4,8 +4,8 @@ const COLOR_STYLE = 'width:46px;height:34px;border:1px solid #ccc;border-radius:
 const NO_CATEGORIES = '<tr><td colspan="4" class="text-muted">未登録</td></tr>';
 type ListKind = 'status' | 'cat';
 const LISTS = {
-  status: { key: 'statuses', one: 'status', path: '/statuses', addForm: '#add-status-form' },
-  cat: { key: 'categories', one: 'category', path: '/categories', addForm: '#add-cat-form' },
+  status: { key: 'statuses', addForm: '#add-status-form' },
+  cat: { key: 'categories', addForm: '#add-cat-form' },
 } as const;
 
 const hex6 = (color: unknown, fallback: string) => {
@@ -90,7 +90,7 @@ export function readProject(projectKey: string): Promise<ApiData> {
   return read;
 }
 
-type List = { projectKey: string; kind: ListKind; base: string; url: string };
+type List = { projectKey: string; kind: ListKind; url: string };
 const itemsOf = ({ projectKey, kind }: List): ApiData[] => metas.get(projectKey)?.[LISTS[kind].key] ?? [];
 const idOf = (row: HTMLElement) => Number(row.dataset.row!.split(':')[1]);
 const lock = (row: Element, on: boolean) =>
@@ -150,18 +150,15 @@ function save(list: List, row: HTMLElement | null, job: () => Promise<string | u
     });
 }
 
-/** Puts a saved row into its list. Where a category goes only the server knows: by name until the list is ordered by hand. */
-async function place(list: List, saved: ApiData) {
-  const items = itemsOf(list);
-  const known = items.find((item) => item.id === saved.id);
-  if (list.kind === 'cat') items.splice(0, Infinity, ...(await api(list.base)).categories);
-  else if (known) Object.assign(known, saved);
-  else items.push(saved);
+/** Sends a change. The answer of each carries its whole list, in the order the server keeps it. */
+async function send(list: List, path: string, method: 'POST' | 'PATCH' | 'PUT', body: Record<string, unknown>) {
+  const answer = await api(list.url + path, { method, body });
+  itemsOf(list).splice(0, Infinity, ...answer[LISTS[list.kind].key]);
 }
 
 function patch(list: List, row: HTMLElement, fields: Record<string, unknown>) {
   save(list, row, async () => {
-    await place(list, (await api(`${list.url}/${idOf(row)}`, { method: 'PATCH', body: fields }))[LISTS[list.kind].one]);
+    await send(list, `/${idOf(row)}`, 'PATCH', fields);
     row.querySelector('[data-edit-form]')?.remove();
     return '更新しました';
   });
@@ -175,8 +172,7 @@ function move(list: List, id: number, step: number) {
     const to = from + step;
     if (from < 0 || to < 0 || to >= ids.length) return undefined;
     [ids[from], ids[to]] = [ids[to], ids[from]];
-    const moved = await api(`${list.url}/order`, { method: 'PUT', body: { ids } });
-    itemsOf(list).splice(0, Infinity, ...moved[LISTS[list.kind].key]);
+    await send(list, '/order', 'PUT', { ids });
     return '並び順を変更しました';
   });
 }
@@ -196,11 +192,9 @@ function add(list: List, form: HTMLFormElement) {
       ? { name: data.get('name'), color: data.get('color'), is_closed: data.has('is_closed'), hidden_on_board: data.has('hidden_on_board') }
       : { name: data.get('name'), color: catColor(form) };
   save(list, null, async () => {
-    const created = (await api(list.url, { method: 'POST', body: fields }))[LISTS[list.kind].one];
+    await send(list, '', 'POST', fields);
     form.reset();
-    toast('追加しました');
-    await place(list, created);
-    return undefined;
+    return '追加しました';
   });
 }
 
@@ -246,9 +240,8 @@ function edit(list: List, row: HTMLElement, item: ApiData) {
 
 /** Wires the lists of a page drawn from what `readProject` answered. */
 export function bindSettingsLists(container: HTMLElement, projectKey: string) {
-  const base = `/api/projects/${encodeURIComponent(projectKey)}`;
   for (const kind of ['status', 'cat'] as const) {
-    const list: List = { projectKey, kind, base, url: base + LISTS[kind].path };
+    const list: List = { projectKey, kind, url: `/api/projects/${encodeURIComponent(projectKey)}/${LISTS[kind].key}` };
     const body = container.querySelector<HTMLElement>(`[data-list="${kind}"]`);
     const addForm = container.querySelector<HTMLFormElement>(LISTS[kind].addForm);
     if (!body || !addForm) continue;

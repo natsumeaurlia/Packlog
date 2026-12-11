@@ -1,16 +1,14 @@
 import { and, eq, gt, notExists, sql } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import { requireAuth } from '#server/auth.ts';
-import { apiContext } from '#server/context.ts';
 import { json } from '#server/http.ts';
 import { orm } from '#server/orm.ts';
 import { notifications, notificationSnoozes } from '#server/schema.ts';
 
 export const POST = defineHandler(async (c) => {
-  const { env } = apiContext(c);
   const { denied, user } = requireAuth(c.get('currentUser'));
   if (denied) return denied;
-  const db = orm(env.DB);
+  const db = orm(c.env.DB);
   const snoozed = db
     .select({ one: sql`1` })
     .from(notificationSnoozes)

@@ -1,17 +1,15 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { defineHandler } from 'void';
-import { apiContext } from '#server/context.ts';
 import { json } from '#server/http.ts';
 import { requireIssue } from '#server/issues.ts';
 import { orm } from '#server/orm.ts';
 import { issueWatchers } from '#server/schema.ts';
 
 export const POST = defineHandler(async (c) => {
-  const { env } = apiContext(c);
   const { denied, user, issue } = await requireIssue(c);
   if (denied) return denied;
 
-  const db = orm(env.DB);
+  const db = orm(c.env.DB);
   const watcher = and(eq(issueWatchers.issue_id, issue.id), eq(issueWatchers.user_id, user.id));
   const existing = await db
     .select({ one: sql`1` })

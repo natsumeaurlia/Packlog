@@ -60,6 +60,8 @@ export async function renderProjectSettings(
       tab === 'members' ? api('/api/teams') : Promise.resolve({ teams: [] }),
       tab === 'integrations' ? api(`/api/projects/${encodeURIComponent(projectKey)}/webhooks`) : Promise.resolve({ webhooks: [] }),
     ]);
+    // The read waits for the saves before it. When the page was left meanwhile, the project in view is another's to set.
+    if (!container.isConnected) return;
     state.projectMeta = meta;
     const allUsers = allUsersRes.users || [];
     const teams: ApiData[] = teamsRes.teams || [];

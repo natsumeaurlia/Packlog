@@ -355,7 +355,11 @@ export async function reorderProjectResource(
       ).bind(JSON.stringify(ids), project.id, ids.length),
       listStatement(env.DB, table, project.id),
     ]);
-    if (updated.meta.changes !== ids.length) return error('一覧が変わっています。読み込み直してから並べ替えてください', 409, 'CONFLICT');
+    // The refusal carries the list as it is now, so the caller can order that one.
+    if (updated.meta.changes !== ids.length) {
+      const message = '一覧が変わっています。いまの並びを確かめて、もう一度並べ替えてください';
+      return json({ error: { code: 'CONFLICT', message }, current: read.results }, 409);
+    }
     return json({ [key]: read.results });
   });
 }
@@ -369,8 +373,13 @@ export async function deleteProjectResource(
   if (guard.denied) return guard.denied;
   const id = digitsParam(c, 'id');
   if (id === null || (checkZeroId && !Number(id))) return apiNotFound(c);
-  await c.env.DB.prepare(`DELETE FROM ${table} WHERE ${idCol} = ? AND project_id = ?`).bind(Number(id), guard.project.id).run();
-  return json({ ok: true });
+  const remove = c.env.DB.prepare(`DELETE FROM ${table} WHERE ${idCol} = ? AND project_id = ?`).bind(Number(id), guard.project.id);
+  if (table !== 'statuses' && table !== 'categories') {
+    await remove.run();
+    return json({ ok: true });
+  }
+  const [, list] = await c.env.DB.batch([remove, listStatement(c.env.DB, table, guard.project.id)]);
+  return json({ ok: true, [table]: list.results });
 }
 
 // `.` and `..` are read as path steps in a page URL. Pages are looked up by name before id, so a guest's

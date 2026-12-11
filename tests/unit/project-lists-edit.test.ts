@@ -126,6 +126,11 @@ describe('project status and category editing', () => {
     assert.equal(names(status, 'statuses').at(-1), '保留');
     const edited = await call('PATCH', `/api/projects/TASK/statuses/${status.data.status.id}`, { name: '保留中' });
     assert.deepEqual(names(edited, 'statuses'), await listed('statuses'));
+
+    const gone = await call('DELETE', `/api/projects/TASK/categories/${added.data.category.id}`);
+    assert.deepEqual([gone.data.ok, names(gone, 'categories')], [true, ['Workers API', 'インフラ', 'フロントエンド']]);
+    const removed = await call('DELETE', `/api/projects/TASK/statuses/${status.data.status.id}`);
+    assert.deepEqual([names(removed, 'statuses').includes('保留中'), names(removed, 'statuses')], [false, await listed('statuses')]);
   });
 
   it('reorders atomically for project admins and returns 409 on incomplete or cross-project lists', async () => {
@@ -138,6 +143,11 @@ describe('project status and category editing', () => {
     for (const mismatch of [reversed.slice(1), [...reversed.slice(1), ids('statuses', 'WEB')[0]]]) {
       const conflict = await call('PUT', '/api/projects/TASK/statuses/order', { ids: mismatch });
       assert.deepEqual([conflict.status, conflict.data.error?.code], [409, 'CONFLICT']);
+      assert.deepEqual(
+        (conflict.data.current as { id: number }[]).map((s) => s.id),
+        reversed,
+        'the refusal carries the list as it is'
+      );
     }
     for (const bad of [[reversed[0], reversed[0]], [], ['1']])
       assert.equal((await call('PUT', '/api/projects/TASK/statuses/order', { ids: bad })).status, 400);

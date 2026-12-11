@@ -22,6 +22,7 @@ import { createRouteApp } from '../helpers/route-app.ts';
 const apiModulePath = '../../src/api.ts';
 const boardModulePath = '../../src/views/board.ts';
 const listsModulePath = '../../src/views/settings-lists.ts';
+const settingsModulePath = '../../src/views/settings.ts';
 
 async function withDom(html: string, fn: (win: JSDOM['window'], calls: { url: string; method: string; body: unknown }[]) => Promise<void>) {
   const { window } = new JSDOM(html);
@@ -142,7 +143,7 @@ describe('settings list interactions', () => {
         if (call.method === 'PUT') {
           const ids: number[] = call.body!.ids;
           if (ids.length !== rows.length || rows.some((r) => !ids.includes(r.id)))
-            return Response.json({ error: { message: '失敗' } }, { status: 409 });
+            return Response.json({ error: { code: 'CONFLICT', message: '失敗' }, current: rows }, { status: 409 });
           rows.sort((x, y) => ids.indexOf(x.id) - ids.indexOf(y.id));
         }
         if (call.method === 'POST') rows.push({ ...row(rows.length + 1, ''), ...call.body });
@@ -162,7 +163,7 @@ describe('settings list interactions', () => {
       try {
         await fn({ win, host, rows, calls, render, hold });
       } finally {
-        // The line of saves is shared by every test of this file: a request left waiting would stop the tests after it.
+        // A project's line of saves outlives the test: a request left waiting would stop the tests after it.
         for (const release of releases) release(false);
         await settle();
       }
@@ -284,37 +285,53 @@ describe('settings list interactions', () => {
     });
   });
 
-  it('carries out the moves of a project after the settings of another project were opened', async () => {
+  it('reads another project while a save of this one is on its way, and carries out the moves that waited behind it', async () => {
     await withLists([row(1, 'A'), row(2, 'B'), row(3, 'C')], async (lists) => {
       await lists.render();
-      const press = (step: number) => lists.host.querySelector(`[data-row="status:1"] [data-move="${step}"]`).click();
+      const press = () => lists.host.querySelector('[data-row="status:1"] [data-move="1"]').click();
       const answer = lists.hold();
-      press(1);
-      press(1);
-      const other = lists.render('OTHER');
-      answer();
-      await other;
+      press();
+      press();
+      await lists.render('OTHER');
       assert.deepEqual(
         lists.calls.slice(1).map((c) => [c.url, c.body?.ids]),
         [
           ['/api/projects/TASK/statuses/order', [2, 1, 3]],
-          ['/api/projects/TASK/statuses/order', [2, 3, 1]],
           ['/api/projects/OTHER', undefined],
         ]
       );
-
+      // The other project is on the page by the time the second move, pressed on the page before it, takes its turn.
+      answer();
+      await settle();
+      assert.deepEqual(lists.calls.at(-1)!.body, { ids: [2, 3, 1] });
       await lists.render();
       assert.deepEqual(names(lists.host), ['B', 'C', 'A']);
-      // The other project is on the page by the time this move, pressed on the page before it, takes its turn.
-      const read = lists.hold();
-      const next = lists.render('OTHER');
-      press(-1);
-      read();
-      await next;
-      await settle();
-      assert.deepEqual(lists.calls.at(-1)!.body, { ids: [2, 1, 3] });
+    });
+  });
+
+  it('shows what another session did from the answer of a delete and from the refusal of an order', async () => {
+    await withLists([row(1, 'A'), row(2, 'B'), row(3, 'C')], async (lists) => {
       await lists.render();
-      assert.deepEqual(names(lists.host), ['B', 'A', 'C']);
+      lists.rows.push(row(4, 'D'));
+      lists.host.querySelector('[data-row="status:1"] [data-del]').click();
+      await settle();
+      assert.deepEqual(names(lists.host), ['B', 'C', 'D']);
+
+      lists.rows.push(row(5, 'E'));
+      up(lists, 4);
+      await settle();
+      assert.deepEqual(lists.calls.at(-1)!.body, { ids: [2, 4, 3] });
+      assert.deepEqual(
+        [names(lists.host), held(lists.rows)],
+        [
+          ['B', 'C', 'D', 'E'],
+          ['B', 'C', 'D', 'E'],
+        ],
+        'the refused order moved nothing'
+      );
+      up(lists, 5);
+      await settle();
+      assert.deepEqual([lists.calls.at(-1)!.body, names(lists.host)], [{ ids: [2, 3, 5, 4] }, ['B', 'C', 'E', 'D']]);
     });
   });
 
@@ -532,6 +549,39 @@ describe('settings list interactions', () => {
       );
     });
   });
+
+  it('leaves the project in view alone when the settings were left before their read took its turn', async () => {
+    await withLists([row(1, 'A')], async (lists) => {
+      const [{ renderProjectSettings }, { state }] = await Promise.all([import(settingsModulePath), import(apiModulePath)]);
+      const before = state.projectMeta;
+      const inView = { project: { project_key: 'OTHER' } };
+      try {
+        const read = lists.hold();
+        const page = renderProjectSettings(lists.host, 'TASK', null, 'statuses');
+        lists.host.remove();
+        state.projectMeta = inView;
+        read();
+        await page;
+        assert.equal(state.projectMeta, inView);
+      } finally {
+        state.projectMeta = before;
+      }
+    });
+  });
+
+  it('keeps the focus in an open form when the order of another session moves its row', async () => {
+    await withLists([row(1, 'A'), row(2, 'B'), row(3, 'C')], async (lists) => {
+      await lists.render();
+      lists.host.querySelector('[data-row="status:2"] [data-edit]').click();
+      lists.host.querySelector('[data-row="status:3"] [data-edit]').click();
+      const typed = lists.host.querySelector('[data-row="status:3"] input[name="name"]')!;
+      lists.rows.reverse();
+      toggle(lists, 1);
+      await settle();
+      const rows = [...lists.host.querySelectorAll('[data-list="status"] [data-row]')].map((tr) => tr.dataset.row);
+      assert.deepEqual([rows, lists.win.document.activeElement === typed], [['status:3', 'status:2', 'status:1'], true]);
+    });
+  });
 });
 
 describe('status rename burndown, POST compat, and colliding-name round-trip', () => {
@@ -551,8 +601,8 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
     );
     const call = (method: string, path: string, body?: unknown) =>
       app.request(path, { method, headers: { 'X-API-Key': seededApiKey(sqlite, 'admin') }, ...(body === undefined ? {} : { body }) });
-    const today = new Date().toISOString().slice(0, 10);
-    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    const now = Date.now();
+    const [today, yesterday] = [now, now - 86400000].map((at) => new Date(at).toISOString().slice(0, 10));
 
     // The open X has the smaller ID; the closed X is the later one in the list, which is the one a name alone finds.
     await call('POST', '/api/projects/MKT/statuses', { name: 'X' });
@@ -616,8 +666,8 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
     assert.equal((await call('POST', '/api/projects/TASK/issue-types', { name: '調査', is_closed: 'yes' })).status, 201);
 
     // Name-only logs (60 comments) get stamped atomically before rename, even when Done -> Open collides with Open.
-    const today = new Date().toISOString().slice(0, 10);
-    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    const now = Date.now();
+    const [today, yesterday] = [now, now - 86400000].map((at) => new Date(at).toISOString().slice(0, 10));
     const ms = sqlite
       .prepare("INSERT INTO milestones (project_id, name, start_date, release_due_date) VALUES (3, 'S1', ?, ?) RETURNING id")
       .get(yesterday, today) as { id: number };
@@ -687,6 +737,7 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
     assert.equal(imported.status, 201);
     const copyIssues = (await call('GET', `/api/projects/${imported.data.project.project_key}/issues`)).data.issues as {
       key_id: number;
+      status_id: number;
       is_closed: number;
       category_color: string;
     }[];
@@ -701,7 +752,7 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
     );
     const mappedEntry = importedEntries.find((e) => e.old === '未対応' && e.new_id !== undefined)!;
     const unmappedEntry = importedEntries.find((e) => e.old === '消えた状態')!;
-    assert.ok(mappedEntry.old_id !== stOpen.data.status.id && mappedEntry.new_id !== stHide.data.status.id);
+    assert.deepEqual([mappedEntry.old_id, mappedEntry.new_id], [a.status_id, b.status_id]);
     assert.deepEqual(['old_id' in unmappedEntry, 'new_id' in unmappedEntry], [false, false]);
 
     // A bundle without refs accepts `__proto__` category name, and mixed change_log arrays survive subsequent status renames.

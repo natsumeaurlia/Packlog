@@ -454,7 +454,8 @@ const SECTIONS = [
       cli: 'category edit',
     }),
     pj('PUT', 'categories.reorder', '/categories/order', 'カテゴリーを並べ替える', {
-      description: 'プロジェクトの全部のカテゴリーを、上から順に 1 回で並べ替える。一覧と合わなければ 409 で、何も変えない。',
+      description:
+        'プロジェクトの全部のカテゴリーを、上から順に 1 回で並べ替える。一覧と合わなければ 409 で、何も変えない。そのときの一覧は current に入る。',
       body: { ids: lk('integer[]', '上から順に並べた、全部のカテゴリー', 'category', 'ids', { required: true, whole: true }) },
       cli: 'category reorder',
     }),
@@ -497,7 +498,8 @@ const SECTIONS = [
       cli: 'status edit',
     }),
     pj('PUT', 'statuses.reorder', '/statuses/order', '状態を並べ替える', {
-      description: 'プロジェクトの全部の状態を、上から順に 1 回で並べ替える。一覧と合わなければ 409 で、何も変えない。',
+      description:
+        'プロジェクトの全部の状態を、上から順に 1 回で並べ替える。一覧と合わなければ 409 で、何も変えない。そのときの一覧は current に入る。',
       body: { ids: lk('integer[]', '上から順に並べた、全部の状態', 'status', 'ids', { required: true, whole: true }) },
       cli: 'status reorder',
     }),

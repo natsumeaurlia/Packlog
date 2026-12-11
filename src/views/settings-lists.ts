@@ -1,4 +1,4 @@
-import { api, esc, safeColor, toast, type ApiData } from '../api.ts';
+import { api, esc, safeColor, toast, type ApiData, type ApiError } from '../api.ts';
 
 const COLOR_STYLE = 'width:46px;height:34px;border:1px solid #ccc;border-radius:4px;';
 const NO_CATEGORIES = '<tr><td colspan="4" class="text-muted">未登録</td></tr>';
@@ -72,22 +72,32 @@ export function categorySettingsHtml(categories: ApiData[]): string {
 }
 
 // A save may still be on its way when the settings page is drawn again, or the settings of another project open. What
-// has to outlive a page is kept here: each project as last read, the line of saves, and the rows waiting in it.
+// has to outlive a page is kept here, for each project: the project as last read, its line of saves and reads, and the
+// rows waiting in that line.
 const metas = new Map<string, ApiData>();
-let turn: Promise<unknown> = Promise.resolve();
+const lines = new Map<string, Promise<unknown>>();
 const waiting = new Set<string>();
 
+/** Runs `job` after everything asked of the project before it. Another project does not wait for it. */
+function inLine<T>(projectKey: string, job: () => Promise<T>): Promise<T> {
+  const done = (lines.get(projectKey) ?? Promise.resolve()).then(job);
+  lines.set(
+    projectKey,
+    done.catch(() => undefined)
+  );
+  return done;
+}
+
 /**
- * Reads a project for the page in the line of saves. Read beside a save, the answer could be from before that save and
+ * Reads a project for the page in its line of saves. Read beside a save, the answer could be from before that save and
  * drawn after it, or already hold the row the save is about to add.
  */
 export function readProject(projectKey: string): Promise<ApiData> {
-  const read = turn.then(() => api(`/api/projects/${encodeURIComponent(projectKey)}`));
-  turn = read.then(
-    (meta) => metas.set(projectKey, meta),
-    () => undefined
-  );
-  return read;
+  return inLine(projectKey, async () => {
+    const meta = await api(`/api/projects/${encodeURIComponent(projectKey)}`);
+    metas.set(projectKey, meta);
+    return meta;
+  });
 }
 
 type List = { projectKey: string; kind: ListKind; url: string };
@@ -116,6 +126,8 @@ function draw(list: List) {
   }
   const made = document.createElement('tbody');
   made.innerHTML = rowsHtml(list.kind, itemsOf(list));
+  // Moving a row takes the focus from a field in it.
+  const focused = body.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
   let prev: Element | null = null;
   for (const fresh of [...made.children] as HTMLElement[]) {
     const row = kept.get(fresh.dataset.row) ?? fresh;
@@ -125,6 +137,7 @@ function draw(list: List) {
     prev = row;
   }
   for (const gone of kept.values()) gone.remove();
+  focused?.focus();
 }
 
 /**
@@ -138,22 +151,31 @@ function save(list: List, row: HTMLElement | null, job: () => Promise<string | u
     waiting.add(key);
     lock(row, true);
   }
-  turn = turn
-    .then(job)
-    .then(
-      (done) => done && toast(done),
-      (err: Error) => toast(err.message, 'error')
-    )
-    .then(() => {
-      waiting.delete(key);
-      draw(list);
-    });
+  void inLine(list.projectKey, () =>
+    job()
+      .then(
+        (done) => done && toast(done),
+        (err: Error) => toast(err.message, 'error')
+      )
+      .then(() => {
+        waiting.delete(key);
+        draw(list);
+      })
+  );
 }
 
-/** Sends a change. The answer of each carries its whole list, in the order the server keeps it. */
-async function send(list: List, path: string, method: 'POST' | 'PATCH' | 'PUT', body: Record<string, unknown>) {
-  const answer = await api(list.url + path, { method, body });
-  itemsOf(list).splice(0, Infinity, ...answer[LISTS[list.kind].key]);
+/**
+ * Sends a change. Its answer carries the whole list in the order the server keeps it, and so does the refusal of an
+ * order that no longer fits the list: either way the page then shows what another session did meanwhile.
+ */
+async function send(list: List, path: string, method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', body?: Record<string, unknown>) {
+  const take = (rows?: ApiData[]) => rows && itemsOf(list).splice(0, Infinity, ...rows);
+  try {
+    take((await api(list.url + path, { method, body }))[LISTS[list.kind].key]);
+  } catch (err) {
+    take((err as ApiError).current);
+    throw err;
+  }
 }
 
 function patch(list: List, row: HTMLElement, fields: Record<string, unknown>) {
@@ -179,8 +201,7 @@ function move(list: List, id: number, step: number) {
 
 function remove(list: List, row: HTMLElement) {
   save(list, row, async () => {
-    await api(`${list.url}/${idOf(row)}`, { method: 'DELETE' });
-    itemsOf(list).splice(0, Infinity, ...itemsOf(list).filter((item) => item.id !== idOf(row)));
+    await send(list, `/${idOf(row)}`, 'DELETE');
     return '削除しました';
   });
 }

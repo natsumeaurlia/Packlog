@@ -21,22 +21,11 @@ import { reindexIssue, touchIssueSearchUpdatedAt, upsertSearchIndex } from './jp
 import { gatherIssueParticipants } from './notification-prefs.ts';
 import { orm } from './orm.ts';
 import { isGuestRole, isProjectGuest, parseBoolFlag, projectRole } from './projects.ts';
-import { issues } from './schema.ts';
+import { issues, projects, users } from './schema.ts';
 import { DATE_TIME_PAIRS, isIssueDate, resolveTimes } from './time-of-day.ts';
 import type { TimeField } from './time-of-day.ts';
 import { dispatchProjectWebhooks } from './webhooks.ts';
-import type {
-  AuthUser,
-  CustomFieldRow,
-  Env,
-  IssueRow,
-  IssueTypeRow,
-  ProjectRow,
-  RequestBody,
-  StatusRow,
-  UserRole,
-  UserRow,
-} from './types.ts';
+import type { AuthUser, CustomFieldRow, Env, IssueRow, IssueTypeRow, ProjectRow, RequestBody, StatusRow, UserRole } from './types.ts';
 
 export const PRIORITY_MAP: Record<number, string> = Object.fromEntries(PRIORITIES.map((p) => [p.id, p.name]));
 export const RESOLUTION_MAP: Record<number, string> = Object.fromEntries(RESOLUTIONS.map((r) => [r.id, r.name]));
@@ -119,18 +108,20 @@ export function checkCustomFields(fields: CustomFieldRow[], input: unknown, curr
  * that is not itself a child of the issue.
  */
 export async function parentIssueError(
-  db: D1Database,
+  d1: D1Database,
   projectId: number,
   parentId: number,
   childId: number | null
 ): Promise<string | null> {
-  const [projRes, parentRes] = await db.batch([
-    db.prepare('SELECT subtasking_enabled FROM projects WHERE id = ?').bind(projectId),
-    db.prepare('SELECT id, project_id, parent_issue_id FROM issues WHERE id = ?').bind(parentId),
+  const db = orm(d1);
+  const [[project = null], [parent = null]] = await db.batch([
+    db.select({ subtasking_enabled: projects.subtasking_enabled }).from(projects).where(eq(projects.id, projectId)),
+    db
+      .select({ id: issues.id, project_id: issues.project_id, parent_issue_id: issues.parent_issue_id })
+      .from(issues)
+      .where(eq(issues.id, parentId)),
   ]);
-  const project = projRes.results[0] as Pick<ProjectRow, 'subtasking_enabled'> | undefined;
   if (!project?.subtasking_enabled) return 'このプロジェクトでは親子課題を使用しない設定になっています';
-  const parent = parentRes.results[0] as Pick<IssueRow, 'id' | 'project_id' | 'parent_issue_id'> | undefined;
   if (!parent || parent.project_id !== projectId) return '親課題には同じプロジェクトの課題を指定してください';
   if (childId !== null && (parent.id === childId || parent.parent_issue_id === childId))
     return 'この課題自身やその子課題は親課題にできません';
@@ -198,11 +189,11 @@ export async function checkIssueInput(
 
 async function resolveMentionHandles(db: D1Database, handles: string[]): Promise<number[]> {
   if (handles.length === 0) return [];
-  const { results } = await db
-    .prepare('SELECT id FROM users WHERE LOWER(user_id) IN (SELECT LOWER(value) FROM json_each(?))')
-    .bind(JSON.stringify(handles))
-    .all<Pick<UserRow, 'id'>>();
-  return results.map((r) => r.id);
+  const rows = await orm(db)
+    .select({ id: users.id })
+    .from(users)
+    .where(sql`LOWER(${users.user_id}) IN (SELECT LOWER(value) FROM json_each(${JSON.stringify(handles)}))`);
+  return rows.map((r) => r.id);
 }
 
 async function resolveMentionUserIds(db: D1Database, text: string): Promise<number[]> {

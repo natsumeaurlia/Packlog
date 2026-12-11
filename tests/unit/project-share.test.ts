@@ -495,7 +495,8 @@ describe('project share links', () => {
     assert.deepEqual(await reads(view.call), ['described', 'commented', 'absolute', 'documented']);
 
     // A text nested deeper than the lexer can follow cites nothing. Its page is still answered, with what the next text cites.
-    await say('TASK-1', `${'>'.repeat(16_000)} ${pic(f.plain)}`);
+    // How deep it can follow differs by machine (some 11,000 quotes where this was written), so this goes well past it.
+    await say('TASK-1', `${'>'.repeat(64_000)} ${pic(f.plain)}`);
     await say('TASK-1', pic(f.elsewhere));
     assert.deepEqual(await listed(view.call, '/api/issues/TASK-1'), ['absolute', 'commented', 'described', 'elsewhere']);
     assert.deepEqual(await reads(view.call), ['described', 'commented', 'absolute', 'elsewhere', 'documented']);

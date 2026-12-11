@@ -1,10 +1,11 @@
 import type { CloudContext } from 'void';
 import { sha256Hex } from './auth.ts';
 import { parseCookies } from './http.ts';
+import { visibleCommentsSql } from './issues.ts';
 import { clientRateKey, consumeRateLimit, rateLimitError } from './rate-limit.ts';
 import { hasAuthHeaderWithoutSession } from './security.ts';
 import { SHARE_COOKIE_MAX_AGE_SEC, decodeShareToken, issueShareProof, verifyShareProof } from './share.ts';
-import type { AuthUser, ProjectShareLinkRow } from './types.ts';
+import type { AttachmentRow, AuthUser, ProjectShareLinkRow } from './types.ts';
 
 const COOKIE = 'tasklog_pshare';
 
@@ -52,4 +53,45 @@ export async function linkGuest(c: CloudContext): Promise<AuthUser | Response | 
   // Id 0 is no user, so whatever is looked up by the reader's id finds nothing.
   const reader = { id: 0, user_id: '', email: '', name: '共有リンク', avatar_color: '#495057', avatar_url: null, created_at };
   return { ...reader, role: 'guest', link: { id, project_id, project_key } };
+}
+
+// After a host or inside a query string, the same path names a file of another site.
+const CITED = /(?<![^\s("'<])\/api\/attachments\/(\d+)\/download(?![\w/%.-])/g;
+
+/** Ids of the files `texts` point at by their download address on this site. */
+export function citedFiles(...texts: (string | null | undefined)[]): Set<number> {
+  return new Set(texts.flatMap((text) => [...(text ?? '').matchAll(CITED)].map((m) => Number(m[1]))));
+}
+
+/**
+ * The files of a page as the reader is listed them. Nothing stored tells a file added with an internal note
+ * from the rest, so a link is listed those that `texts`, the text it is shown on the page, point at.
+ */
+export function listedFiles<T extends { id: number }>(user: AuthUser, files: T[], ...texts: (string | null | undefined)[]): T[] {
+  const cited = user.link && citedFiles(...texts);
+  return cited ? files.filter((file) => cited.has(file.id)) : files;
+}
+
+/** Whether a link reads the file: a shared file, or one its own issue, wiki page or, belonging to neither, a document shows the link. */
+export async function linkReads(db: D1Database, user: AuthUser, att: AttachmentRow): Promise<boolean> {
+  if (att.is_shared_file) return true;
+  const shown = att.issue_id
+    ? db
+        .prepare(
+          `SELECT description AS text FROM issues WHERE id = ?1
+           UNION ALL SELECT cm.content FROM issue_comments cm WHERE cm.issue_id = ?1 ${visibleCommentsSql(user, 'guest')}`
+        )
+        .bind(att.issue_id)
+    : att.wiki_id
+      ? db
+          .prepare(
+            `SELECT w.content AS text FROM wikis w JOIN projects p ON p.id = w.project_id
+              WHERE w.id = ? AND w.is_internal = 0 AND p.wiki_enabled = 1`
+          )
+          .bind(att.wiki_id)
+      : db
+          .prepare('SELECT content AS text FROM documents WHERE project_id = ? AND content LIKE ?')
+          .bind(att.project_id, `%/api/attachments/${att.id}/download%`);
+  const { results } = await shown.all<{ text: string | null }>();
+  return citedFiles(...results.map((row) => row.text)).has(att.id);
 }

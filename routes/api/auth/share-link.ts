@@ -15,7 +15,8 @@ const MISS_LIMIT = 30;
 export const POST = defineHandler(async (c) => {
   const { request, env } = apiContext(c);
   // A key lifts the CSRF check, and opening a link needs none, so a keyed request could plant a link session.
-  if (hasAuthHeaderWithoutSession(request)) return error('共有リンクはAPIキーを付けずに開いてください', 400, 'INVALID_INPUT');
+  if (hasAuthHeaderWithoutSession(request) || c.req.query('apiKey'))
+    return error('共有リンクはAPIキーを付けずに開いてください', 400, 'INVALID_INPUT');
   const missKey = `pshare:miss:${clientRateKey(request)}`;
   const missed = await isRateLimited(env.DB, missKey, MISS_LIMIT);
   if (!missed.allowed) return rateLimitError(missed.retryAfterSec);

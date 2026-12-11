@@ -229,7 +229,7 @@ describe('the project share entry', () => {
     }
   });
 
-  it('marks the page for a link reader only, when the app starts', async () => {
+  it('marks the page for a link reader only, each time the app starts', async () => {
     const { window } = new JSDOM('<div id="app"></div>', { url: ORIGIN });
     const globals = { window, document: window.document, location: window.location, history: window.history, fetch: globalThis.fetch };
     const saved = Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
@@ -239,19 +239,28 @@ describe('the project share entry', () => {
     const marked: boolean[] = [];
     try {
       const link = { id: 1, project_id: 1, project_key: 'TASK' };
+      // A link first, so that a mark left on the page, or one put on every guest, shows on those who sign in after it.
       for (const user of [
-        { id: 2, role: 'member' },
         { id: 0, role: 'guest', link },
+        { id: 3, role: 'guest' },
+        { id: 2, role: 'member' },
       ]) {
-        // The forced two-step screen is the shortest start that sets the mark, and it ends once enrolment answers 404.
+        // A link starts as it does for real, on its project. For the others the forced two-step screen is the shortest
+        // start, and it ends once enrolment answers 404.
         globalThis.fetch = (async (url: string) =>
-          url === '/api/bootstrap' ? Response.json({ user, mfaSetupRequired: true }) : new Response(null, { status: 404 })) as typeof fetch;
+          url === '/api/bootstrap'
+            ? Response.json({ user, mfaSetupRequired: !user.link })
+            : new Response(null, { status: 404 })) as typeof fetch;
         window.document.getElementById('app')!.replaceChildren();
+        window.history.replaceState(null, '', '/');
         // A query makes each import a new instance of the entry module, so each one starts the app again.
         await import(`${appModulePath}?${user.id}`);
-        const enrolment = () => window.document.querySelector('#forced-mfa-enrolment')?.childElementCount;
-        for (let i = 0; i < 200 && !enrolment(); i++) await Bun.sleep(5);
-        assert.ok(enrolment(), 'the app started');
+        const started = () =>
+          user.link
+            ? window.location.pathname === '/projects/TASK'
+            : window.document.querySelector('#forced-mfa-enrolment')?.childElementCount;
+        for (let i = 0; i < 200 && !started(); i++) await Bun.sleep(5);
+        assert.ok(started(), 'the app started');
         marked.push(window.document.body.hasAttribute('data-share-link'));
       }
     } finally {
@@ -261,7 +270,7 @@ describe('the project share entry', () => {
         else Reflect.deleteProperty(globalThis, key);
       }
     }
-    assert.deepEqual(marked, [false, true]);
+    assert.deepEqual(marked, [true, false, false]);
   });
 
   it('tells the person when deleting a link or reloading the list fails, and shows no new URL after a sign-out', async () => {

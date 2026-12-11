@@ -7,6 +7,7 @@ import { claimInlineAttachments, deleteStoredFiles } from '#server/files.ts';
 import { conflict, error, json, nextUpdatedAt, nowSql, parseBody, safeJsonParse } from '#server/http.ts';
 import { deleteSearchIndex, upsertSearchIndex } from '#server/jp-search.ts';
 import { orm } from '#server/orm.ts';
+import { listedFiles } from '#server/project-share.ts';
 import { featureDisabled, isGuestRole, parseBoolFlag, requireProject, wikiNameProblem } from '#server/projects.ts';
 import { activities, attachments as attachmentsTable, recentlyViewed, stars, users, wikiRevisions, wikis } from '#server/schema.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
@@ -110,7 +111,7 @@ export const GET = defineHandler(async (c) => {
     },
     // A version saved without its internal flag (an older install, a save cut short) reads as public, so a link gets no history.
     revisions: user.link ? [] : revs,
-    attachments,
+    attachments: listedFiles(user, attachments, wiki.content),
   });
 });
 

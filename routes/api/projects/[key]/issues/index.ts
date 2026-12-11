@@ -285,7 +285,7 @@ export const GET = defineHandler(async (c) => {
               COALESCE(chc.child_count, 0) as child_count,
               COALESCE(chc.child_closed_count, 0) as child_closed_count,
               COALESCE(cmc.comment_count, 0) as comment_count,
-              COALESCE(atc.attachment_count, 0) as attachment_count,
+              ${user.link ? 0 : 'COALESCE(atc.attachment_count, 0)'} as attachment_count,
               COALESCE(src.star_count, 0) as star_count
          FROM page
          JOIN issues i ON i.id = page.id

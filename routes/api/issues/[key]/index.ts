@@ -8,6 +8,7 @@ import { json, nowSql, safeJsonParse } from '#server/http.ts';
 import { requireIssue, updateIssue, visibleCommentsSql } from '#server/issues.ts';
 import { deleteSearchIndex } from '#server/jp-search.ts';
 import { orm } from '#server/orm.ts';
+import { listedFiles } from '#server/project-share.ts';
 import { visibleProjects } from '#server/projects.ts';
 import { issues } from '#server/schema.ts';
 import type { AttachmentRow, GithubEventRow, IssueCommentRow, IssueRow, IssueWatcherRow, UserRow } from '#server/types.ts';
@@ -199,7 +200,7 @@ export const GET = defineHandler(async (c) => {
     })),
     children: hydratedChildren,
     parent,
-    attachments,
+    attachments: listedFiles(user, attachments, hydratedDetail.description, ...comments.map((cm) => cm.content)),
     watchers: user.link ? [] : watcherList,
     githubEvents: user.link ? [] : ghEvents,
     relations,

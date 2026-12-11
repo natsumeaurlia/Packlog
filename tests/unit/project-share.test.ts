@@ -177,7 +177,7 @@ describe('project share links', () => {
 > fixes TASK-1 hidden-branch', datetime('now'), datetime('now') FROM issues WHERE issue_key = 'TASK-1';
       INSERT INTO activities (project_id, type, issue_id, comment_id, content_json) SELECT i.project_id, 2, i.id, c.id, json_object('comment', c.content, 'via', 'github')
         FROM issue_comments c JOIN issues i ON i.id = c.issue_id WHERE c.content LIKE '%hidden-branch';
-      INSERT INTO issue_comments (issue_id, content, created_by) SELECT i.id, '**GitHub Pull Request #7 merged**: imported feedbee', u.id
+      INSERT INTO issue_comments (issue_id, content, created_by) SELECT i.id, '**GitHub PR #7 (merged)**: imported feedbee', u.id
         FROM issues i, users u WHERE i.issue_key = 'TASK-1' AND u.user_id = 'admin';
     `);
     const task1 = w.one<{ id: number }>("SELECT id FROM issues WHERE issue_key = 'TASK-1'").id;
@@ -232,11 +232,12 @@ describe('project share links', () => {
       ['Cloudflareデプロイ手順']
     );
     const meta = (await view.call('GET', '/api/projects/TASK')).data;
-    assert.deepEqual([...new Set(meta.members.map((m: { email: string; pinned: number }) => `${m.email}${m.pinned}`))], ['0']);
-    assert.deepEqual([meta.githubRepos, meta.templates], [[], []]);
+    const home = (await view.call('GET', '/api/projects/TASK/home')).data;
+    assert.deepEqual([meta.members, home.members, meta.githubRepos, meta.templates], [[], [], [], []]);
     assert.equal(meta.project.my_role, 'guest');
     const full = (await w.adminCall('GET', '/api/projects/TASK')).data;
     assert.deepEqual([full.githubRepos.length, full.templates.length, full.project.pinned], [1, 1, 1]);
+    assert.ok(full.members.length > 1);
     const watched = [await view.call('GET', '/api/issues/TASK-1'), await w.adminCall('GET', '/api/issues/TASK-1')];
     assert.deepEqual(
       watched.map((res) => res.data.watchers.length),
@@ -307,9 +308,11 @@ describe('project share links', () => {
     await w.adminCall('POST', '/api/issues/TASK-1/comments', { content: 'zebraquartz in a note', is_internal: true });
     w.sqlite
       .prepare(
-        "INSERT INTO issue_comments (issue_id, content, created_by) SELECT id, '**GitHub zebraquartz**: x', NULL FROM issues WHERE issue_key = 'TASK-2'"
+        "INSERT INTO issue_comments (issue_id, content, created_by) SELECT id, '**GitHub Commit `abc1234`**: zebraquartz', NULL FROM issues WHERE issue_key = 'TASK-2'"
       )
       .run();
+    // Only what the webhook writes is kept from a link, not a person's comment that starts the same way.
+    await w.adminCall('POST', '/api/issues/TASK-2/comments', { content: '**GitHub Actions**: CI is green.' });
     for (const key of ['TASK-1', 'TASK-2'])
       await reindexIssue(w.env.DB, w.one<{ id: number }>('SELECT id FROM issues WHERE issue_key = ?', key).id);
     const keys = (res: { data: { issues: { issue_key: string }[] } }) => res.data.issues.map((i) => i.issue_key).sort();
@@ -321,6 +324,64 @@ describe('project share links', () => {
       const shown = (await view.call('GET', `/api/issues/${key}`)).data.comments.length;
       assert.equal(rows.find((i: { issue_key: string }) => i.issue_key === key).comment_count, shown, key);
     }
+    assert.deepEqual(
+      (await view.call('GET', '/api/issues/TASK-2')).data.comments.map((cm: { content: string }) => cm.content),
+      ['**GitHub Actions**: CI is green.']
+    );
+  });
+
+  it('reads a link only the files that text it is shown on their own page points at', async () => {
+    const w = await setup();
+    const ids = await w.content();
+    const task1 = w.one<{ id: number }>("SELECT id FROM issues WHERE issue_key = 'TASK-1'").id;
+    const at = (id: number) => `/api/attachments/${id}/download`;
+    const pic = (id: number) => `![f](${at(id)})`;
+    const say = (key: string, content: string, is_internal = false) =>
+      w.adminCall('POST', `/api/issues/${key}/comments`, { content, is_internal });
+    const f: Record<string, number> = {};
+    for (const [owner, names] of [
+      [{ issue_id: task1 }, ['described', 'commented', 'noted', 'plain', 'elsewhere', 'lookalike']],
+      [{ wiki_id: ids.TASKwiki }, ['paged', 'unpaged']],
+      [{ inline: true }, ['documented', 'loose']],
+    ] as const) {
+      for (const name of names) {
+        const body = { filename: `${name}.txt`, content_base64: 'eA==', ...owner };
+        f[name] = (await w.adminCall('POST', '/api/projects/TASK/files/upload', body)).data.attachment.id;
+      }
+    }
+    await w.adminCall('PATCH', '/api/issues/TASK-1', { description: pic(f.described) });
+    await say('TASK-1', pic(f.commented));
+    await say('TASK-1', pic(f.noted), true);
+    // Text of another page, the same path on another site, and a longer path point at no file of this page.
+    await say('TASK-2', `${pic(f.elsewhere)} ${pic(f.loose)} ${pic(f.unpaged)}`);
+    const other = `https://other.example${at(f.lookalike)}`;
+    await say('TASK-1', `${other} https://other.example/?to=${at(f.lookalike)} ${at(f.lookalike)}-history ${at(f.lookalike)}.png`);
+    await w.adminCall('PATCH', '/api/projects/TASK/wikis/Guide-TASK', { content: pic(f.paged) });
+    await w.adminCall('PATCH', `/api/projects/TASK/documents/${ids.TASKdoc}`, { content: `<img src="${at(f.documented)}?download=1">` });
+
+    const view = await w.link();
+    w.sqlite.prepare("UPDATE project_members SET role = 'guest' WHERE user_id = ?").run(userIdOf(w.sqlite, 'suzuki'));
+    const suzuki = (_: string, url: string) => w.app.request(url, { headers: w.as('suzuki') });
+    const reads = async (call: typeof suzuki) => {
+      const read: string[] = [];
+      for (const [name, id] of Object.entries(f)) if ((await call('GET', at(id))).status === 200) read.push(name);
+      return read;
+    };
+    assert.deepEqual(await reads(view.call), ['described', 'commented', 'paged', 'documented']);
+    assert.deepEqual(await reads(suzuki), Object.keys(f));
+    const listed = async (call: typeof suzuki, url: string) =>
+      (await call('GET', url)).data.attachments.map((a: { filename: string }) => a.filename.replace('.txt', '')).sort();
+    assert.deepEqual(await listed(view.call, '/api/issues/TASK-1'), ['commented', 'described']);
+    assert.deepEqual(await listed(view.call, '/api/projects/TASK/wikis/Guide-TASK'), ['paged']);
+    assert.equal((await listed(suzuki, '/api/issues/TASK-1')).length, 6);
+    assert.deepEqual(await listed(suzuki, '/api/projects/TASK/wikis/Guide-TASK'), ['paged', 'unpaged']);
+    const counted = async (call: typeof suzuki) =>
+      (await call('GET', '/api/projects/TASK/issues')).data.issues.find((i: { issue_key: string }) => i.issue_key === 'TASK-1')
+        .attachment_count;
+    assert.deepEqual([await counted(view.call), await counted(suzuki)], [0, 6]);
+
+    w.sqlite.exec("UPDATE projects SET wiki_enabled = 0 WHERE project_key = 'TASK'");
+    assert.deepEqual(await reads(view.call), ['described', 'commented', 'documented']);
   });
 
   it('never opens settings, members, integrations, keys, exports or imports', async () => {
@@ -421,6 +482,8 @@ describe('project share links', () => {
     const crossSiteAlias = await alias('https://evil.example');
     assert.deepEqual([crossSiteAlias.data.error.code, crossSiteAlias.headers.get('Set-Cookie')], ['CSRF_REJECTED', null]);
     assert.equal((await alias(ORIGIN)).status, 200);
+    const keyedQuery = await locked.open(PASSWORD, '203.0.113.6', ORIGIN, '?apiKey=pk_nothing');
+    assert.deepEqual([keyedQuery.status, keyedQuery.data.error?.code, keyedQuery.headers.get('Set-Cookie')], [400, 'INVALID_INPUT', null]);
     for (const key of [{ 'X-API-Key': 'pk_nothing' }, { Authorization: 'Bearer nothing' }]) {
       const keyed = await locked.open(PASSWORD, '203.0.113.5', 'https://evil.example', '', key);
       assert.deepEqual([keyed.status, keyed.data.error?.code, keyed.headers.get('Set-Cookie')], [400, 'INVALID_INPUT', null]);

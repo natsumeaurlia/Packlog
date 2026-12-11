@@ -213,7 +213,7 @@ export const GET = defineHandler(async (c) => {
     milestoneStats: msList,
     categoryStats,
     uncategorized,
-    members: membersRes.results as HomeMember[],
+    members: user.link ? [] : (membersRes.results as HomeMember[]),
     burndown,
     activities: (activitiesRes.results as ActivityFeedRow[]).map((a) => ({
       ...a,

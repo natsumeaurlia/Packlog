@@ -52,7 +52,7 @@ export const GET = defineHandler(async (c) => {
     env.DB.prepare('SELECT * FROM issue_templates WHERE project_id = ? ORDER BY id DESC').bind(project.id),
   ]);
 
-  const memberList = (members.results as ProjectMemberItem[]).map((m) => (user.link ? { ...m, email: '', pinned: 0 } : m));
+  const memberList = user.link ? [] : (members.results as ProjectMemberItem[]);
   const myPinned = memberList.find((m) => m.id === user.id)?.pinned || 0;
 
   return json({

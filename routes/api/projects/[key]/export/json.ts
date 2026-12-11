@@ -105,7 +105,7 @@ export const GET = defineHandler(async (c) => {
     env.DB.prepare(
       `SELECT name, content, tags_json, is_internal, created_at, updated_at FROM wikis WHERE project_id = ? ${wikiInternalFilter}`
     ).bind(project.id),
-    env.DB.prepare('SELECT user_id FROM project_members WHERE project_id = ?').bind(project.id),
+    env.DB.prepare('SELECT user_id, role FROM project_members WHERE project_id = ?').bind(project.id),
     env.DB.prepare('SELECT * FROM custom_fields WHERE project_id = ? ORDER BY display_order ASC, id ASC').bind(project.id),
     env.DB.prepare(
       `SELECT a.issue_key AS issue_key, b.issue_key AS related_issue_key FROM issue_relations r
@@ -129,9 +129,10 @@ export const GET = defineHandler(async (c) => {
     ).bind(project.id),
   ]);
 
-  const candidateUserIds = new Set<number>();
+  // The members and their roles come from the one read: a member added or removed after it is not in this export.
+  const projectRoles = new Map((memberIds.results as { user_id: number; role: UserRole }[]).map((row) => [row.user_id, row.role]));
+  const candidateUserIds = new Set<number>(projectRoles.keys());
   const authorUserIds = new Set<number>();
-  for (const row of memberIds.results as { user_id: number }[]) candidateUserIds.add(row.user_id);
   for (const iss of issues.results as ExportedIssue[]) {
     if (iss.assignee_id !== null) candidateUserIds.add(iss.assignee_id);
     if (iss.created_by !== null) {
@@ -149,24 +150,24 @@ export const GET = defineHandler(async (c) => {
   for (const row of ballHolders.results as ExportedPerson[]) candidateUserIds.add(row.user_id);
   for (const row of watchers.results as ExportedPerson[]) candidateUserIds.add(row.user_id);
 
-  type QueriedUser = Pick<UserRow, 'id' | 'name' | 'email' | 'role'> & { project_role: UserRole | null };
-  const users =
+  type QueriedUser = Pick<UserRow, 'id' | 'name' | 'email' | 'role' | 'status'>;
+  const queried =
     candidateUserIds.size === 0
       ? { results: [] as QueriedUser[] }
-      : await env.DB.prepare(
-          `SELECT u.id, u.name, u.email, u.role, pm.role AS project_role FROM users u
-             LEFT JOIN project_members pm ON pm.user_id = u.id AND pm.project_id = ?
-             WHERE u.id IN (SELECT value FROM json_each(?))`
-        )
-          .bind(project.id, JSON.stringify([...candidateUserIds]))
+      : await env.DB.prepare('SELECT id, name, email, role, status FROM users WHERE id IN (SELECT value FROM json_each(?))')
+          .bind(JSON.stringify([...candidateUserIds]))
           .all<QueriedUser>();
+  const users = { results: queried.results.map((u) => ({ ...u, project_role: projectRoles.get(u.id) ?? null })) };
 
   // Only current project members go into `bundle.users` so older importers never grant unexpected membership.
   // Non-member space admins go into `bundle.space_admins` (and former non-admin authors go into `bundle.authors`)
   // so older importers ignore them instead of granting `member`, while current importers restore their links cleanly.
+  // A space admin outside the project is listed as the user list shows accounts: to a space admin all of them, to
+  // anyone else the active ones. One who is not listed stays the author of what they wrote, as a former member does.
   const eligibleParticipantIds = new Set<number>();
   for (const u of users.results) {
-    if (u.project_role !== null || u.role === 'admin') eligibleParticipantIds.add(u.id);
+    const listedAdmin = u.role === 'admin' && (user.role === 'admin' || u.status === 'active');
+    if (u.project_role !== null || listedAdmin) eligibleParticipantIds.add(u.id);
   }
 
   const fieldNames = new Map((customFields.results as CustomFieldRow[]).map((f) => [String(f.id), f.name]));
@@ -205,7 +206,7 @@ export const GET = defineHandler(async (c) => {
       project_role: u.project_role!,
     }));
   const bundleSpaceAdmins: Omit<BundleUser, 'project_role' | 'space_admin'>[] = users.results
-    .filter((u) => u.project_role === null && u.role === 'admin')
+    .filter((u) => u.project_role === null && eligibleParticipantIds.has(u.id))
     .map((u) => ({
       ref: String(u.id),
       name: u.name,

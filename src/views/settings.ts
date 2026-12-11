@@ -686,23 +686,18 @@ export async function renderProjectSettings(
     const jsonInput = container.querySelector<HTMLInputElement>('#mig-json-file');
     if (jsonInput) {
       jsonInput.onchange = async (e: Event) => {
-        const file = (e.target as HTMLInputElement).files?.[0];
+        const input = e.target as HTMLInputElement;
+        const file = input.files?.[0];
         if (!file) return;
+        // Picking the same file again, after an import that was refused, has to fire this handler again.
+        input.value = '';
         try {
           const parsed = JSON.parse(await file.text());
           const exported = exportedUsersOf(parsed);
           const picked =
             exported.length > 0 ? await chooseUserLinks(exported) : { userLinks: {}, expectedUserLinks: {}, overrideUserLinks: [] };
           if (!picked) return;
-          const res = await api('/api/migration/json/import', {
-            method: 'POST',
-            body: {
-              ...parsed,
-              user_links: picked.userLinks,
-              expected_user_links: picked.expectedUserLinks,
-              override_user_links: picked.overrideUserLinks,
-            },
-          });
+          const res = await api('/api/migration/json/import', { method: 'POST', body: importRequestBody(parsed, picked) });
           if (res.multiProject) {
             const invited = res.users?.invited ? `（招待待ち ${res.users.invited}人）` : '';
             toast(`${res.projects.length}プロジェクトを一括インポートしました！${invited}`);
@@ -785,6 +780,18 @@ export interface ChosenUserLinks {
   overrideUserLinks: string[];
 }
 
+export function importRequestBody(parsed: ApiData, picked: ChosenUserLinks): ApiData {
+  return {
+    ...parsed,
+    user_links: picked.userLinks,
+    expected_user_links: picked.expectedUserLinks,
+    override_user_links: picked.overrideUserLinks,
+  };
+}
+
+// The server invites only an address of this shape (`validEmail` in server/users.ts).
+const INVITABLE_EMAIL = /^[^\s@]+@[^\s@]+$/;
+
 /**
  * Asks which Tasklog user each exported user stands for, preselecting the user with the same email address.
  * Returns explicit `userLinks` overrides, `overrideUserLinks` refs switched to another account in the dialog,
@@ -805,7 +812,7 @@ export async function chooseUserLinks(exported: ExportedUser[]): Promise<ChosenU
     .map((u) => {
       const normalizedEmail = (u.email || '').trim().toLowerCase();
       const match = candidates.find((cand) => normalizedEmail && cand.email.trim().toLowerCase() === normalizedEmail);
-      const canInvite = admin && !!normalizedEmail && !match;
+      const canInvite = admin && INVITABLE_EMAIL.test(normalizedEmail) && !match;
       const options = [
         canInvite ? '<option value="invite" selected>招待待ちとして追加</option>' : '',
         `<option value="none" ${!match && !canInvite ? 'selected' : ''}>割り当てない（担当者なし）</option>`,

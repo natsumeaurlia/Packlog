@@ -21,6 +21,8 @@ export interface BundleUser {
   project_role?: UserRole | 'none';
   /** True when exported for a space admin without a `project_members` row. */
   space_admin?: boolean;
+  /** True when listed in `authors` only: named for what they wrote, with nothing said of their place in the project. */
+  author_only?: boolean;
 }
 
 export interface ImportBundleResult {
@@ -134,6 +136,7 @@ export function parseBundleUsers(raw: unknown, rawAuthors?: unknown, rawSpaceAdm
       role: u.role === 'guest' ? 'guest' : 'member',
       project_role: projectRole,
       ...(isSpaceAdmin ? { space_admin: true } : {}),
+      ...(source === 'authors' ? { author_only: true } : {}),
     };
     const effRole = effectiveProjectRole(entry.project_role);
     if (source === 'users' && u.space_admin === true && effRole !== 'none') {
@@ -245,7 +248,7 @@ async function planBundleUsers(
   const seenRefs = new Map<string, BundleUser>();
   const targetByRef = new Map<string, { key: string; isAdmin: boolean }>();
   const toInvite: { userId: string; email: string; name: string; role: Exclude<UserRole, 'admin'>; color: string }[] = [];
-  const pendingByEmail = new Map<string, string>();
+  const pendingByEmail = new Map<string, (typeof toInvite)[number]>();
   const existingIds = new Set<number>([importer.id]);
 
   for (const u of users) {
@@ -289,8 +292,8 @@ async function planBundleUsers(
       targetByRef.set(u.ref, { key: `id:${existing}`, isAdmin: existingAdminIds.has(existing) });
     } else if (importer.role === 'admin') {
       targetByRef.set(u.ref, { key: `email:${u.email}`, isAdmin: false });
-      let inviteUserId = pendingByEmail.get(u.email);
-      if (inviteUserId === undefined) {
+      let invite = pendingByEmail.get(u.email);
+      if (invite === undefined) {
         const base =
           (u.email.split('@')[0] || '')
             .toLowerCase()
@@ -300,17 +303,14 @@ async function planBundleUsers(
         for (let n = 2; existingUserIds.has(userId); n++) userId = `${base}${n}`;
         existingUserIds.add(userId);
         const color = AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)];
-        toInvite.push({ userId, email: u.email, name: u.name, role: u.role, color });
-        pendingByEmail.set(u.email, userId);
+        invite = { userId, email: u.email, name: u.name, role: u.role, color };
+        toInvite.push(invite);
+        pendingByEmail.set(u.email, invite);
         nameEntries.push({ binding: { kind: 'invited', userId }, name: u.name });
-        inviteUserId = userId;
-      } else {
-        const existingInvite = toInvite.find((item) => item.userId === inviteUserId);
-        if (existingInvite && existingInvite.role !== u.role) {
-          throw new Error(`users のメール ${u.email} に異なるロールが指定されています`);
-        }
+      } else if (invite.role !== u.role) {
+        throw new Error(`users のメール ${u.email} に異なるロールが指定されています`);
       }
-      byRef.set(u.ref, { kind: 'invited', userId: inviteUserId });
+      byRef.set(u.ref, { kind: 'invited', userId: invite.userId });
     }
   }
 
@@ -320,7 +320,7 @@ async function planBundleUsers(
     const plainNoneTargets = new Set<string>();
     for (const u of group) {
       const target = targetByRef.get(u.ref);
-      if (!target) continue;
+      if (!target || u.author_only) continue;
       const role = effectiveImportedRole(u, explicitChoiceRefs.has(u.ref));
       if (role === 'none' && !u.space_admin) {
         plainNoneTargets.add(target.key);
@@ -450,9 +450,11 @@ function queueProjectStatements(
     return out;
   };
   // A record says who wrote it. Only a space administrator's import may say that of other people; in anyone else's,
-  // what the bundle gives to others is recorded as written by the importer.
+  // what the bundle gives to others is recorded as written by the importer. The author may be someone only another
+  // project of the bundle lists: writing a record takes no place in this project, and older bundles name them so.
   const author = (ref: unknown): UserBinding | undefined => {
-    const b = linked(ref);
+    const key = refOf(ref);
+    const b = key === null ? undefined : planned.byRef.get(key);
     return importer.role === 'admin' || matchesUser(b, userId) ? b : undefined;
   };
 

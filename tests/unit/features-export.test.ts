@@ -242,7 +242,7 @@ describe('project JSON export and import', () => {
     const tanakaId = userId('tanaka');
     const adminId = userId('admin');
     const beforeImport = new Date().toISOString().replace('T', ' ').slice(0, 19);
-    const threeSecFuture = new Date(Date.now() + 3000).toISOString();
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString();
     const imported = await app.request('/api/migration/json/import', {
       method: 'POST',
       headers: as('admin'),
@@ -282,7 +282,7 @@ describe('project JSON export and import', () => {
             updated_at: 'not-a-date',
           },
           { key_id: 4, summary: '存在しない日付', updated_at: '2026-02-30 00:00:00' },
-          { key_id: 5, summary: '未来の日時', updated_at: threeSecFuture },
+          { key_id: 5, summary: '未来の日時', updated_at: tomorrow },
           {
             key_id: 6,
             summary: 'none参入拒否',
@@ -631,6 +631,102 @@ describe('project JSON export and import', () => {
     const r3 = await app.request('/api/issues/RESTORE-3', { headers: as('admin') });
     assert.equal(r3.data.issue.assignee_id, null);
     assert.equal(r3.data.issue.created_by, gone);
+  });
+
+  it('exports the members of one read and no account its reader may not list, and links authors apart from project roles', async () => {
+    const { DB, app, sqlite, as, userId } = await workspace();
+    const task = one<{ id: number }>(sqlite, "SELECT id FROM projects WHERE project_key = 'TASK'");
+    const addPerson = (handle: string, role: string, status = 'active') =>
+      Number(
+        sqlite
+          .prepare("INSERT INTO users (user_id, email, name, password_hash, role, status) VALUES (?, ?, ?, '', ?, ?)")
+          .run(handle, `${handle}@example.com`, handle, role, status).lastInsertRowid
+      );
+    const [leaving, offAdmin, onAdmin] = [addPerson('leaving', 'member'), addPerson('off', 'admin', 'suspended'), addPerson('on', 'admin')];
+    sqlite.prepare("INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'guest')").run(task.id, leaving);
+    const issue1 = one<{ id: number }>(sqlite, "SELECT id FROM issues WHERE issue_key = 'TASK-1'");
+    for (const id of [offAdmin, onAdmin]) sqlite.prepare('INSERT INTO issue_watchers (issue_id, user_id) VALUES (?, ?)').run(issue1.id, id);
+
+    // A member who leaves after the members were read is exported with the role read then.
+    const prepare = DB.prepare.bind(DB);
+    DB.prepare = (sql: string) => {
+      if (sql.startsWith('SELECT id, name, email, role, status FROM users'))
+        sqlite.prepare('DELETE FROM project_members WHERE project_id = ? AND user_id = ?').run(task.id, leaving);
+      return prepare(sql);
+    };
+    const asAdmin = (await app.request('/api/projects/TASK/export/json', { headers: as('admin') })).data;
+    DB.prepare = prepare;
+    const refsOf = (list: { ref: string }[] = []) => list.map((u) => u.ref);
+    assert.equal(asAdmin.users.find((u: { ref: string }) => u.ref === String(leaving)).project_role, 'guest');
+    // A suspended space admin outside the project is listed for a space admin, as the user list does, and for nobody else.
+    assert.deepEqual(refsOf(asAdmin.space_admins), [String(offAdmin), String(onAdmin)]);
+    const asMember = (await app.request('/api/projects/TASK/export/json', { headers: as('suzuki') })).data;
+    assert.deepEqual(refsOf(asMember.space_admins), [String(onAdmin)]);
+    assert.equal(JSON.stringify(asMember).includes('off@example.com'), false);
+    assert.deepEqual(asMember.issues[0].watcher_refs, [String(onAdmin)]);
+
+    // An author and a space admin outside the project may be one account: the author entry says nothing of a role.
+    const sameAccount = await app.request('/api/migration/json/import', {
+      method: 'POST',
+      headers: as('admin'),
+      body: {
+        format: 'tasklog-export-v1',
+        project: { project_key: 'SAMEACC', name: 'Same Account' },
+        users: [{ ref: 'sa', name: '管理者', email: 'sa@example.com', role: 'member', project_role: 'none', space_admin: true }],
+        authors: [{ ref: 'old', name: '過去の作者', email: 'old@example.com', role: 'member' }],
+        user_links: { sa: onAdmin, old: onAdmin },
+        issues: [{ key_id: 1, summary: '同じ人', created_by_ref: 'old', watcher_refs: ['sa'] }],
+      },
+    });
+    assert.equal(sameAccount.status, 201, JSON.stringify(sameAccount.data));
+    assert.equal(one<{ created_by: number }>(sqlite, "SELECT created_by FROM issues WHERE issue_key = 'SAMEACC-1'").created_by, onAdmin);
+
+    // Who wrote a record may be listed by another project of the bundle only, as before. Taking part in an issue may not.
+    const satoId = userId('sato');
+    const shared = await app.request('/api/migration/json/import', {
+      method: 'POST',
+      headers: as('admin'),
+      body: {
+        format: 'tasklog-space-export-v1',
+        projects: [
+          {
+            project: { project_key: 'SHA', name: 'A' },
+            users: [{ ref: 'a1', name: '佐藤 美咲', email: 'sato@tasklog.example', role: 'member' }],
+          },
+          {
+            project: { project_key: 'SHB', name: 'B' },
+            issues: [
+              { key_id: 1, summary: 'Aの人', created_by_ref: 'a1', assignee_ref: 'a1', comments: [{ content: 'c', author_ref: 'a1' }] },
+            ],
+          },
+        ],
+      },
+    });
+    assert.equal(shared.status, 201, JSON.stringify(shared.data));
+    const row = one<{ id: number; created_by: number; assignee_id: number | null }>(
+      sqlite,
+      "SELECT id, created_by, assignee_id FROM issues WHERE issue_key = 'SHB-1'"
+    );
+    const comment = one<{ created_by: number }>(sqlite, 'SELECT created_by FROM issue_comments WHERE issue_id = ?', row.id);
+    const members = sqlite
+      .prepare("SELECT user_id FROM project_members WHERE project_id = (SELECT id FROM projects WHERE project_key = 'SHB')")
+      .all();
+    assert.deepEqual([row.created_by, comment.created_by, row.assignee_id, members.length], [satoId, satoId, null, 1]);
+
+    // One address is one invite: two entries that give it different roles are refused.
+    const twoRoles = await app.request('/api/migration/json/import', {
+      method: 'POST',
+      headers: as('admin'),
+      body: {
+        format: 'tasklog-export-v1',
+        project: { project_key: 'TWOROLE', name: 'Two Roles' },
+        authors: [
+          { ref: 'x1', name: '新しい人', email: 'two-roles@example.com', role: 'guest' },
+          { ref: 'x2', name: '新しい人', email: 'two-roles@example.com', role: 'member' },
+        ],
+      },
+    });
+    assert.deepEqual([twoRoles.status, sqlite.prepare("SELECT id FROM projects WHERE project_key = 'TWOROLE'").get()], [400, undefined]);
   });
 
   it('isolates participant refs per project during multi-project bundle import', async () => {
@@ -1658,11 +1754,6 @@ describe('project JSON export and import', () => {
       document: (globalThis as Record<string, unknown>).document,
       HTMLDialogElement: (globalThis as Record<string, unknown>).HTMLDialogElement,
     };
-    Object.assign(globalThis, {
-      window: dom.window,
-      document: dom.window.document,
-      HTMLDialogElement: dom.window.HTMLDialogElement,
-    });
     if (!dom.window.HTMLDialogElement.prototype.showModal) {
       dom.window.HTMLDialogElement.prototype.showModal = function showModal(this: { open: boolean }) {
         this.open = true;
@@ -1678,10 +1769,7 @@ describe('project JSON export and import', () => {
       { id: destMemberId, name: '移動メンバー', email: 'guest-at-source@example.com' },
       { id: satoId, name: '佐藤 美咲', email: 'sato@tasklog.example' },
     ];
-    globalThis.fetch = (async (url: string) => {
-      if (String(url).startsWith('/api/users')) return Response.json({ users: dialogUsers });
-      return Response.json({});
-    }) as typeof fetch;
+    const pendingUser = { id: 90001, name: '招待待ちの人', email: 'pending@example.com' };
     type DialogLinks = {
       userLinks: Record<string, number | null>;
       expectedUserLinks: Record<string, number>;
@@ -1691,9 +1779,22 @@ describe('project JSON export and import', () => {
     let paddedUntouchedLinks: DialogLinks | null = null;
     let overrideLinks: DialogLinks | null = null;
     let unmatchedOverrideLinks: DialogLinks | null = null;
-    const { state } = await import(apiModulePath);
-    const prevStateUser = state.user;
+    let listedLinks: DialogLinks | null = null;
+    let restoreUser = () => {};
     try {
+      Object.assign(globalThis, {
+        window: dom.window,
+        document: dom.window.document,
+        HTMLDialogElement: dom.window.HTMLDialogElement,
+      });
+      globalThis.fetch = (async (url: string) => {
+        if (String(url) === '/api/users') return Response.json({ users: dialogUsers });
+        if (String(url) === '/api/users?status=invited') return Response.json({ users: [pendingUser] });
+        return Response.json({});
+      }) as typeof fetch;
+      const { state } = await import(apiModulePath);
+      const prevStateUser = state.user;
+      restoreUser = () => (state.user = prevStateUser);
       const { chooseUserLinks, exportedUsersOf } = await import(settingsModulePath);
       state.user = { id: userId('admin'), role: 'admin' };
       const dialogPromise = chooseUserLinks([{ ref: 'ag', name: '移動メンバー', email: 'guest-at-source@example.com' }]);
@@ -1738,8 +1839,19 @@ describe('project JSON export and import', () => {
       unmatchedSel.value = String(satoId);
       (dom.window.document.querySelector('#user-links-submit') as { click(): void } | null)?.click();
       unmatchedOverrideLinks = await unmatchedPromise;
+
+      // Someone who waits for their invite is offered from the second list, and an address the server would not invite gets no invite.
+      const listedPromise = chooseUserLinks([
+        { ref: 'pend', name: '招待待ちの人', email: 'pending@example.com' },
+        { ref: 'bad', name: 'アドレスなし', email: 'alice' },
+      ]);
+      await new Promise((r) => setTimeout(r, 0));
+      const badSel = dom.window.document.querySelector('[data-user-ref="bad"]') as { value: string; innerHTML: string };
+      assert.deepEqual([badSel.value, badSel.innerHTML.includes('value="invite"')], ['none', false]);
+      (dom.window.document.querySelector('#user-links-submit') as { click(): void }).click();
+      listedLinks = await listedPromise;
     } finally {
-      state.user = prevStateUser;
+      restoreUser();
       globalThis.fetch = prevFetch;
       Object.assign(globalThis, prevGlobals);
     }
@@ -1755,20 +1867,27 @@ describe('project JSON export and import', () => {
     assert.equal(overrideLinks.userLinks.ag, satoId);
     assert.deepEqual(Object.keys(overrideLinks.expectedUserLinks), []);
     assert.deepEqual(overrideLinks.overrideUserLinks, ['ag']);
+    assert.deepEqual([{ ...listedLinks!.expectedUserLinks }, { ...listedLinks!.userLinks }], [{ pend: pendingUser.id }, { bad: null }]);
     assert.ok(unmatchedOverrideLinks !== null);
     assert.equal(unmatchedOverrideLinks.userLinks.ag, satoId);
     assert.deepEqual(Object.keys(unmatchedOverrideLinks.expectedUserLinks), []);
     assert.deepEqual(unmatchedOverrideLinks.overrideUserLinks, ['ag']);
 
+    // What the screen sends: a match left as shown is expected, and only a person switched in the dialog is an override.
+    const { importRequestBody } = await import(settingsModulePath);
+    const dialogBody = (key: string, picked: DialogLinks) =>
+      importRequestBody({ ...crossGuestBundle, project: { project_key: key, name: key } }, picked);
+    const sent = (body: Record<string, unknown>) => [
+      { ...(body.user_links as object) },
+      { ...(body.expected_user_links as object) },
+      body.override_user_links,
+    ];
+    assert.deepEqual(sent(dialogBody('CGUEST_DLG', untouchedLinks)), [{}, { ag: destMemberId }, []]);
+    assert.deepEqual(sent(dialogBody('CGUEST_SW', overrideLinks)), [{ ag: satoId }, {}, ['ag']]);
     const crossDialog = await app.request('/api/migration/json/import', {
       method: 'POST',
       headers: as('admin'),
-      body: {
-        ...crossGuestBundle,
-        project: { project_key: 'CGUEST_DLG', name: 'Cross Untouched Dialog' },
-        user_links: untouchedLinks.userLinks,
-        expected_user_links: untouchedLinks.expectedUserLinks,
-      },
+      body: dialogBody('CGUEST_DLG', untouchedLinks),
     });
     assert.equal(crossDialog.status, 201, JSON.stringify(crossDialog.data));
     assert.equal(

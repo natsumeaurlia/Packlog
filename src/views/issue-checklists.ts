@@ -147,8 +147,7 @@ const editValues = (form: HTMLFormElement): EditInitial => ({
   content: fieldOf(form, 'content'),
   assignee: fieldOf(form, 'assignee_id'),
   dueDate: fieldOf(form, 'due_date'),
-  // Enter can submit a cleared date before its change has cleared the time, which the server then clears too.
-  dueTime: fieldOf(form, 'due_date') && fieldOf(form, 'due_time'),
+  dueTime: fieldOf(form, 'due_time'),
 });
 
 function formRequest(section: Section, form: HTMLFormElement): [string, 'POST' | 'PATCH', Record<string, unknown>] | null {
@@ -158,8 +157,11 @@ function formRequest(section: Section, form: HTMLFormElement): [string, 'POST' |
   if (clRenameForm) return [`/checklists/${clRenameForm}`, 'PATCH', { title: fd.get('title') }];
   if (!clItemEditForm) return ['/checklists', 'POST', { title: fd.get('title') }];
 
+  const init = section.editInitial?.id === Number(clItemEditForm) ? section.editInitial : null;
+  // A cleared date takes its time with it, as on the server. Enter can submit before the change of the date has done so.
+  const time = form.querySelector<HTMLInputElement>('[name="due_time"]');
+  if (time && init?.dueDate && !fieldOf(form, 'due_date')) time.value = '';
   const { id, content, assignee, dueDate, dueTime } = editValues(form);
-  const init = section.editInitial?.id === id ? section.editInitial : null;
   const patch: Record<string, unknown> = {};
   if (!init || content !== init.content) patch.content = content;
   if (!init || assignee !== init.assignee) patch.assignee_id = assignee ? Number(assignee) : null;

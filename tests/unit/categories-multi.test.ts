@@ -277,15 +277,24 @@ describe('multiple categories per issue', () => {
     const issuesCountBefore = (sqlite.prepare('SELECT COUNT(*) AS n FROM issues').get() as { n: number }).n;
     const assigneesCountBefore = (sqlite.prepare('SELECT COUNT(*) AS n FROM issue_assignees').get() as { n: number }).n;
     const ballCountBefore = (sqlite.prepare('SELECT COUNT(*) AS n FROM issue_ball_holders').get() as { n: number }).n;
-    let deleteCatBeforeInsert = true;
-    await withBatchHook(
-      async (stmts, run) => {
-        if (deleteCatBeforeInsert && stmts.length === 5) {
-          deleteCatBeforeInsert = false;
-          sqlite.prepare('DELETE FROM categories WHERE id = ?').run(raceCat);
-        }
-        return run();
-      },
+    /** Runs `fn` with `before` called as a statement that matches `sql` is about to be written, after every check. */
+    const asWritten = async (sql: RegExp, before: () => void, fn: () => Promise<void>) => {
+      const prepare = DB.prepare.bind(DB);
+      let fired = 0;
+      DB.prepare = ((text: string) => {
+        if (sql.test(text) && ++fired === 1) before();
+        return prepare(text);
+      }) as D1Database['prepare'];
+      try {
+        await fn();
+      } finally {
+        DB.prepare = prepare;
+      }
+      assert.ok(fired > 0);
+    };
+    await asWritten(
+      /^insert into "issues"/i,
+      () => sqlite.prepare('DELETE FROM categories WHERE id = ?').run(raceCat),
       async () => {
         const refusedBatch = await call('POST', '/api/projects/TASK/issues/batch', {
           issues: [{ summary: '拒否一括', category_ids: [raceCat], assignee_ids: [satoId], ball_holder_id: suzukiId }],
@@ -309,7 +318,7 @@ describe('multiple categories per issue', () => {
       },
       async () => {
         const deletedDetail = await call('GET', `/api/issues/${batchKey}`);
-        assert.equal(deletedDetail.status, 404);
+        assert.deepEqual([deletedDetail.status, deleteOnce], [404, false]);
       }
     );
     const adminUser = sqlite.prepare("SELECT * FROM users WHERE user_id = 'admin'").get() as never;
@@ -337,7 +346,7 @@ describe('multiple categories per issue', () => {
     await withBatchHook(
       async (stmts, run) => {
         const res = await run();
-        if (flipAfterBallBatch && stmts.length === 6) {
+        if (flipAfterBallBatch && stmts.length === 4) {
           flipAfterBallBatch = false;
           sqlite.prepare('UPDATE issue_ball_holders SET user_id = ? WHERE issue_id = ?').run(suzukiId, raceIssue.id);
         }
@@ -345,9 +354,25 @@ describe('multiple categories per issue', () => {
       },
       async () => {
         const ballSnap = await call('PATCH', `/api/issues/${raceKey}/ball`, { ball_holder_id: satoId });
-        assert.equal(ballSnap.status, 200);
-        assert.equal(ballSnap.data.issue.ball_holder_id, satoId);
+        assert.deepEqual([ballSnap.status, ballSnap.data.issue.ball_holder_id, flipAfterBallBatch], [200, satoId, false]);
       }
+    );
+    assert.equal((sqlite.prepare('SELECT user_id FROM issue_ball_holders WHERE issue_id = ?').get(raceIssue.id) as Row).user_id, suzukiId);
+
+    // 6. An edit that lands as a PATCH is about to write refuses it, and its categories stay with the row.
+    const kept = (await call('POST', '/api/projects/TASK/issues', { summary: '同時更新', category_ids: [catA] })).data.issue;
+    await asWritten(
+      /^delete from "issue_categories"/i,
+      () => sqlite.prepare("UPDATE issues SET updated_at = '2999-01-01 00:00:00' WHERE id = ?").run(kept.id),
+      async () => {
+        const late = await call('PATCH', `/api/issues/${kept.issue_key}`, { category_ids: [catB], expected_updated_at: kept.updated_at });
+        assert.deepEqual([late.status, late.data.current.category_ids], [409, [catA]]);
+      }
+    );
+    const keptRows = sqlite.prepare('SELECT category_id FROM issue_categories WHERE issue_id = ?').all(kept.id) as Row[];
+    assert.deepEqual(
+      keptRows.map((row) => row.category_id),
+      [catA]
     );
   });
 });

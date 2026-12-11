@@ -1,6 +1,11 @@
+import { and, eq, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import type { BatchItem } from 'drizzle-orm/batch';
 import * as v from 'valibot';
 import { safeJsonParse } from './http.ts';
 import type { ChangeLogEntry } from './issues.ts';
+import { orm } from './orm.ts';
+import { issueCategories } from './schema.ts';
 import type { RequestBody } from './types.ts';
 
 export interface IssueCategory {
@@ -53,22 +58,21 @@ export function parseCategoryIds(body: RequestBody): { ids: number[] | undefined
 export const ANY_CATEGORY_SQL =
   'i.id IN (SELECT id FROM issues WHERE category_id IN (SELECT value FROM json_each(?)) UNION SELECT issue_id FROM issue_categories WHERE category_id IN (SELECT value FROM json_each(?)))';
 
+/** Statements that make `ids` the categories of the issue, each under `guard`. A category deleted meanwhile is left out. */
 export function buildCategorySyncStatements(
-  db: D1Database,
+  d1: D1Database,
   issueId: number,
   ids: readonly number[],
-  guardSql = '1 = 1',
-  guardBinds: readonly (string | number)[] = []
-): D1PreparedStatement[] {
-  const stmts = [db.prepare(`DELETE FROM issue_categories WHERE issue_id = ? AND ${guardSql}`).bind(issueId, ...guardBinds)];
+  guard: SQL = sql`1`
+): BatchItem<'sqlite'>[] {
+  const db = orm(d1);
+  const stmts: BatchItem<'sqlite'>[] = [db.delete(issueCategories).where(and(eq(issueCategories.issue_id, issueId), sql`(${guard})`))];
   if (ids.length > 0) {
+    // The SELECT fills the table by position: the columns in the order schema.ts declares them.
     stmts.push(
       db
-        .prepare(
-          `INSERT OR IGNORE INTO issue_categories (issue_id, category_id)
-           SELECT ?, id FROM categories WHERE id IN (SELECT value FROM json_each(?)) AND ${guardSql}`
-        )
-        .bind(issueId, JSON.stringify(ids), ...guardBinds)
+        .insert(issueCategories)
+        .select(sql`SELECT ${issueId}, id FROM categories WHERE id IN (SELECT value FROM json_each(${JSON.stringify(ids)})) AND ${guard}`)
     );
   }
   return stmts;
@@ -121,20 +125,20 @@ export function attachCategories<T extends { id: number; categories_json?: strin
   });
 }
 
+/** What `body` changes of the issue's categories: null when it names none or names the ones the issue has, in the same order of the primary. */
 export async function readCategoryChange(
   db: D1Database,
   issue: { id: number; category_id: number | null },
-  body: RequestBody,
-  stmts: D1PreparedStatement[]
-): Promise<{ error: string; results: null; change: null } | { error: null; results: D1Result[]; change: CategoryChange | null }> {
+  body: RequestBody
+): Promise<{ error: string; change: null } | { error: null; change: CategoryChange | null }> {
   const parsed = parseCategoryIds(body);
-  if (parsed.error !== null) return { error: parsed.error, results: null, change: null };
+  if (parsed.error !== null) return { error: parsed.error, change: null };
   const next = parsed.ids;
-  if (next === undefined) return { error: null, results: await db.batch(stmts), change: null };
-  const results = await db.batch([...stmts, categoryHydrationStatement(db, JSON.stringify([issue.id]))]);
-  const current = attachCategories([issue], results.pop()!.results as CategoryHydrationRow[])[0].category_ids;
+  if (next === undefined) return { error: null, change: null };
+  const { results } = await categoryHydrationStatement(db, JSON.stringify([issue.id])).all<CategoryHydrationRow>();
+  const current = attachCategories([issue], results)[0].category_ids;
   const same = current[0] === next[0] && current.length === next.length && current.every((id) => next.includes(id));
-  return { error: null, results, change: same ? null : { current, next, added: next.filter((id) => !current.includes(id)) } };
+  return { error: null, change: same ? null : { current, next, added: next.filter((id) => !current.includes(id)) } };
 }
 
 export function categoryChangeLog({ current, next }: CategoryChange, nameOf: (table: 'categories', id: number) => string): ChangeLogEntry {

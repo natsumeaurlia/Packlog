@@ -1,8 +1,11 @@
 import { insertCategoriesByIssueKeyStatement } from './categories.ts';
 import { DEFAULT_ISSUE_TYPES, DEFAULT_STATUSES } from './db.ts';
 import { isValidHexColor, nowSql, sanitizeProjectKey } from './http.ts';
+import { insertEach } from './orm.ts';
+import { issues } from './schema.ts';
 import type { AuthUser, RequestBody, UserRole, UserRow } from './types.ts';
 import { DEFAULT_THEME, isThemeId } from './themes.ts';
+import { isIssueDate, isTimeOfDay } from './time-of-day.ts';
 import { AVATAR_COLORS, validEmail } from './users.ts';
 
 export interface ImportedProject {
@@ -250,13 +253,14 @@ export async function importTasklogBundle(
     ...parseBundleUsers(bundle.users).flatMap((u) => {
       const memberId = linked(u.ref);
       if (memberId === undefined || memberId === userId) return [];
+      const projRole = u.project_role === 'admin' || u.project_role === 'guest' ? u.project_role : 'member';
       return [
         db
           .prepare(
             `INSERT OR IGNORE INTO project_members (project_id, user_id, role, pinned)
-               SELECT ?, id, CASE WHEN role = 'guest' THEN 'member' ELSE ? END, 0 FROM users WHERE id = ?`
+               SELECT ?, id, CASE WHEN role = 'guest' AND ? = 'admin' THEN 'member' ELSE ? END, 0 FROM users WHERE id = ?`
           )
-          .bind(projectId, u.project_role === 'admin' ? 'admin' : 'member', memberId),
+          .bind(projectId, projRole, projRole, memberId),
       ];
     }),
   ];
@@ -397,51 +401,37 @@ export async function importTasklogBundle(
     }
     return ids;
   });
-  const allCategoryIds = [...new Set(issueCategoryIds.flat())];
-  const allCategoryJson = JSON.stringify(allCategoryIds);
+  const insertIssue = insertEach(db, issues);
   const issueInsertRes = issueItems.length
     ? await db.batch([
         ...issueItems.map((item, i) => {
           const { keyId, issueKey } = issueKeys[i];
           const creatorId = author(item.created_by_ref) ?? userId;
-          return db
-            .prepare(
-              `INSERT INTO issues (
-                project_id, key_id, issue_key, issue_type_id, summary, description,
-                status_id, priority_id, category_id, milestone_id, assignee_id, start_date, due_date,
-                estimated_hours, actual_hours, resolution_id, custom_fields_json, created_by, updated_by, created_at, updated_at
-              )
-              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-               WHERE ? = 0 OR (SELECT COUNT(*) FROM categories WHERE project_id = ? AND id IN (SELECT value FROM json_each(?))) = ?
-              RETURNING id`
-            )
-            .bind(
-              projectId,
-              keyId,
-              issueKey,
-              (item.issue_type_name && typeMap[item.issue_type_name]) || defaultTypeId,
-              String(item.summary || '(件名なし)'),
-              String(item.description || ''),
-              (item.status_name && statusMap[item.status_name]) || defaultStatusId,
-              Number(item.priority_id) || 3,
-              issueCategoryIds[i][0] ?? null,
-              (item.milestone_name && milestoneMap[item.milestone_name]) || null,
-              linked(item.assignee_ref) ?? null,
-              String(item.start_date || ''),
-              String(item.due_date || ''),
-              importedHours(item.estimated_hours),
-              importedHours(item.actual_hours),
-              [0, 1, 2, 3, 4].includes(item.resolution_id) ? item.resolution_id : null,
-              customFieldValues(item.custom_fields),
-              creatorId,
-              creatorId,
-              item.created_at || now,
-              now,
-              allCategoryIds.length,
-              projectId,
-              allCategoryJson,
-              allCategoryIds.length
-            );
+          return insertIssue({
+            project_id: projectId,
+            key_id: keyId,
+            issue_key: issueKey,
+            issue_type_id: (item.issue_type_name && typeMap[item.issue_type_name]) || defaultTypeId,
+            summary: String(item.summary || '(件名なし)'),
+            description: String(item.description || ''),
+            status_id: (item.status_name && statusMap[item.status_name]) || defaultStatusId,
+            priority_id: Number(item.priority_id) || 3,
+            category_id: issueCategoryIds[i][0] ?? null,
+            milestone_id: (item.milestone_name && milestoneMap[item.milestone_name]) || null,
+            assignee_id: linked(item.assignee_ref) ?? null,
+            start_date: String(item.start_date || ''),
+            due_date: String(item.due_date || ''),
+            start_time: isIssueDate(item.start_date) && isTimeOfDay(item.start_time) ? item.start_time : '',
+            due_time: isIssueDate(item.due_date) && isTimeOfDay(item.due_time) ? item.due_time : '',
+            estimated_hours: importedHours(item.estimated_hours),
+            actual_hours: importedHours(item.actual_hours),
+            resolution_id: [0, 1, 2, 3, 4].includes(item.resolution_id) ? item.resolution_id : null,
+            custom_fields_json: customFieldValues(item.custom_fields),
+            created_by: creatorId,
+            updated_by: creatorId,
+            created_at: item.created_at || now,
+            updated_at: now,
+          });
         }),
         ...issueCategoryIds.flatMap((cids, i) =>
           cids.length > 0 ? [insertCategoriesByIssueKeyStatement(db, issueKeys[i].issueKey, cids)] : []
@@ -452,10 +442,7 @@ export async function importTasklogBundle(
   let importedComments = 0;
   const followUpStmts: D1PreparedStatement[] = [];
   issueItems.forEach((item, idx) => {
-    const newIssueId = (issueInsertRes[idx].results[0] as { id: number } | undefined)?.id;
-    if (!newIssueId) {
-      throw new Error('カテゴリーが見つかりません（インポート中に削除された可能性があります）');
-    }
+    const newIssueId = issueInsertRes[idx].meta.last_row_id;
     if (item.issue_key) oldKeyToNewId[item.issue_key] = newIssueId;
     oldKeyToNewId[issueKeys[idx].issueKey] = newIssueId;
     if (item.parent_issue_key) parentLinks.push({ issueId: newIssueId, parentKey: item.parent_issue_key });
@@ -463,7 +450,8 @@ export async function importTasklogBundle(
     for (const cm of item.comments || []) {
       const changeLog = Array.isArray(cm.change_log) ? cm.change_log : [];
       if (!cm.content && changeLog.length === 0) continue;
-      const authorId = author(cm.author_ref) ?? (cm.author ? byName.get(String(cm.author)) : undefined) ?? userId;
+      const hasAuthorRef = cm.author_ref !== null && cm.author_ref !== undefined && String(cm.author_ref).trim() !== '';
+      const authorId = (hasAuthorRef ? author(cm.author_ref) : cm.author ? byName.get(String(cm.author)) : undefined) ?? userId;
       followUpStmts.push(
         db
           .prepare(

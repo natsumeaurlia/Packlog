@@ -5,7 +5,7 @@ import { recordActivity } from '#server/db.ts';
 import { claimInlineAttachments, deleteStoredFiles } from '#server/files.ts';
 import { conflict, error, json, nextUpdatedAt, nowSql, parseBody, safeJsonParse } from '#server/http.ts';
 import { deleteSearchIndex, upsertSearchIndex } from '#server/jp-search.ts';
-import { featureDisabled, isGuestRole, parseBoolFlag, requireProject } from '#server/projects.ts';
+import { featureDisabled, isGuestRole, parseBoolFlag, requireProject, wikiNameProblem } from '#server/projects.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
 import type { AttachmentRow, AuthUser, ProjectRow, UserRole, UserRow, WikiRevisionRow, WikiRow } from '#server/types.ts';
 
@@ -46,7 +46,7 @@ async function requireWiki(c: CloudContext): Promise<WikiGuard> {
 
 export const GET = defineHandler(async (c) => {
   const { env } = apiContext(c);
-  const { denied, user, wiki } = await requireWiki(c);
+  const { denied, user, project, role, wiki } = await requireWiki(c);
   if (denied) return denied;
 
   const stmts: D1PreparedStatement[] = [
@@ -58,8 +58,10 @@ export const GET = defineHandler(async (c) => {
     env.DB.prepare(
       `SELECT r.*, u.name as updated_by_name
          FROM wiki_revisions r LEFT JOIN users u ON u.id = r.updated_by
-         WHERE r.wiki_id = ? ORDER BY r.version DESC LIMIT 30`
-    ).bind(wiki.id),
+         WHERE r.wiki_id = ?1 AND (?2 = 0 OR r.version NOT IN (SELECT COALESCE(json_extract(content_json, '$.version'), 1) FROM activities
+           WHERE project_id = ?3 AND wiki_id = ?1 AND type IN (5, 6) AND CASE WHEN json_valid(content_json) THEN json_extract(content_json, '$.is_internal') END = 1))
+         ORDER BY r.version DESC LIMIT 30`
+    ).bind(wiki.id, Number(isGuestRole(user, role)), project.id),
     env.DB.prepare('SELECT * FROM attachments WHERE wiki_id = ? ORDER BY created_at DESC').bind(wiki.id),
     env.DB.prepare("SELECT COUNT(*) as c FROM stars WHERE target_type = 'wiki' AND target_id = ?").bind(wiki.id),
   ];
@@ -122,6 +124,8 @@ export const PATCH = defineHandler(async (c) => {
   }
   const nextName = body.name !== undefined ? String(body.name).trim() || wiki.name : wiki.name;
   if (nextName !== wiki.name) {
+    const problem = wikiNameProblem(nextName, isGuestRole(user, role));
+    if (problem) return error(problem, 400);
     const dup = await env.DB.prepare('SELECT 1 FROM wikis WHERE project_id = ? AND name = ? AND id != ?')
       .bind(project.id, nextName, wiki.id)
       .first();

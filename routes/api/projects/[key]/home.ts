@@ -19,11 +19,13 @@ type Burndown = {
   total: number;
   remaining: number;
   closed: number;
-  /** Open issues of the milestone at the end of each day from its start up to today, from the recorded status changes. */
+  /** Open issues of the milestone at the end of each day from its start (two years back at most) up to today, from the recorded status changes. */
   series: { date: string; remaining: number }[];
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+// A start date imported or stored before dates were checked can lie any number of years back.
+const MAX_BURNDOWN_DAYS = 730;
 
 /**
  * The burndown of the milestone in progress: the first one with a start and a release date that is not over,
@@ -40,7 +42,8 @@ type IssueStatAggRow = {
 async function buildBurndown(
   db: D1Database,
   statuses: Pick<StatusRow, 'id' | 'name' | 'color' | 'is_closed'>[],
-  milestones: MilestoneStat[]
+  milestones: MilestoneStat[],
+  guest: boolean
 ): Promise<Burndown | null> {
   const today = new Date().toISOString().slice(0, 10);
   const dated = milestones.filter((m) => m.start_date && m.release_due_date && m.start_date <= m.release_due_date);
@@ -59,7 +62,7 @@ async function buildBurndown(
   const { results: logs } = await db
     .prepare(
       `SELECT issue_id, created_at, change_log_json FROM issue_comments
-       WHERE issue_id IN (SELECT value FROM json_each(?)) AND change_log_json LIKE '%"status_id"%'
+       WHERE issue_id IN (SELECT value FROM json_each(?)) AND change_log_json LIKE '%"status_id"%' ${guest ? 'AND is_internal = 0' : ''}
        ORDER BY created_at ASC, id ASC`
     )
     .bind(JSON.stringify(issues.map((i) => i.id)))
@@ -80,7 +83,8 @@ async function buildBurndown(
 
   const series: Burndown['series'] = [];
   const last = milestone.release_due_date! < today ? milestone.release_due_date! : today;
-  for (let t = Date.parse(milestone.start_date!); t <= Date.parse(last); t += DAY_MS) {
+  const end = Date.parse(last);
+  for (let t = Math.max(Date.parse(milestone.start_date!), end - MAX_BURNDOWN_DAYS * DAY_MS); t <= end; t += DAY_MS) {
     const day = new Date(t).toISOString().slice(0, 10);
     let remaining = 0;
     for (const issue of issues) {
@@ -106,7 +110,9 @@ export const GET = defineHandler(async (c) => {
   const guestActJoin = guest
     ? 'LEFT JOIN issue_comments cm_vis ON cm_vis.id = a.comment_id LEFT JOIN wikis w_vis ON w_vis.id = a.wiki_id'
     : '';
-  const guestActWhere = guest ? 'AND COALESCE(cm_vis.is_internal, 0) = 0 AND COALESCE(w_vis.is_internal, 0) = 0' : '';
+  const guestActWhere = guest
+    ? "AND COALESCE(CASE WHEN json_valid(a.content_json) THEN json_extract(a.content_json, '$.is_internal') END, cm_vis.is_internal, w_vis.is_internal, 0) = 0"
+    : '';
 
   const activityFilter = url.searchParams.get('activityFilter') || 'all';
   const actTypeClause = buildActivityTypeClause(activityFilter);
@@ -204,7 +210,7 @@ export const GET = defineHandler(async (c) => {
     return { ...cat, total_count: counts?.total || 0, closed_count: counts?.closed || 0 };
   });
 
-  const burndown = project.chart_enabled ? await buildBurndown(env.DB, rawStatuses, msList) : null;
+  const burndown = project.chart_enabled ? await buildBurndown(env.DB, rawStatuses, msList, guest) : null;
 
   return json({
     project,

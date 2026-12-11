@@ -1,14 +1,18 @@
+import { and, eq } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import { requireAuth } from '#server/auth.ts';
-import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
+import { apiNotFound, digitsParam } from '#server/context.ts';
 import { json } from '#server/http.ts';
+import { orm } from '#server/orm.ts';
+import { savedFilters } from '#server/schema.ts';
 
 export const DELETE = defineHandler(async (c) => {
   const id = digitsParam(c, 'id');
   if (id === null) return apiNotFound(c);
-  const { env } = apiContext(c);
   const { denied, user } = requireAuth(c.get('currentUser'));
   if (denied) return denied;
-  await env.DB.prepare('DELETE FROM saved_filters WHERE id = ? AND user_id = ?').bind(Number(id), user.id).run();
+  await orm(c.env.DB)
+    .delete(savedFilters)
+    .where(and(eq(savedFilters.id, Number(id)), eq(savedFilters.user_id, user.id)));
   return json({ ok: true });
 });

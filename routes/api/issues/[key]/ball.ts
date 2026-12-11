@@ -11,7 +11,7 @@ export const PATCH = defineHandler(async (c) => {
   if (denied) return denied;
 
   const result = await passIssueBall(env, ctx, user, issue, await parseBody(request), new URL(request.url).origin);
-  if (result.error !== null) return error(result.error, result.status ?? 400, result.code ?? 'ERROR');
+  if (result.error !== null) return error(result.error, 400);
   return json({
     issue: result.issue,
     ball_holder_id: result.issue.ball_holder_id,

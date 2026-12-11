@@ -1,5 +1,5 @@
 import { sqlTime } from './auth.ts';
-import { sendMail } from './email.ts';
+import { sanitizeDisplayName, sendMail } from './email.ts';
 import type { EmailSendResult } from './email.ts';
 import type { Env, SpaceSettingsRow, UserRow } from './types.ts';
 
@@ -7,10 +7,6 @@ type MailEnv = Parameters<typeof sendMail>[0] & Pick<Env, 'DB'>;
 type Person = Pick<UserRow, 'name' | 'email'>;
 
 const singleLine = (value: string): string => value.replace(/[\r\n\0]+/g, ' ').trim();
-const sanitizeDisplayName = (value: string): string =>
-  singleLine(value)
-    .replace(/https?:\/\/\S+/gi, '[url]')
-    .slice(0, 60);
 const PENDING_NOTIFY_WINDOW_MS = 5 * 60 * 1000;
 
 async function spaceName(db: D1Database): Promise<string> {

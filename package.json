@@ -1,6 +1,6 @@
 {
   "name": "tasklog",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Self-hosted project management for Cloudflare Workers, D1 and R2: issues, boards, Gantt charts, wiki and files.",
   "type": "module",
   "license": "MIT",
@@ -40,6 +40,7 @@
   "dependencies": {
     "@fontsource/open-sans": "^5.3.1",
     "dompurify": "^3.2.4",
+    "drizzle-orm": "^0.45.4",
     "hono": "^4.13.23",
     "htmlparser2": "^12.0.0",
     "lucide": "^0.475.0",

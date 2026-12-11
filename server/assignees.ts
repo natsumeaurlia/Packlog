@@ -1,8 +1,13 @@
-import { attachCategories, CATEGORIES_JSON_COLUMN, categoryHydrationStatement } from './categories.ts';
+import { and, eq, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import type { BatchItem } from 'drizzle-orm/batch';
+import { attachCategories, categoryHydrationStatement } from './categories.ts';
 import type { CategoryHydrationRow, IssueCategoryHydration } from './categories.ts';
 import { recordActivity, notifyUsersAndEmail } from './db.ts';
 import type { BackgroundContext } from './db.ts';
-import { MONOTONIC_UPDATED_AT_SQL, nowSql } from './http.ts';
+import { nextUpdatedAt } from './http.ts';
+import { orm } from './orm.ts';
+import { issueAssignees, issueBallHolders, issueComments, issues, users } from './schema.ts';
 import type { AuthUser, Env, IssueAssigneeRole, IssueRow, RequestBody, UserRow } from './types.ts';
 import { dispatchProjectWebhooks } from './webhooks.ts';
 
@@ -138,19 +143,12 @@ function orderWithPrimary<T>(items: T[], primaryId: number | null | undefined, g
   return [items[idx], ...items.slice(0, idx), ...items.slice(idx + 1)];
 }
 
-/** Statements that read the current assignees, reviewers, and ball holder for one issue. */
-export function currentIssuePeopleStatements(db: D1Database, issueId: number): [D1PreparedStatement, D1PreparedStatement] {
-  return [
-    db.prepare('SELECT user_id, role FROM issue_assignees WHERE issue_id = ? ORDER BY rowid ASC').bind(issueId),
-    db.prepare('SELECT user_id FROM issue_ball_holders WHERE issue_id = ?').bind(issueId),
-  ];
-}
-
-export function parseCurrentIssuePeople(
-  issue: Pick<IssueRow, 'id' | 'assignee_id'>,
-  roleRes: D1Result,
-  ballRes: D1Result
-): CurrentIssuePeople {
+/** Reads the current assignees, reviewers, and ball holder for one issue in a single D1 batch. */
+export async function readCurrentIssuePeople(db: D1Database, issue: Pick<IssueRow, 'id' | 'assignee_id'>): Promise<CurrentIssuePeople> {
+  const [roleRes, ballRes] = await db.batch([
+    db.prepare('SELECT user_id, role FROM issue_assignees WHERE issue_id = ? ORDER BY rowid ASC').bind(issue.id),
+    db.prepare('SELECT user_id FROM issue_ball_holders WHERE issue_id = ?').bind(issue.id),
+  ]);
   const roleRows = roleRes.results as { user_id: number; role: IssueAssigneeRole }[];
   const rawAssignees = roleRows.filter((r) => r.role === 'assignee').map((r) => r.user_id);
   const assigneeIds =
@@ -162,12 +160,6 @@ export function parseCurrentIssuePeople(
   const reviewerIds = roleRows.filter((r) => r.role === 'reviewer').map((r) => r.user_id);
   const ballRow = ballRes.results[0] as { user_id: number | null } | undefined;
   return { assigneeIds, reviewerIds, ballHolderId: ballRow?.user_id ?? null };
-}
-
-/** Reads the current assignees, reviewers, and ball holder for one issue in a single D1 batch. */
-export async function readCurrentIssuePeople(db: D1Database, issue: Pick<IssueRow, 'id' | 'assignee_id'>): Promise<CurrentIssuePeople> {
-  const [roleRes, ballRes] = await db.batch(currentIssuePeopleStatements(db, issue.id));
-  return parseCurrentIssuePeople(issue, roleRes, ballRes);
 }
 
 /**
@@ -209,115 +201,36 @@ export async function validatePeopleMembership(
   return null;
 }
 
-/** Inserts initial assignees, reviewers, and ball holder inside the issue creation batch, keyed by `issue_key`. */
-export function buildPeopleInsertByIssueKeyStatements(
-  db: D1Database,
-  issueKey: string,
-  input: ParsedPeopleInput,
-  now: string
-): D1PreparedStatement[] {
-  const stmts: D1PreparedStatement[] = [];
-  const pairs: [number, IssueAssigneeRole][] = [
-    ...(input.assigneeIds ?? []).map((id): [number, IssueAssigneeRole] => [id, 'assignee']),
-    ...(input.reviewerIds ?? []).map((id): [number, IssueAssigneeRole] => [id, 'reviewer']),
-  ];
-  if (pairs.length > 0) {
-    stmts.push(
-      db
-        .prepare(
-          `INSERT INTO issue_assignees (issue_id, user_id, role, created_at)
-           SELECT i.id, CAST(json_extract(j.value, '$[0]') AS INTEGER), json_extract(j.value, '$[1]'), ?
-             FROM issues i JOIN json_each(?) j
-            WHERE i.issue_key = ?
-            ORDER BY j.key ASC`
-        )
-        .bind(now, JSON.stringify(pairs), issueKey)
-    );
-  }
-  if (input.ballHolderId !== undefined && input.ballHolderId !== null) {
-    stmts.push(
-      db
-        .prepare(
-          `INSERT INTO issue_ball_holders (issue_id, user_id, updated_at)
-           SELECT i.id, ?, ?
-             FROM issues i
-            WHERE i.issue_key = ?`
-        )
-        .bind(input.ballHolderId, now, issueKey)
-    );
-  }
-  return stmts;
-}
-
-/** Reads assignees and ball holder for one issue inside the same D1 batch as its creation, keyed by `issue_key`. */
-export function peopleHydrationByIssueKeyStatements(db: D1Database, issueKey: string): [D1PreparedStatement, D1PreparedStatement] {
-  return [
-    db
-      .prepare(
-        `SELECT ia.issue_id, ia.role, u.id, u.user_id, u.name, u.avatar_color
-           FROM issue_assignees ia
-           JOIN issues i ON i.id = ia.issue_id
-           JOIN users u ON u.id = ia.user_id
-          WHERE i.issue_key = ?
-          ORDER BY ia.rowid ASC`
-      )
-      .bind(issueKey),
-    db
-      .prepare(
-        `SELECT ib.issue_id, ib.user_id, u.name, u.avatar_color
-           FROM issue_ball_holders ib
-           JOIN issues i ON i.id = ib.issue_id
-           JOIN users u ON u.id = ib.user_id
-          WHERE i.issue_key = ?
-            AND ib.user_id IS NOT NULL`
-      )
-      .bind(issueKey),
-  ];
-}
-
-/** Builds D1 statements that replace assignees/reviewers and upsert ball holder for an issue. */
+/** Builds the statements that replace assignees/reviewers and upsert ball holder for an issue, each applied only under `guard`. */
 export function buildPeopleSyncStatements(
-  db: D1Database,
+  d1: D1Database,
   issueId: number,
   input: ParsedPeopleInput,
   now: string,
-  guardSql = '1 = 1',
-  guardBinds: readonly (string | number)[] = []
-): D1PreparedStatement[] {
-  const stmts: D1PreparedStatement[] = [];
-  if (input.assigneeIds !== undefined) {
-    stmts.push(
-      db.prepare(`DELETE FROM issue_assignees WHERE issue_id = ? AND role = 'assignee' AND ${guardSql}`).bind(issueId, ...guardBinds)
-    );
-    for (const uid of input.assigneeIds) {
-      stmts.push(
-        db
-          .prepare(`INSERT INTO issue_assignees (issue_id, user_id, role, created_at) SELECT ?, ?, 'assignee', ? WHERE ${guardSql}`)
-          .bind(issueId, uid, now, ...guardBinds)
-      );
-    }
-  }
-  if (input.reviewerIds !== undefined) {
-    stmts.push(
-      db.prepare(`DELETE FROM issue_assignees WHERE issue_id = ? AND role = 'reviewer' AND ${guardSql}`).bind(issueId, ...guardBinds)
-    );
-    for (const uid of input.reviewerIds) {
-      stmts.push(
-        db
-          .prepare(`INSERT INTO issue_assignees (issue_id, user_id, role, created_at) SELECT ?, ?, 'reviewer', ? WHERE ${guardSql}`)
-          .bind(issueId, uid, now, ...guardBinds)
-      );
+  guard: SQL = sql`1`
+): BatchItem<'sqlite'>[] {
+  const db = orm(d1);
+  // Each SELECT below fills its table by position, so it lists every column in the order schema.ts declares them.
+  const stmts: BatchItem<'sqlite'>[] = [];
+  for (const [role, ids] of [
+    ['assignee', input.assigneeIds],
+    ['reviewer', input.reviewerIds],
+  ] as const) {
+    if (ids === undefined) continue;
+    stmts.push(db.delete(issueAssignees).where(and(eq(issueAssignees.issue_id, issueId), eq(issueAssignees.role, role), sql`(${guard})`)));
+    for (const uid of ids) {
+      stmts.push(db.insert(issueAssignees).select(sql`SELECT ${issueId}, ${uid}, ${role}, ${now} WHERE ${guard}`));
     }
   }
   if (input.ballHolderId !== undefined) {
     stmts.push(
       db
-        .prepare(
-          `INSERT INTO issue_ball_holders (issue_id, user_id, updated_at)
-           SELECT ?, ?, ? WHERE ${guardSql}
-           ON CONFLICT(issue_id) DO UPDATE SET user_id = excluded.user_id, updated_at = excluded.updated_at`
-        )
-        .bind(issueId, input.ballHolderId, now, ...guardBinds)
+        .insert(issueBallHolders)
+        .select(sql`SELECT ${issueId}, ${input.ballHolderId}, ${now} WHERE ${guard}`)
+        .onConflictDoUpdate({
+          target: issueBallHolders.issue_id,
+          set: { user_id: sql`excluded.user_id`, updated_at: sql`excluded.updated_at` },
+        })
     );
   }
   return stmts;
@@ -458,7 +371,7 @@ export async function hydrateIssuesWithPeople<T extends HydratableIssue>(db: D1D
 }
 
 export type PassBallResult =
-  | { error: string; status?: number; code?: string; issue: null; changeLog: null; commentId: null }
+  | { error: string; issue: null; changeLog: null; commentId: null }
   | { error: null; issue: HydratedIssue<IssueRow>; changeLog: PeopleChangeEntry[]; commentId: number | null };
 
 /**
@@ -492,16 +405,8 @@ export async function passIssueBall(
     return { error: membershipError, issue: null, changeLog: null, commentId: null };
   }
 
-  const [roleStmt, ballStmt] = peopleHydrationStatements(env.DB, JSON.stringify([issue.id]));
   if (nextBallId === current.ballHolderId) {
-    const [freshRes, roleRes, ballRes] = await env.DB.batch([
-      env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.id = ?`).bind(issue.id),
-      roleStmt,
-      ballStmt,
-    ]);
-    const fresh = freshRes.results[0] as (IssueRow & { categories_json?: string | null }) | undefined;
-    if (!fresh) return { error: '課題が見つかりません', status: 404, code: 'NOT_FOUND', issue: null, changeLog: null, commentId: null };
-    const [hydrated] = await applyPeopleHydration(env.DB, [fresh], [roleRes, ballRes, null]);
+    const [hydrated] = await hydrateIssuesWithPeople(env.DB, [issue]);
     return { error: null, issue: hydrated, changeLog: [], commentId: null };
   }
 
@@ -515,34 +420,35 @@ export async function passIssueBall(
     },
   ];
 
-  const wallNow = nowSql();
-  const [updatedRes, , cmRes, freshRes, roleRes, ballRes] = await env.DB.batch([
-    env.DB.prepare(`UPDATE issues SET updated_by = ?, updated_at = ${MONOTONIC_UPDATED_AT_SQL} WHERE id = ? RETURNING *`).bind(
-      user.id,
-      wallNow,
-      wallNow,
-      issue.id
-    ),
-    env.DB.prepare(
-      `INSERT INTO issue_ball_holders (issue_id, user_id, updated_at)
-       SELECT i.id, ?, i.updated_at FROM issues i WHERE i.id = ?
-       ON CONFLICT(issue_id) DO UPDATE SET user_id = excluded.user_id, updated_at = excluded.updated_at`
-    ).bind(nextBallId, issue.id),
-    env.DB.prepare(
-      `INSERT INTO issue_comments (issue_id, content, change_log_json, created_by, created_at, updated_at)
-       SELECT i.id, ?, ?, ?, i.updated_at, i.updated_at FROM issues i WHERE i.id = ?
-       RETURNING id`
-    ).bind('', JSON.stringify(changeLog), user.id, issue.id),
-    env.DB.prepare(`SELECT i.*, ${CATEGORIES_JSON_COLUMN} FROM issues i WHERE i.id = ?`).bind(issue.id),
-    roleStmt,
-    ballStmt,
+  const now = nextUpdatedAt(issue.updated_at);
+  const [ballUpsert] = buildPeopleSyncStatements(
+    env.DB,
+    issue.id,
+    { assigneeIds: undefined, reviewerIds: undefined, ballHolderId: nextBallId },
+    now
+  );
+  const db = orm(env.DB);
+  const [, [updated = issue], [{ id: commentId }], [ball]] = await db.batch([
+    ballUpsert,
+    db.update(issues).set({ updated_by: user.id, updated_at: now }).where(eq(issues.id, issue.id)).returning(),
+    db
+      .insert(issueComments)
+      .values({
+        issue_id: issue.id,
+        content: '',
+        change_log_json: JSON.stringify(changeLog),
+        created_by: user.id,
+        created_at: now,
+        updated_at: now,
+      })
+      .returning({ id: issueComments.id }),
+    // Read with the write: the answer names the holder this request set, also when another request sets one right after.
+    db
+      .select({ ball_holder_id: users.id, ball_holder_name: users.name, ball_holder_color: users.avatar_color })
+      .from(issueBallHolders)
+      .innerJoin(users, eq(users.id, issueBallHolders.user_id))
+      .where(eq(issueBallHolders.issue_id, issue.id)),
   ]);
-  const saved = updatedRes.results[0] as IssueRow | undefined;
-  if (!saved) {
-    return { error: '課題が見つかりません', status: 404, code: 'NOT_FOUND', issue: null, changeLog: null, commentId: null };
-  }
-  const updated = (freshRes.results[0] as (IssueRow & { categories_json?: string | null }) | undefined) ?? saved;
-  const commentId = (cmRes.results[0] as { id: number } | undefined)?.id ?? null;
 
   const activityId = await recordActivity(env.DB, {
     projectId: issue.project_id,
@@ -557,9 +463,6 @@ export async function passIssueBall(
     },
     userId: user.id,
   });
-  if (activityId === null) {
-    return { error: '課題が見つかりません', status: 404, code: 'NOT_FOUND', issue: null, changeLog: null, commentId: null };
-  }
 
   if (nextBallId !== null) {
     await notifyUsersAndEmail(env, ctx, {
@@ -591,6 +494,7 @@ export async function passIssueBall(
     },
   });
 
-  const [hydrated] = await applyPeopleHydration(env.DB, [updated], [roleRes, ballRes, null]);
-  return { error: null, issue: hydrated, changeLog, commentId };
+  const [hydrated] = await hydrateIssuesWithPeople(env.DB, [updated]);
+  const noHolder = { ball_holder_id: null, ball_holder_name: null, ball_holder_color: null };
+  return { error: null, issue: { ...hydrated, ...(ball ?? noHolder) }, changeLog, commentId };
 }

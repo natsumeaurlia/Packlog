@@ -292,6 +292,19 @@ describe('parent and child issues', () => {
   });
 });
 
+describe('the issue list', () => {
+  it('lists in key order for a sort name it does not know, even one that every object has', async () => {
+    const { app, as } = await workspace();
+    const list = async (sort: string) => {
+      const res = await app.request(`/api/projects/TASK/issues?sort=${sort}`, { headers: as('admin') });
+      return [res.status, res.data.issues?.map((i: { issue_key: string }) => i.issue_key)];
+    };
+    const byKey = await list('key');
+    assert.equal(byKey[0], 200);
+    for (const sort of ['nosuch', 'constructor', '__proto__', 'toString']) assert.deepEqual(await list(sort), byKey, sort);
+  });
+});
+
 describe('issue list export and saved filters', () => {
   it('exports every matching issue to CSV with the custom fields', async () => {
     const { app, sqlite, as } = await workspace();
@@ -314,8 +327,8 @@ describe('issue list export and saved filters', () => {
     const csv = await app.request('/api/projects/TASK/issues?format=csv', { headers: admin });
     const lines = String(csv.data).trim().split('\r\n');
     assert.equal(lines.length, 1 + before + 121);
-    assert.ok(lines[0].endsWith(',顧客'));
-    assert.ok(lines.find((l) => l.startsWith(`${withValue.data.issue.issue_key},`))!.endsWith(',ACME'));
+    assert.ok(lines[0].endsWith(',顧客,開始時刻,期限時刻'));
+    assert.ok(lines.find((l) => l.startsWith(`${withValue.data.issue.issue_key},`))!.endsWith(',ACME,,'));
   });
 
   it('are saved only for a project the user belongs to', async () => {
@@ -333,5 +346,20 @@ describe('issue list export and saved filters', () => {
       body: { name: 'x', project_id: web.id, query: { statusId: '' } },
     });
     assert.equal(own.status, 201);
+  });
+
+  it('are refused for a project that does not exist, even to an admin', async () => {
+    const { app, sqlite, as } = await workspace();
+    const count = () => (sqlite.prepare('SELECT COUNT(*) AS c FROM saved_filters').get() as { c: number }).c;
+    const before = count();
+    for (const project_id of [9999, 1.5, 'abc']) {
+      const missing = await app.request('/api/filters', {
+        method: 'POST',
+        headers: as('admin'),
+        body: { name: 'x', project_id, query: {} },
+      });
+      assert.equal(missing.status, 404, String(project_id));
+    }
+    assert.equal(count(), before);
   });
 });

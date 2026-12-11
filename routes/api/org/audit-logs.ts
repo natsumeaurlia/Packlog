@@ -1,5 +1,5 @@
 import { defineHandler } from 'void';
-import { AUDIT_CATEGORIES } from '#server/audit.ts';
+import { AUDIT_CATEGORIES, AUDIT_TEXT_MAX_LENGTH } from '#server/audit.ts';
 import { requireAdmin } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, csvEscape } from '#server/http.ts';
@@ -7,6 +7,19 @@ import type { AuditLogRow, UserRow } from '#server/types.ts';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
+// The whole CSV is built in the Worker's memory.
+const MAX_CSV_ROWS = 50_000;
+// Rows written before recordAuditLog cut its free text can be any length.
+const AUDIT_COLUMNS = [
+  'id',
+  'actor_id',
+  ...['actor_name', 'actor_email', 'action', 'category', 'target'].map((col) => `substr(${col}, 1, ${AUDIT_TEXT_MAX_LENGTH}) AS ${col}`),
+  'details_json',
+  'ip_address',
+  'created_at',
+  'user_agent',
+  'location',
+].join(', ');
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CATEGORY_LABELS: Map<string, string> = new Map(AUDIT_CATEGORIES.map((c) => [c.id, c.label]));
 
@@ -107,7 +120,7 @@ function csvResponse(logs: AuditLogRow[]): Response {
   });
 }
 
-// GET /api/org/audit-logs?category=&actor=&from=&to=&tz=&q=&limit=&offset=  (format=csv exports every matching row)
+// GET /api/org/audit-logs?category=&actor=&from=&to=&tz=&q=&limit=&offset=  (format=csv exports the newest MAX_CSV_ROWS matching rows)
 export const GET = defineHandler(async (c) => {
   const { env, url } = apiContext(c);
   const { denied } = requireAdmin(c.get('currentUser'));
@@ -117,15 +130,19 @@ export const GET = defineHandler(async (c) => {
   const order = 'ORDER BY created_at DESC, id DESC';
 
   if (url.searchParams.get('format') === 'csv') {
-    const { results } = await env.DB.prepare(`SELECT * FROM audit_logs ${query.where} ${order}`)
-      .bind(...query.params)
+    const { results } = await env.DB.prepare(`SELECT ${AUDIT_COLUMNS} FROM audit_logs ${query.where} ${order} LIMIT ?`)
+      .bind(...query.params, MAX_CSV_ROWS)
       .all<AuditLogRow>();
     return csvResponse(results);
   }
 
   const [countRes, pageRes, actorsRes] = await env.DB.batch([
     env.DB.prepare(`SELECT COUNT(*) AS total FROM audit_logs ${query.where}`).bind(...query.params),
-    env.DB.prepare(`SELECT * FROM audit_logs ${query.where} ${order} LIMIT ? OFFSET ?`).bind(...query.params, query.limit, query.offset),
+    env.DB.prepare(`SELECT ${AUDIT_COLUMNS} FROM audit_logs ${query.where} ${order} LIMIT ? OFFSET ?`).bind(
+      ...query.params,
+      query.limit,
+      query.offset
+    ),
     env.DB.prepare(
       'SELECT id, user_id, name FROM users u WHERE EXISTS (SELECT 1 FROM audit_logs a WHERE a.actor_id = u.id) ORDER BY u.name ASC'
     ),

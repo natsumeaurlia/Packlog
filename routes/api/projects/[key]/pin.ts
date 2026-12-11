@@ -1,16 +1,14 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { defineHandler } from 'void';
-import { apiContext } from '#server/context.ts';
 import { json } from '#server/http.ts';
 import { orm } from '#server/orm.ts';
 import { requireProject } from '#server/projects.ts';
 import { projectMembers } from '#server/schema.ts';
 
 export const POST = defineHandler(async (c) => {
-  const { env } = apiContext(c);
   const { denied, user, project } = await requireProject(c, 'NOT_FOUND');
   if (denied) return denied;
-  const db = orm(env.DB);
+  const db = orm(c.env.DB);
   const existing = await db
     .select({ pinned: projectMembers.pinned })
     .from(projectMembers)

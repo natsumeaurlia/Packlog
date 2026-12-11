@@ -71,20 +71,35 @@ export function categorySettingsHtml(categories: ApiData[]): string {
     </table>`;
 }
 
-// The settings page draws itself again on each tab change, with a new `meta`, while a save may still be on its way.
-// What has to outlive that is kept here: the page now shown, the line of saves, and the rows waiting in it.
-let view: { projectKey: string; container: HTMLElement; meta: ApiData } | undefined;
+// The settings page draws itself again on each tab change, and for another project, while a save may still be on its
+// way. What has to outlive that is kept here: the page now shown, each project as last read, the line of saves, and
+// the rows waiting in it.
+let view: { projectKey: string; container: HTMLElement } | undefined;
+const metas = new Map<string, ApiData>();
 let turn: Promise<unknown> = Promise.resolve();
 const waiting = new Set<string>();
 
+/**
+ * Reads a project for the page in the line of saves. Read beside a save, the answer could be from before that save and
+ * drawn after it, or already hold the row the save is about to add.
+ */
+export function readProject(projectKey: string): Promise<ApiData> {
+  const read = turn.then(() => api(`/api/projects/${encodeURIComponent(projectKey)}`));
+  turn = read.then(
+    (meta) => metas.set(projectKey, meta),
+    () => undefined
+  );
+  return read;
+}
+
 type List = { projectKey: string; kind: ListKind; base: string; url: string };
-const itemsOf = ({ projectKey, kind }: List): ApiData[] => (view?.projectKey === projectKey ? view.meta[LISTS[kind].key] : []);
+const itemsOf = ({ projectKey, kind }: List): ApiData[] => metas.get(projectKey)?.[LISTS[kind].key] ?? [];
 const idOf = (row: HTMLElement) => Number(row.dataset.row!.split(':')[1]);
 const lock = (row: Element, on: boolean) =>
   row.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input').forEach((el) => (el.disabled = on));
 
 /**
- * Draws a list from `meta`. A row with an open form or a save waiting keeps its node, so what was typed, the focus and
+ * Draws a list of the page now shown. A row with an open form or a save waiting keeps its node, so what was typed, the focus and
  * an IME composition stay; the rows around it are made again.
  */
 function draw(list: List) {
@@ -223,8 +238,9 @@ function edit(list: List, row: HTMLElement, item: ApiData) {
   };
 }
 
-export function bindSettingsLists(container: HTMLElement, projectKey: string, meta: ApiData) {
-  view = { projectKey, container, meta };
+/** Wires the lists of a page drawn from what `readProject` answered. */
+export function bindSettingsLists(container: HTMLElement, projectKey: string) {
+  view = { projectKey, container };
   const base = `/api/projects/${encodeURIComponent(projectKey)}`;
   for (const kind of ['status', 'cat'] as const) {
     const list: List = { projectKey, kind, base, url: base + LISTS[kind].path };

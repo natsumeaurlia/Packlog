@@ -111,8 +111,8 @@ describe('settings list interactions', () => {
     win: JSDOM['window'];
     host: Page['body'];
     calls: Call[];
-    /** Draws the page again with a new `meta`, as a tab change does. */
-    render: () => { statuses: Row[]; categories: Row[] };
+    /** Reads a project and draws its page, as opening the settings or changing the tab does. */
+    render: (key?: string) => Promise<{ statuses: Row[]; categories: Row[] }>;
     /** Makes the next request wait; the returned function lets it through, or answers it with a 500. */
     hold: () => (fail?: boolean) => void;
   };
@@ -124,7 +124,7 @@ describe('settings list interactions', () => {
   /** The status list over a server that keeps `rows` and answers as the routes do. */
   async function withLists(rows: Row[], fn: (lists: Lists) => Promise<void>) {
     await withDom('<div id="host"></div><div id="toast-root"></div>', async (win) => {
-      const { bindSettingsLists, statusTableHtml } = await import(listsModulePath);
+      const { bindSettingsLists, readProject, statusTableHtml } = await import(listsModulePath);
       const host = win.document.querySelector('#host');
       const calls: Call[] = [];
       const gates: Promise<boolean>[] = [];
@@ -133,6 +133,7 @@ describe('settings list interactions', () => {
         const call = { url: String(url), method: init?.method ?? 'GET', body: init?.body ? JSON.parse(init.body as string) : null };
         calls.push(call);
         if (await gates.shift()) return Response.json({ error: { message: '失敗' } }, { status: 500 });
+        if (call.method === 'GET') return Response.json({ statuses: call.url.endsWith('/TASK') ? rows : [], categories: [] });
         const target = rows.find((r) => call.url.endsWith(`/statuses/${r.id}`));
         if (call.method === 'PATCH') return Response.json({ status: Object.assign(target!, call.body) });
         if (call.method === 'DELETE') rows.splice(rows.indexOf(target!), 1);
@@ -140,10 +141,10 @@ describe('settings list interactions', () => {
         if (call.method === 'POST') rows.push({ ...row(rows.length + 1, ''), ...call.body });
         return Response.json({ status: rows.at(-1), statuses: rows });
       }) as typeof fetch;
-      const render = () => {
-        const meta = { statuses: rows.map((r) => ({ ...r })), categories: [] };
+      const render = async (key = 'TASK') => {
+        const meta = await readProject(key);
         host.innerHTML = `<form id="add-status-form"><input name="name" /><input name="color" value="#687076" /></form>${statusTableHtml(meta.statuses)}`;
-        bindSettingsLists(host, 'TASK', meta);
+        bindSettingsLists(host, key);
         return meta;
       };
       const hold = () => {
@@ -171,7 +172,7 @@ describe('settings list interactions', () => {
 
   it('sends only the fields an edit changed and draws the row from the answer, without reading the project again', async () => {
     await withLists([{ ...row(5, 'レビュー'), color: '#3a9' }], async (lists) => {
-      const meta = lists.render();
+      const meta = await lists.render();
       lists.host.querySelector('[data-row="status:5"] [data-edit]').click();
       const form = lists.host.querySelector('[data-edit-form]');
       assert.equal(form.querySelector('input[name="color"]')!.value, '#33aa99');
@@ -185,7 +186,7 @@ describe('settings list interactions', () => {
       );
       answer();
       await settle();
-      assert.deepEqual(lists.calls, [{ url: '/api/projects/TASK/statuses/5', method: 'PATCH', body: { name: '確認中' } }]);
+      assert.deepEqual(lists.calls.slice(1), [{ url: '/api/projects/TASK/statuses/5', method: 'PATCH', body: { name: '確認中' } }]);
       assert.deepEqual(
         [names(lists.host), meta.statuses[0].name, lists.host.querySelector('[data-edit-form]')],
         [['確認中'], '確認中', null]
@@ -195,14 +196,14 @@ describe('settings list interactions', () => {
 
   it('keeps a failed change out of the list, and leaves the row and its form usable', async () => {
     await withLists([row(5, 'レビュー')], async (lists) => {
-      lists.render();
+      await lists.render();
       let answer = lists.hold();
       const box = toggle(lists, 5);
       assert.equal(box.disabled, true);
       answer(true);
       await settle();
       const drawn = lists.host.querySelector('[data-status-hidden]')!;
-      assert.deepEqual([drawn.checked, drawn.disabled, lists.calls.length], [false, false, 1]);
+      assert.deepEqual([drawn.checked, drawn.disabled, lists.calls.length], [false, false, 2]);
 
       lists.host.querySelector('[data-edit]').click();
       const form = lists.host.querySelector('[data-edit-form]');
@@ -221,13 +222,20 @@ describe('settings list interactions', () => {
 
   it('holds a row whose save is on its way across a redraw of the page, so its changes reach the server in order', async () => {
     await withLists([row(5, 'レビュー')], async (lists) => {
-      lists.render();
+      await lists.render();
+      const read = lists.hold();
+      const page = lists.render();
       const answer = lists.hold();
       toggle(lists, 5);
+      read();
+      const meta = await page;
       await settle();
-      const meta = lists.render();
       const redrawn = lists.host.querySelector('[data-status-hidden]')!;
-      assert.deepEqual([redrawn.disabled, lists.calls.length], [true, 1], 'the new checkbox cannot send a second request beside the first');
+      assert.deepEqual(
+        [redrawn.disabled, lists.calls.map((c) => c.method)],
+        [true, ['GET', 'GET', 'PATCH']],
+        'the new checkbox cannot send a second request beside the first'
+      );
       answer();
       await settle();
       assert.deepEqual([meta.statuses[0].hidden_on_board, lists.host.querySelector('[data-status-hidden]')!.checked], [true, true]);
@@ -235,16 +243,77 @@ describe('settings list interactions', () => {
       toggle(lists, 5);
       await settle();
       assert.deepEqual(
-        lists.calls.map((c) => c.body),
+        lists.calls.slice(2).map((c) => c.body),
         [{ hidden_on_board: true }, { hidden_on_board: false }]
       );
       assert.equal(lists.host.querySelector('[data-status-hidden]')!.checked, false);
     });
   });
 
+  it('reads the page after the saves asked for before it, so a row being added is drawn once', async () => {
+    await withLists([row(1, 'A')], async (lists) => {
+      await lists.render();
+      const answer = lists.hold();
+      const add = lists.host.querySelector('#add-status-form')!;
+      add.querySelector('input[name="name"]')!.value = 'B';
+      fire(lists.win, add, 'submit');
+      const page = lists.render();
+      await settle();
+      assert.deepEqual(
+        lists.calls.map((c) => c.method),
+        ['GET', 'POST'],
+        'the page is not read while the row is being added'
+      );
+      answer();
+      await page;
+      await settle();
+      assert.deepEqual(
+        [lists.calls.map((c) => c.method), names(lists.host)],
+        [
+          ['GET', 'POST', 'GET'],
+          ['A', 'B'],
+        ]
+      );
+    });
+  });
+
+  it('carries out the moves of a project after the settings of another project were opened', async () => {
+    await withLists([row(1, 'A'), row(2, 'B'), row(3, 'C')], async (lists) => {
+      await lists.render();
+      const press = (step: number) => lists.host.querySelector(`[data-row="status:1"] [data-move="${step}"]`).click();
+      const answer = lists.hold();
+      press(1);
+      press(1);
+      const other = lists.render('OTHER');
+      answer();
+      await other;
+      assert.deepEqual(
+        lists.calls.slice(1).map((c) => [c.url, c.body?.ids]),
+        [
+          ['/api/projects/TASK/statuses/order', [2, 1, 3]],
+          ['/api/projects/TASK/statuses/order', [2, 3, 1]],
+          ['/api/projects/OTHER', undefined],
+        ]
+      );
+
+      await lists.render();
+      assert.deepEqual(names(lists.host), ['B', 'C', 'A']);
+      // The other project is on the page by the time this move, pressed on the page before it, takes its turn.
+      const read = lists.hold();
+      const next = lists.render('OTHER');
+      press(-1);
+      read();
+      await next;
+      await settle();
+      assert.deepEqual(lists.calls.at(-1)!.body, { ids: [2, 1, 3] });
+      await lists.render();
+      assert.deepEqual(names(lists.host), ['B', 'A', 'C']);
+    });
+  });
+
   it('starts each move from the order the server last answered, and adds and deletes without reading the project again', async () => {
     await withLists([row(1, 'A'), row(2, 'B'), row(3, 'C')], async (lists) => {
-      lists.render();
+      await lists.render();
       const press = (id: number, sel: string) => lists.host.querySelector(`[data-row="status:${id}"] ${sel}`).click();
       const answer = lists.hold();
       press(1, '[data-move="1"]');
@@ -252,7 +321,7 @@ describe('settings list interactions', () => {
       answer();
       await settle();
       assert.deepEqual(
-        lists.calls.map((c) => [c.method, c.body?.ids]),
+        lists.calls.slice(1).map((c) => [c.method, c.body?.ids]),
         [
           ['PUT', [2, 1, 3]],
           ['PUT', [2, 3, 1]],
@@ -266,7 +335,7 @@ describe('settings list interactions', () => {
       fire(lists.win, add, 'submit');
       await settle();
       assert.deepEqual(
-        lists.calls.slice(2).map((c) => [c.method, c.url, c.body]),
+        lists.calls.slice(3).map((c) => [c.method, c.url, c.body]),
         [
           ['DELETE', '/api/projects/TASK/statuses/3', null],
           ['POST', '/api/projects/TASK/statuses', { name: 'D', color: '#687076', is_closed: false, hidden_on_board: false }],
@@ -278,7 +347,7 @@ describe('settings list interactions', () => {
 
   it('keeps an open form, what was typed in it and the focus while the rows around it are saved, moved and deleted', async () => {
     await withLists([row(1, 'A'), row(2, 'B'), row(3, 'C')], async (lists) => {
-      lists.render();
+      await lists.render();
       lists.host.querySelector('[data-row="status:2"] [data-edit]').click();
       const typed = lists.host.querySelector('[data-row="status:2"] input[name="name"]')!;
       typed.value = '下書き';
@@ -289,7 +358,7 @@ describe('settings list interactions', () => {
       await settle();
       assert.deepEqual(
         lists.calls.map((c) => c.method),
-        ['PATCH', 'PUT', 'DELETE']
+        ['GET', 'PATCH', 'PUT', 'DELETE']
       );
       const rows = [...lists.host.querySelectorAll('[data-list="status"] [data-row]')].map((tr) => tr.dataset.row);
       assert.deepEqual(rows, ['status:3', 'status:2']);

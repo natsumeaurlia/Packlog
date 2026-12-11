@@ -19,7 +19,7 @@ import type { ApiData } from '../api.ts';
 import { decodeCsvBytes } from '../csv-encoding.ts';
 import { CUSTOM_FIELD_TYPE_LABELS } from './custom-fields.ts';
 import { renderRecurringIssuesPanel } from './recurring-issues.ts';
-import { bindSettingsLists, categorySettingsHtml, statusTableHtml } from './settings-lists.ts';
+import { bindSettingsLists, categorySettingsHtml, readProject, statusTableHtml } from './settings-lists.ts';
 import '../css/apikeys.css';
 
 const PROJECT_FEATURES: [string, string][] = [
@@ -55,7 +55,7 @@ export async function renderProjectSettings(
 
   async function load() {
     const [meta, allUsersRes, teamsRes, whRes] = await Promise.all([
-      api(`/api/projects/${encodeURIComponent(projectKey)}`),
+      readProject(projectKey),
       tab === 'members' ? api('/api/users') : Promise.resolve({ users: [] }),
       tab === 'members' ? api('/api/teams') : Promise.resolve({ teams: [] }),
       tab === 'integrations' ? api(`/api/projects/${encodeURIComponent(projectKey)}/webhooks`) : Promise.resolve({ webhooks: [] }),
@@ -660,7 +660,7 @@ export async function renderProjectSettings(
     };
     bindDel('rm-mem', `/api/projects/${encodeURIComponent(projectKey)}/members`);
     bindDel('del-type', `/api/projects/${encodeURIComponent(projectKey)}/issue-types`);
-    bindSettingsLists(container, projectKey, meta);
+    bindSettingsLists(container, projectKey);
     bindDel('del-ms', `/api/projects/${encodeURIComponent(projectKey)}/milestones`);
     bindDel('del-cf', `/api/projects/${encodeURIComponent(projectKey)}/custom-fields`);
     bindDel('del-tpl', `/api/projects/${encodeURIComponent(projectKey)}/templates`);

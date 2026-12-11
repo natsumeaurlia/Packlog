@@ -533,7 +533,7 @@ describe('settings list interactions', () => {
       add.querySelector('input[name="name"]')!.value = 'F';
       held();
       await settle();
-      assert.deepEqual([lists.calls.at(-1)!.body.name, add.querySelector('input[name="name"]')!.value], ['E', 'F']);
+      assert.deepEqual([lists.calls.at(-1)!.body?.name, add.querySelector('input[name="name"]')!.value], ['E', 'F']);
     });
   });
 

@@ -169,7 +169,7 @@ describe('multiple categories per issue', () => {
   });
 
   it('filters across project issues, search, gantt, and counts every category on project home', async () => {
-    const { call, addCategory } = await workspace();
+    const { sqlite, call, addCategory } = await workspace();
     const [alpha, beta] = [await addCategory('Alpha分類'), await addCategory('Beta分類')];
     const created = await call('POST', '/api/projects/TASK/issues', {
       summary: '横断確認課題',
@@ -183,14 +183,14 @@ describe('multiple categories per issue', () => {
     assert.deepEqual(keys((await call('GET', `/api/projects/TASK/issues?categoryId=${beta}`)).data.issues), [key]);
     assert.deepEqual(keys((await call('GET', `/api/search/issues?categoryId=${beta}`)).data.issues), [key]);
     assert.deepEqual(keys((await call('GET', `/api/gantt?projects=TASK&categoryId=${beta}`)).data.issues), [key]);
-    const home = await call('GET', '/api/projects/TASK/home');
-    assert.deepEqual(
-      [
-        home.data.categoryStats.find((c: Row) => c.id === alpha).total_count,
-        home.data.categoryStats.find((c: Row) => c.id === beta).total_count,
-      ],
-      [1, 1]
-    );
+    const counts = async () => {
+      const stats = (await call('GET', '/api/projects/TASK/home')).data.categoryStats as Row[];
+      return [alpha, beta].map((id) => stats.find((c) => c.id === id)!.total_count);
+    };
+    assert.deepEqual(await counts(), [1, 1]);
+    // An old Worker that makes a category the issue already has the primary leaves the row of it. It counts once.
+    sqlite.prepare('UPDATE issues SET category_id = ? WHERE id = ?').run(beta, created.data.issue.id);
+    assert.deepEqual(await counts(), [0, 1]);
   });
 
   it('reads the category of recurring runs and CSV import, and keeps several through a JSON export/import round trip', async () => {

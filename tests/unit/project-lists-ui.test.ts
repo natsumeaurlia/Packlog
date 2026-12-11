@@ -136,7 +136,10 @@ describe('settings list interactions', () => {
         const call = { url: String(url), method: init?.method ?? 'GET', body: init?.body ? JSON.parse(init.body as string) : null };
         calls.push(call);
         if (await gates.shift()) return Response.json({ error: { message: '失敗' } }, { status: 500 });
-        if (call.method === 'GET') return Response.json({ statuses: call.url.endsWith('/TASK') ? rows : [], categories: [] });
+        if (call.method === 'GET') {
+          const key = call.url.split('/').at(-1);
+          return Response.json({ project: { project_key: key }, statuses: key === 'TASK' ? rows : [], categories: [] });
+        }
         const target = rows.find((r) => call.url.endsWith(`/statuses/${r.id}`));
         if (call.method === 'PATCH') Object.assign(target!, call.body);
         if (call.method === 'DELETE') rows.splice(rows.indexOf(target!), 1);
@@ -550,12 +553,16 @@ describe('settings list interactions', () => {
     });
   });
 
-  it('leaves the project in view alone when the settings were left before their read took its turn', async () => {
+  it('draws the settings and sets the project in view, but not once the settings were left', async () => {
     await withLists([row(1, 'A')], async (lists) => {
       const [{ renderProjectSettings }, { state }] = await Promise.all([import(settingsModulePath), import(apiModulePath)]);
       const before = state.projectMeta;
-      const inView = { project: { project_key: 'OTHER' } };
       try {
+        await renderProjectSettings(lists.host, 'TASK', null, 'statuses');
+        assert.deepEqual([names(lists.host), state.projectMeta.project.project_key], [['A'], 'TASK']);
+
+        // The read waits for a save, and the page is left before its turn comes.
+        const inView = { project: { project_key: 'OTHER' } };
         const read = lists.hold();
         const page = renderProjectSettings(lists.host, 'TASK', null, 'statuses');
         lists.host.remove();

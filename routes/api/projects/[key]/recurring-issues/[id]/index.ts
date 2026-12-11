@@ -4,26 +4,27 @@ import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
 import { error, json, parseBody } from '#server/http.ts';
 import { projectFallback, requireProject } from '#server/projects.ts';
 import { checkRecurringReferences, computeNextRunAt, formatSqlUtc, getRecurringRuleById, parseRecurringInput } from '#server/recurring.ts';
-import type { ProjectRow, RecurringIssueRow } from '#server/types.ts';
+import type { AuthUser, ProjectRow, RecurringIssueRow } from '#server/types.ts';
 
-type MutationGuard = { denied: Response; project: null; ruleId: 0 } | { denied: null; project: ProjectRow; ruleId: number };
+type MutationGuard =
+  { denied: Response; user: null; project: null; ruleId: 0 } | { denied: null; user: AuthUser; project: ProjectRow; ruleId: number };
+
+const deny = (denied: Response): MutationGuard => ({ denied, user: null, project: null, ruleId: 0 });
 
 async function requireRuleMutation(c: CloudContext, id: string): Promise<MutationGuard> {
   const { denied, user, project, role } = await requireProject(c);
-  if (denied) return { denied, project: null, ruleId: 0 };
-  if (user.role === 'guest' || role === 'guest') {
-    return { denied: error('ゲストユーザーは繰り返しタスクを変更できません。', 403, 'FORBIDDEN'), project: null, ruleId: 0 };
-  }
+  if (denied) return deny(denied);
+  if (user.role === 'guest' || role === 'guest') return deny(error('ゲストユーザーは繰り返しタスクを変更できません。', 403, 'FORBIDDEN'));
   const ruleId = Number(id);
-  if (!ruleId) return { denied: apiNotFound(c), project: null, ruleId: 0 };
-  return { denied: null, project, ruleId };
+  if (!ruleId) return deny(apiNotFound(c));
+  return { denied: null, user, project, ruleId };
 }
 
 export const PATCH = defineHandler(async (c) => {
   const id = digitsParam(c, 'id');
   if (id === null) return projectFallback(c);
   const { request, env } = apiContext(c);
-  const { denied, project, ruleId } = await requireRuleMutation(c, id);
+  const { denied, user, project, ruleId } = await requireRuleMutation(c, id);
   if (denied) return denied;
 
   const existing = await env.DB.prepare('SELECT * FROM recurring_issues WHERE id = ? AND project_id = ?')
@@ -56,7 +57,7 @@ export const PATCH = defineHandler(async (c) => {
         SET name = ?, summary_template = ?, description_template = ?,
             issue_type_id = ?, priority_id = ?, assignee_id = ?, category_id = ?, milestone_id = ?,
             frequency = ?, interval_value = ?, day_of_week = ?, day_of_month = ?, run_hour = ?, timezone = ?,
-            due_offset_days = ?, active = ?, next_run_at = ?, updated_at = ?
+            due_offset_days = ?, active = ?, next_run_at = ?, updated_at = ?, updated_by = ?
       WHERE id = ? AND project_id = ?`
   )
     .bind(
@@ -78,6 +79,7 @@ export const PATCH = defineHandler(async (c) => {
       v.active,
       nextRunAt,
       nowStr,
+      user.id,
       ruleId,
       project.id
     )

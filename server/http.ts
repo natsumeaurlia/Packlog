@@ -92,12 +92,22 @@ export function asText(value: unknown): string {
   return '';
 }
 
+// A spreadsheet runs a text cell that starts with one of these as a formula, but reads a plain number as a number.
+// Text already behind quotes gets one more, so the import taking one off gives back what was written.
+const FORMULA_START = /^'*[=+\-@\t\r]/;
+const PLAIN_NUMBER = /^[+-]?\d+(\.\d+)?$/;
+
 export function csvEscape(val: unknown): string {
-  const s = asText(val);
+  let s = asText(val);
+  if (typeof val !== 'number' && FORMULA_START.test(s) && !PLAIN_NUMBER.test(s)) s = `'${s}`;
   if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
   return s;
+}
+
+export function csvUnguard(cell: string): string {
+  return cell.startsWith("'") && FORMULA_START.test(cell.slice(1)) ? cell.slice(1) : cell;
 }
 
 export function sanitizeProjectKey(raw: unknown): string {

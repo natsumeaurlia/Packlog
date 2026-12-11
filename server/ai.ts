@@ -1,4 +1,5 @@
 import { asText, error } from './http.ts';
+import { consumeRateLimit, isRateLimited, rateLimitError } from './rate-limit.ts';
 import type { Env, OrgSettingsRow } from './types.ts';
 
 interface AiSearchChunk {
@@ -55,12 +56,17 @@ export function aiAvailable(env: AiEnv, org: AiSettings | null): boolean {
 export interface AiRagContext {
   query: string;
   allowedProjectKeys: string[];
+  hiddenStorageKeys: string[];
+}
+
+function chunkPath(chunk: AiSearchChunk): string {
+  return (asText(chunk.filename) || asText(chunk.file) || asText(chunk.key) || asText(chunk.source)).trim();
 }
 
 function chunkProjectKey(chunk: AiSearchChunk): string {
   const metaKey = chunk.metadata?.project_key ?? chunk.metadata?.projectKey;
   if (typeof metaKey === 'string' && metaKey.trim()) return metaKey.trim().toUpperCase();
-  const path = (asText(chunk.filename) || asText(chunk.file) || asText(chunk.key) || asText(chunk.source)).trim();
+  const path = chunkPath(chunk);
   const slash = path.indexOf('/');
   if (slash > 0) return path.slice(0, slash).toUpperCase();
   return '';
@@ -71,13 +77,14 @@ async function callWorkersAi(ai: Env['AI'], env: AiEnv, systemPrompt: string, us
   let ragSnippets = '';
   const query = rag ? rag.query.trim() : '';
   const allowed = new Set((rag?.allowedProjectKeys || []).map((k) => k.toUpperCase()));
+  const hidden = new Set(rag?.hiddenStorageKeys);
   if (env.AI_SEARCH && query && allowed.size > 0) {
     try {
       const searchRes = (await env.AI_SEARCH.search({
         messages: [{ role: 'user', content: query.slice(0, 500) }],
       })) as AiSearchResponse | null | undefined;
       const chunks = (searchRes?.chunks || searchRes?.data || []).filter((chunk): chunk is AiSearchChunk =>
-        Boolean(chunk && typeof chunk === 'object' && allowed.has(chunkProjectKey(chunk)))
+        Boolean(chunk && typeof chunk === 'object' && allowed.has(chunkProjectKey(chunk)) && !hidden.has(chunkPath(chunk)))
       );
       if (chunks.length > 0) {
         ragSnippets =
@@ -152,4 +159,19 @@ export function handleLlmFailure(llm: LlmOutcome | null): Response | null {
   if (llm.disabled) return error('組織設定でAI機能が無効化されています。', 403, 'AI_DISABLED');
   if (llm.error) return error(llm.error, 502, 'AI_UPSTREAM_ERROR');
   return null;
+}
+
+const AI_HOURLY_LIMIT = 60;
+
+// Each request spends the organization's AI quota or bill, so one user cannot use it up for everyone.
+// A refused request is not counted, so a user past the limit cannot keep writing to D1.
+export async function spendAiRequest(db: D1Database, userId: number): Promise<Response | null> {
+  const key = `ai:user:${userId}`;
+  const used = await isRateLimited(db, key, AI_HOURLY_LIMIT);
+  const { allowed, retryAfterSec } = used.allowed ? await consumeRateLimit(db, { key, limit: AI_HOURLY_LIMIT, windowSec: 3600 }) : used;
+  if (allowed) return null;
+  return rateLimitError(
+    retryAfterSec,
+    `AIの利用は1時間に${AI_HOURLY_LIMIT}回までです。${Math.ceil(retryAfterSec / 60)}分ほど待ってから再試行してください。`
+  );
 }

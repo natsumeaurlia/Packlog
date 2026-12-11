@@ -1,9 +1,13 @@
+import { and, eq, exists, inArray, sql } from 'drizzle-orm';
+import type { SQL, SQLWrapper } from 'drizzle-orm';
+import { QueryBuilder, SQLiteAsyncDialect, alias } from 'drizzle-orm/sqlite-core';
 import { defineHandler } from 'void';
 import type { CloudContext } from 'void';
 import { requireAuth } from './auth.ts';
 import { apiContext, apiNotFound, digitsParam, rawParam } from './context.ts';
 import { getProjectByKeyOrId } from './db.ts';
 import { error, isValidHexColor, json, parseBody } from './http.ts';
+import { projectMembers } from './schema.ts';
 import type { AuthUser, ProjectRow, RequestBody, UserRole } from './types.ts';
 
 /**
@@ -20,6 +24,10 @@ export async function projectRole(db: D1Database, user: AuthUser, projectId: num
   // A stored `admin` can outlive the user's demotion to guest, or arrive with an import.
   return user.role === 'guest' ? 'member' : row.role;
 }
+
+// Every project page loads its milestones and categories whole, and any member can add to them.
+export const MAX_NAME_LENGTH = 100;
+export const MAX_LIST_ROWS_PER_PROJECT = 300;
 
 /** Parses a boolean flag from JSON or form payloads (`true`, `1`, `'1'`, `'true'`). */
 export function parseBoolFlag(value: unknown): boolean {
@@ -44,26 +52,47 @@ export async function isProjectGuest(db: D1Database, user: AuthUser, projectId: 
   return (await projectRole(db, user, projectId)) === 'guest';
 }
 
-/**
- * The SQL condition that hides internal-only rows (`is_internal = 1`) from guests in cross-project queries.
- * `projectCol` names the project id column and `internalCol` names the integer flag column.
- */
-export function visibleInternalSql(user: AuthUser, projectCol: string, internalCol: string): { sql: string; params: number[] } {
-  if (user.role === 'admin') return { sql: '1 = 1', params: [] };
-  if (user.role === 'guest') return { sql: `${internalCol} = 0`, params: [] };
-  return {
-    sql: `(${internalCol} = 0 OR EXISTS (SELECT 1 FROM project_members pm_int WHERE pm_int.project_id = ${projectCol} AND pm_int.user_id = ? AND pm_int.role != 'guest'))`,
-    params: [user.id],
-  };
-}
+const dialect = new SQLiteAsyncDialect();
+const render = (condition: SQL) => {
+  const query = dialect.sqlToQuery(condition);
+  if (!query.params.every((value) => typeof value === 'number')) throw new TypeError('Expected numeric visibility binds');
+  return { sql: query.sql, params: query.params };
+};
 
 /**
- * The SQL condition that keeps cross-project queries to the projects `user` belongs to.
- * `column` names the project id column of the query, such as `p.id` or `i.project_id`.
+ * `visibleInternalWhere` rendered for raw SQL. `projectCol` and `internalCol` are SQL expressions of the query,
+ * such as `w.project_id` and `COALESCE(w.is_internal, 0)`.
  */
+export function visibleInternalSql(user: AuthUser, projectCol: string, internalCol: string): { sql: string; params: number[] } {
+  return render(visibleInternalWhere(user, sql.raw(projectCol), sql.raw(internalCol)));
+}
+
+/** `visibleProjectsWhere` rendered for raw SQL. `column` is the project id column of the query, such as `p.id`. */
 export function visibleProjects(user: AuthUser, column: string): { sql: string; params: number[] } {
-  if (user.role === 'admin') return { sql: '1 = 1', params: [] };
-  return { sql: `${column} IN (SELECT project_id FROM project_members WHERE user_id = ?)`, params: [user.id] };
+  return render(visibleProjectsWhere(user, sql.raw(column)));
+}
+
+// Callers put these inside OR and NOT too, so an admin gets a condition that holds, never undefined.
+const qb = new QueryBuilder(dialect);
+const pmInt = alias(projectMembers, 'pm_int');
+
+export function visibleInternalWhere(user: AuthUser, projectCol: SQLWrapper, internalCol: SQLWrapper): SQL {
+  if (user.role === 'admin') return sql`1 = 1`;
+  const open = sql`${internalCol} = 0`;
+  if (user.role === 'guest') return open;
+  const member = qb
+    .select({ one: sql`1` })
+    .from(pmInt)
+    .where(and(eq(pmInt.project_id, projectCol), eq(pmInt.user_id, user.id), sql`${pmInt.role} != 'guest'`));
+  return sql`(${open} or ${exists(member)})`;
+}
+
+export function visibleProjectsWhere(user: AuthUser, column: SQLWrapper): SQL {
+  if (user.role === 'admin') return sql`1 = 1`;
+  return inArray(
+    column,
+    qb.select({ project_id: projectMembers.project_id }).from(projectMembers).where(eq(projectMembers.user_id, user.id))
+  );
 }
 
 /**
@@ -168,4 +197,12 @@ export async function deleteProjectResource(
   if (id === null || (checkZeroId && !Number(id))) return apiNotFound(c);
   await c.env.DB.prepare(`DELETE FROM ${table} WHERE ${idCol} = ? AND project_id = ?`).bind(Number(id), guard.project.id).run();
   return json({ ok: true });
+}
+
+// `.` and `..` are read as path steps in a page URL. Pages are looked up by name before id, so a guest's
+// digits-only name would answer for the page that has that id.
+export function wikiNameProblem(name: string, guest: boolean): string | null {
+  if (name === '.' || name === '..') return 'Wikiページ名に「.」「..」は使えません';
+  if (guest && /^\d+$/.test(name)) return 'ゲストユーザーは数字だけのWikiページ名を付けられません';
+  return null;
 }

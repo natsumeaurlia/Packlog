@@ -215,7 +215,8 @@ export const POST = defineHandler(async (c) => {
       const state = normalizePrState(pr.state, pr.merged);
       const prUrl = safeGithubUrl(pr.html_url);
       const text = `${pr.title || ''} ${pr.body || ''} ${pr.head?.ref || ''}`;
-      const mergedToDefaultBranch = state === 'merged' && pr.base?.ref === defaultBranch;
+      // Later deliveries for a merged pull request (an edit, a label) only link, or they would close a reopened issue again.
+      const mergedToDefaultBranch = action === 'closed' && state === 'merged' && pr.base?.ref === defaultBranch;
       const linked = await processLinkedIssues(text, `PR #${pr.number} (${state})`, prUrl, mergedToDefaultBranch);
       const evRes = await env.DB.prepare(
         `INSERT INTO github_events (project_id, repo_id, event_type, ref_number, title, body, author, url, sha, state, linked_issue_keys_json, created_at)

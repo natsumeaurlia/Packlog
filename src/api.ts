@@ -283,6 +283,11 @@ export function formatDateShort(str: unknown): string {
   return d ? `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}` : asText(str).slice(0, 10).replace(/-/g, '/');
 }
 
+export function formatDateWithTime(date: unknown, time: unknown): string {
+  const day = formatDateShort(date);
+  return day && time ? `${day} ${asText(time)}` : day;
+}
+
 export function formatMonthDayJa(str: string | null | undefined): string {
   if (!str) return '';
   const d = parseDateValue(str, true);

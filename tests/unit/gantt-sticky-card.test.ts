@@ -21,6 +21,7 @@ interface FakeElement {
   querySelector: (selector: string) => FakeElement | null;
   querySelectorAll: (selector: string) => FakeElement[];
   replaceWith?: (node: unknown) => void;
+  focus?: () => void;
 }
 
 interface FakeGanttHarness {
@@ -134,6 +135,9 @@ function createFakeGanttContainer(): FakeGanttHarness {
       }
       if (selector === '.gantt-left') return leftEl;
       if (selector === '.gantt-right') return rightEl;
+      if (selector.startsWith('[data-fold-items=')) {
+        return html.includes(selector.slice(1, -1)) ? { ...makeElement(), focus: () => events.push(`focus${selector}`) } : null;
+      }
       if (controlIds.has(selector)) {
         let el = controls.get(selector);
         if (!el) {
@@ -579,7 +583,7 @@ describe('Gantt view markup and row click behavior', () => {
         harness.getLeft()!.onclick!({ target: foldTarget });
         assert.equal(ganttUrls.length, 1);
         assert.doesNotMatch(harness.container.innerHTML, /項目&lt;A&gt;/);
-        assert.deepEqual(harness.events, ['replaceWith', 'scrollLeft=140']);
+        assert.deepEqual(harness.events, ['replaceWith', 'scrollLeft=140', 'focus[data-fold-items="10"]']);
         assert.match(harness.getHost().innerHTML, /DEMO-1/);
         harness.getLeft()!.onclick!({ target: foldTarget });
         assert.match(harness.container.innerHTML, /項目&lt;A&gt;/);

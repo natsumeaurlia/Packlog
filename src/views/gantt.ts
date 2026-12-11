@@ -609,6 +609,8 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
         if (foldedItems.has(id)) foldedItems.delete(id);
         else foldedItems.add(id);
         render(data, true);
+        // The redraw replaced the button. The one in its place takes the focus, so Enter opens what Enter folded.
+        container.querySelector<HTMLElement>(`[data-fold-items="${id}"]`)?.focus();
       };
     }
 

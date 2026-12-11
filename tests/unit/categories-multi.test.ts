@@ -107,8 +107,13 @@ describe('multiple categories per issue', () => {
 
     const cleared = await call('PATCH', `/api/issues/${key}`, { category_ids: [] });
     assert.deepEqual([cleared.data.issue.category_id, cleared.data.issue.category_ids], [null, []]);
-    const set = await call('PATCH', `/api/issues/${key}`, { category_ids: [ops, design, review] });
-    assert.deepEqual([set.data.issue.category_ids, set.data.changeLog[0].new], [[ops, review, design], '運用、レビュー、設計']);
+    // History names them in the order the issue lists them, which is SQLite's: a surrogate pair after U+FF21.
+    const [wide, emoji] = [await addCategory('Ａ'), await addCategory('😀')];
+    const set = await call('PATCH', `/api/issues/${key}`, { category_ids: [ops, emoji, wide, design, review] });
+    assert.deepEqual(
+      [set.data.issue.category_ids, set.data.changeLog[0].new],
+      [[ops, review, design, wide, emoji], '運用、レビュー、設計、Ａ、😀']
+    );
 
     const single = await call('POST', '/api/projects/TASK/issues', { summary: '単一', category_id: design });
     assert.deepEqual(single.data.issue.category_ids, [design]);
@@ -282,7 +287,6 @@ describe('multiple categories per issue', () => {
       }
     };
 
-    const raceCat = await addCategory('一括削除競合');
     const issuesCountBefore = (sqlite.prepare('SELECT COUNT(*) AS n FROM issues').get() as { n: number }).n;
     const assigneesCountBefore = (sqlite.prepare('SELECT COUNT(*) AS n FROM issue_assignees').get() as { n: number }).n;
     const ballCountBefore = (sqlite.prepare('SELECT COUNT(*) AS n FROM issue_ball_holders').get() as { n: number }).n;
@@ -301,19 +305,50 @@ describe('multiple categories per issue', () => {
       }
       assert.ok(fired > 0);
     };
-    await asWritten(
-      /^insert into "issues"/i,
-      () => sqlite.prepare('DELETE FROM categories WHERE id = ?').run(raceCat),
-      async () => {
-        const refusedBatch = await call('POST', '/api/projects/TASK/issues/batch', {
-          issues: [{ summary: '拒否一括', category_ids: [raceCat], assignee_ids: [satoId], ball_holder_id: suzukiId }],
-        });
-        assert.equal(refusedBatch.status, 400);
-      }
-    );
+    // The category that vanishes is the primary of the row, then one of its others.
+    for (const [name, others] of [
+      ['一括削除競合', []],
+      ['一括削除競合2', [catB]],
+    ] as const) {
+      const raceCat = await addCategory(name);
+      await asWritten(
+        /^insert into "issues"/i,
+        () => sqlite.prepare('DELETE FROM categories WHERE id = ?').run(raceCat),
+        async () => {
+          const refusedBatch = await call('POST', '/api/projects/TASK/issues/batch', {
+            issues: [{ summary: '拒否一括', category_ids: [...others, raceCat], assignee_ids: [satoId], ball_holder_id: suzukiId }],
+          });
+          assert.equal(refusedBatch.status, 400);
+        }
+      );
+    }
     assert.equal((sqlite.prepare('SELECT COUNT(*) AS n FROM issues').get() as { n: number }).n, issuesCountBefore);
     assert.equal((sqlite.prepare('SELECT COUNT(*) AS n FROM issue_assignees').get() as { n: number }).n, assigneesCountBefore);
     assert.equal((sqlite.prepare('SELECT COUNT(*) AS n FROM issue_ball_holders').get() as { n: number }).n, ballCountBefore);
+
+    // A PATCH that lands while a creation is finishing keeps its categories: the creation wrote its own with the issue.
+    let patched: number[] | undefined;
+    let patching = false;
+    await withBatchHook(
+      async (_stmts, run) => {
+        const made = sqlite.prepare("SELECT issue_key FROM issues WHERE summary = '作成中に編集'").get() as
+          { issue_key: string } | undefined;
+        if (made && !patching) {
+          patching = true;
+          patched = (await call('PATCH', `/api/issues/${made.issue_key}`, { category_id: catB })).data.issue.category_ids;
+        }
+        return run();
+      },
+      async () => {
+        const made = await call('POST', '/api/projects/TASK/issues', {
+          summary: '作成中に編集',
+          category_id: catA,
+          assignee_ids: [satoId],
+        });
+        const read = await call('GET', `/api/issues/${made.data.issue.issue_key}`);
+        assert.deepEqual([made.status, patched, read.data.issue.category_ids], [201, [catB], [catB]]);
+      }
+    );
 
     // 4. GET deleted mid-batch returns 404, and notifyUsersAndEmail ignores concurrently deleted issue/activity without 500.
     let deleteOnce = true;

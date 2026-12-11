@@ -15,6 +15,7 @@ import { requireAuth } from './auth.ts';
 import {
   attachCategories,
   buildCategorySyncStatements,
+  insertCategoriesOfNewIssue,
   CATEGORIES_JSON_COLUMN,
   categoryChangeLog,
   parseCategoryIds,
@@ -777,7 +778,8 @@ export async function createIssue(
 
   const issueKey = `${project.project_key}-${nextSeq}`;
   const hours = (v: unknown) => (v !== '' && v != null ? Number(v) : null);
-  const [created] = await orm(env.DB)
+  const db = orm(env.DB);
+  const insertIssue = db
     .insert(issues)
     .values({
       project_id: project.id,
@@ -803,8 +805,11 @@ export async function createIssue(
       created_at: now,
       updated_at: now,
     })
-    .returning()
-    // A category deleted since the input was checked fails the insert on its foreign key. The check then says which.
+    .returning();
+  const [[created]] = await db
+    // The categories go in with the issue, so no request finds the issue without them and changes them in between.
+    .batch([insertIssue, insertCategoriesOfNewIssue(env.DB, issueKey, categoryIds)])
+    // A category deleted since the input was checked fails on its foreign key, and no row is written. The check then says which.
     .catch(async (err: unknown) => {
       const again = await checkIssueInput(env.DB, project.id, body);
       throw again.error === null ? err : new IssueValidationError(again.error);
@@ -812,7 +817,6 @@ export async function createIssue(
 
   const issueId = created.id;
   const syncStmts = [
-    ...(categoryIds.length > 0 ? buildCategorySyncStatements(env.DB, issueId, categoryIds) : []),
     ...buildPeopleSyncStatements(
       env.DB,
       issueId,
@@ -826,7 +830,7 @@ export async function createIssue(
   ];
   if (syncStmts.length > 0) {
     const [first, ...rest] = syncStmts;
-    await orm(env.DB).batch([first, ...rest]);
+    await db.batch([first, ...rest]);
   }
 
   await upsertSearchIndex(env.DB, {

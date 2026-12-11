@@ -58,17 +58,20 @@ export function parseCategoryIds(body: RequestBody): { ids: number[] | undefined
 export const ANY_CATEGORY_SQL =
   'i.id IN (SELECT id FROM issues WHERE category_id IN (SELECT value FROM json_each(?)) UNION SELECT issue_id FROM issue_categories WHERE category_id IN (SELECT value FROM json_each(?)))';
 
+// The SELECTs of the two functions below fill the table by position: the columns in the order schema.ts declares them.
+
+/** To batch with the insert of the issue `issueKey`. A category deleted meanwhile fails the batch on its foreign key. */
+export function insertCategoriesOfNewIssue(d1: D1Database, issueKey: string, ids: readonly number[]): BatchItem<'sqlite'> {
+  return orm(d1)
+    .insert(issueCategories)
+    .select(sql`SELECT issues.id, value FROM issues, json_each(${JSON.stringify(ids)}) WHERE issue_key = ${issueKey}`);
+}
+
 /** Statements that make `ids` the categories of the issue, each under `guard`. A category deleted meanwhile is left out. */
-export function buildCategorySyncStatements(
-  d1: D1Database,
-  issueId: number,
-  ids: readonly number[],
-  guard: SQL = sql`1`
-): BatchItem<'sqlite'>[] {
+export function buildCategorySyncStatements(d1: D1Database, issueId: number, ids: readonly number[], guard: SQL): BatchItem<'sqlite'>[] {
   const db = orm(d1);
   const stmts: BatchItem<'sqlite'>[] = [db.delete(issueCategories).where(and(eq(issueCategories.issue_id, issueId), sql`(${guard})`))];
   if (ids.length > 0) {
-    // The SELECT fills the table by position: the columns in the order schema.ts declares them.
     stmts.push(
       db
         .insert(issueCategories)
@@ -141,11 +144,18 @@ export async function readCategoryChange(
   return { error: null, change: same ? null : { current, next, added: next.filter((id) => !current.includes(id)) } };
 }
 
+/** The order SQLite gives names. A plain sort puts a surrogate pair before the characters from U+E000 on. */
+function byCodePoint(a: string, b: string): number {
+  const [x, y] = [Array.from(a), Array.from(b)];
+  const at = x.findIndex((ch, i) => ch !== y[i]);
+  return at < 0 ? x.length - y.length : at >= y.length ? 1 : x[at].codePointAt(0)! - y[at].codePointAt(0)!;
+}
+
 export function categoryChangeLog({ current, next }: CategoryChange, nameOf: (table: 'categories', id: number) => string): ChangeLogEntry {
   // The primary first and the others by name, as the issue lists them once saved.
   const names = (ids: readonly number[]) => {
     const [primary, ...others] = ids.map((id) => nameOf('categories', id));
-    return ids.length ? [primary, ...others.sort()].join('、') : '未設定';
+    return ids.length ? [primary, ...others.sort(byCodePoint)].join('、') : '未設定';
   };
   return { field: 'category_id', label: 'カテゴリー', old: names(current), new: names(next) };
 }

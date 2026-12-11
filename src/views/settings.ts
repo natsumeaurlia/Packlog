@@ -31,11 +31,11 @@ const PROJECT_FEATURES: [string, string][] = [
 ];
 
 /**
- * The name the settings of a project open under. They keep a line of saves per name, and a URL may name the project in
- * another case or by its number, so this is the key the project spells. A key of digits only stays as the URL has it:
- * the server would read it as a number.
+ * The one name the settings of a project open under. They keep a line of saves per name, and a URL may name the project
+ * in another case or by its number. The server reads a name of digits only as an ID, so a project whose key is digits
+ * only goes by its ID, and every other by the key it spells.
  */
-export const settingsKey = (urlKey: string, project: ApiData): string => (/^\d+$/.test(project.project_key) ? urlKey : project.project_key);
+export const settingsKey = (project: ApiData): string => (/^\d+$/.test(project.project_key) ? String(project.id) : project.project_key);
 
 export async function renderProjectSettings(
   container: HTMLElement,

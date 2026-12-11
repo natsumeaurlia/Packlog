@@ -553,11 +553,15 @@ describe('settings list interactions', () => {
     });
   });
 
-  it('opens the settings under the key the project spells, or as the URL names it when that key is digits only', async () => {
+  it('opens the settings of a project under one name: the key it spells, or its ID when that key is digits only', async () => {
     const { settingsKey } = await import(settingsModulePath);
     assert.deepEqual(
-      [settingsKey('task', { project_key: 'TASK' }), settingsKey('3', { project_key: 'TASK' }), settingsKey('4', { project_key: '99' })],
-      ['TASK', 'TASK', '4']
+      [
+        { id: 3, project_key: 'TASK' },
+        { id: 4, project_key: '99' },
+        { id: 4, project_key: '04' },
+      ].map((project) => settingsKey(project)),
+      ['TASK', '4', '4']
     );
   });
 

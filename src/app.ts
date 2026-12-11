@@ -1554,7 +1554,7 @@ async function route() {
         if (seq !== navSeq) return;
         await renderProjectSettings(
           content,
-          settingsKey(projKey, meta.project),
+          settingsKey(meta.project),
           async () => {
             const refreshed = await api(`/api/projects/${encodeURIComponent(projKey)}`);
             state.projectMeta = refreshed;

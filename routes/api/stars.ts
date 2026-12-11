@@ -1,7 +1,6 @@
 import { and, count, eq, sql } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import { requireAuth } from '#server/auth.ts';
-import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
 import { orm } from '#server/orm.ts';
 import { isGuestRole, projectRole } from '#server/projects.ts';
@@ -40,22 +39,21 @@ const TARGET_PROJECT: Record<string, (d1: D1Database, id: number) => Promise<Tar
 };
 
 export const POST = defineHandler(async (c) => {
-  const { request, env } = apiContext(c);
   const { denied, user } = requireAuth(c.get('currentUser'));
   if (denied) return denied;
-  const body = await parseBody(request);
+  const body = await parseBody(c.req.raw);
   const targetType = body.target_type;
   const targetId = Number(body.target_id);
   if (!['issue', 'comment', 'wiki', 'activity'].includes(targetType) || !targetId) {
     return error('不正なスター対象です', 400);
   }
   // Only what the user can see can be starred, so a star count reveals nothing about other projects or internal items.
-  const target = await TARGET_PROJECT[targetType](env.DB, targetId);
-  const role = target && target.project_id !== null ? await projectRole(env.DB, user, target.project_id) : null;
+  const target = await TARGET_PROJECT[targetType](c.env.DB, targetId);
+  const role = target && target.project_id !== null ? await projectRole(c.env.DB, user, target.project_id) : null;
   if (!target || (target.project_id !== null && !role) || (target.is_internal === 1 && isGuestRole(user, role))) {
     return error('スターを付ける対象が見つかりません', 404);
   }
-  const db = orm(env.DB);
+  const db = orm(c.env.DB);
   const [, [{ c: total }]] = await db.batch([
     db.insert(stars).values({ target_type: targetType, target_id: targetId, user_id: user.id }),
     db

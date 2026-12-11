@@ -473,5 +473,20 @@ describe('multiple categories per issue', () => {
       keptRows.map((row) => row.category_id),
       [catB]
     );
+    // An edit that lands before the categories are read is seen too: the primary is read with the list, not taken
+    // from the row the request read first.
+    const swapped = (await call('POST', '/api/projects/TASK/issues', { summary: '主の入れ替え', category_id: catA })).data.issue;
+    await asWritten(
+      /^SELECT i\.id AS issue_id, c\.id, c\.name/,
+      () => {
+        sqlite.prepare("UPDATE issues SET category_id = ?, updated_at = '2999-01-01 00:00:00' WHERE id = ?").run(catB, swapped.id);
+        sqlite.prepare('INSERT INTO issue_categories (issue_id, category_id) VALUES (?, ?)').run(swapped.id, catA);
+      },
+      async () => {
+        const body = { category_ids: [catA, catB], expected_updated_at: swapped.updated_at };
+        const late = await call('PATCH', `/api/issues/${swapped.issue_key}`, body);
+        assert.deepEqual([late.status, late.data.current.category_ids], [409, [catB, catA]]);
+      }
+    );
   });
 });

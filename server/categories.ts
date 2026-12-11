@@ -19,7 +19,7 @@ export interface IssueCategoryHydration {
   category_ids: number[];
 }
 
-export type CategoryHydrationRow = IssueCategory & { issue_id: number };
+export type CategoryHydrationRow = IssueCategory & { issue_id: number; is_primary: number };
 export interface CategoryChange {
   current: number[];
   next: number[];
@@ -104,9 +104,9 @@ export const CATEGORIES_JSON_COLUMN =
 export function categoryHydrationStatement(db: D1Database, idsJson: string): D1PreparedStatement {
   return db
     .prepare(
-      `SELECT i.id AS issue_id, c.id, c.name FROM issues i JOIN categories c
+      `SELECT i.id AS issue_id, c.id, c.name, c.id IS i.category_id AS is_primary FROM issues i JOIN categories c
          ON c.id = i.category_id OR c.id IN (SELECT ic.category_id FROM issue_categories ic WHERE ic.issue_id = i.id)
-       WHERE i.id IN (SELECT value FROM json_each(?)) ORDER BY i.id, c.id = i.category_id DESC, c.name, c.id`
+       WHERE i.id IN (SELECT value FROM json_each(?)) ORDER BY i.id, is_primary DESC, c.name, c.id`
     )
     .bind(idsJson);
 }
@@ -137,7 +137,7 @@ export function attachCategories<T extends { id: number; categories_json?: strin
 /** What `body` changes of the issue's categories: null when it names none, or names the ones the issue has with the primary it has. */
 export async function readCategoryChange(
   db: D1Database,
-  issue: { id: number; category_id: number | null },
+  issue: { id: number },
   body: RequestBody
 ): Promise<{ error: string; change: null } | { error: null; change: CategoryChange | null }> {
   const parsed = parseCategoryIds(body);
@@ -145,11 +145,13 @@ export async function readCategoryChange(
   const next = parsed.ids;
   if (next === undefined) return { error: null, change: null };
   const { results } = await categoryHydrationStatement(db, JSON.stringify([issue.id])).all<CategoryHydrationRow>();
-  const current = attachCategories([issue], results)[0].category_ids;
+  const current = results.map((row) => row.id);
   const sameList = current[0] === next[0] && current.length === next.length && current.every((id) => next.includes(id));
-  // The same list can still have another primary stored: after an old Worker cleared it, the list starts with one of the others.
-  if (sameList && (issue.category_id ?? undefined) === next[0]) return { error: null, change: null };
-  return { error: null, change: { current, next, added: next.filter((id) => !current.includes(id)), restoresPrimary: sameList } };
+  // The first one listed is the primary, unless an old Worker cleared the primary: then it is one of the others, and
+  // naming it stores it as the primary. `is_primary` is read with the list, so the two are of one moment.
+  const restoresPrimary = sameList && results.length > 0 && !results[0].is_primary;
+  if (sameList && !restoresPrimary) return { error: null, change: null };
+  return { error: null, change: { current, next, added: next.filter((id) => !current.includes(id)), restoresPrimary } };
 }
 
 /** The order SQLite gives names. A plain sort puts a surrogate pair before the characters from U+E000 on. */

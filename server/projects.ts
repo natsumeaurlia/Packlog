@@ -55,8 +55,8 @@ export async function isProjectGuest(db: D1Database, user: AuthUser, projectId: 
 const dialect = new SQLiteAsyncDialect();
 const render = (condition: SQL) => {
   const query = dialect.sqlToQuery(condition);
-  // The conditions bind ids only, so Number changes no value.
-  return { sql: query.sql, params: query.params.map(Number) };
+  if (!query.params.every((value) => typeof value === 'number')) throw new TypeError('Expected numeric visibility binds');
+  return { sql: query.sql, params: query.params };
 };
 
 /**
@@ -73,7 +73,7 @@ export function visibleProjects(user: AuthUser, column: string): { sql: string; 
 }
 
 // Callers put these inside OR and NOT too, so an admin gets a condition that holds, never undefined.
-const qb = new QueryBuilder();
+const qb = new QueryBuilder(dialect);
 const pmInt = alias(projectMembers, 'pm_int');
 
 export function visibleInternalWhere(user: AuthUser, projectCol: SQLWrapper, internalCol: SQLWrapper): SQL {

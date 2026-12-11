@@ -13,6 +13,7 @@ import type {
   ShareApprovalStatus,
   UserRole,
   UserStatus,
+  WebhookPayloadFormat,
 } from './types.ts';
 
 const now = sql`(datetime('now'))`;
@@ -396,7 +397,7 @@ export const projectWebhooks = sqliteTable('project_webhooks', {
   name: text().notNull(),
   url: text().notNull(),
   secret: text().default(''),
-  payload_format: text().notNull().default('json'),
+  payload_format: text().$type<WebhookPayloadFormat>().notNull().default('json'),
   events_json: text()
     .notNull()
     .default('["issue.created","issue.updated","issue.commented","issue.deleted","wiki.created","wiki.updated","file.uploaded"]'),

@@ -525,6 +525,15 @@ describe('settings list interactions', () => {
         ]
       );
       assert.deepEqual([names(lists.host), add.querySelector('input[name="name"]')!.value], [['B', 'A', 'D'], '']);
+
+      // A name typed for the next status while the save of this one is on its way is not cleared with it.
+      const held = lists.hold();
+      add.querySelector('input[name="name"]')!.value = 'E';
+      fire(lists.win, add, 'submit');
+      add.querySelector('input[name="name"]')!.value = 'F';
+      held();
+      await settle();
+      assert.deepEqual([lists.calls.at(-1)!.body.name, add.querySelector('input[name="name"]')!.value], ['E', 'F']);
     });
   });
 
@@ -613,7 +622,7 @@ describe('settings list interactions', () => {
 });
 
 describe('status rename burndown, POST compat, and colliding-name round-trip', () => {
-  it('reads a log that names one of two same-named statuses by name, so renaming another status keeps the burndown', async () => {
+  it('reads a log that names one of two same-named statuses by name, so a rename or another order keeps the burndown', async () => {
     const { DB, sqlite } = createMemoryDb();
     await seedDemoDataIfEmpty({ DB });
     const app = createRouteApp(
@@ -623,6 +632,7 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
         '/api/projects/:key/issues': issuesRoute,
         '/api/issues/:key': issueRoute,
         '/api/projects/:key/statuses': statusesRoute,
+        '/api/projects/:key/statuses/order': statusOrderRoute,
         '/api/projects/:key/statuses/:id': statusRoute,
       },
       { origin: 'https://tasklog.example.net' }
@@ -632,7 +642,7 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
     const now = Date.now();
     const [today, yesterday] = [now, now - 86400000].map((at) => new Date(at).toISOString().slice(0, 10));
 
-    // The open X has the smaller ID; the closed X is the later one in the list, which is the one a name alone finds.
+    // The open X has the smaller ID; the closed X was made later, and it is the one a name alone finds.
     await call('POST', '/api/projects/MKT/statuses', { name: 'X' });
     const closedX = (await call('POST', '/api/projects/MKT/statuses', { name: 'X', is_closed: true })).data.status.id;
     const ms = sqlite
@@ -648,17 +658,28 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
       ((await call('GET', '/api/projects/MKT/home')).data.burndown.series as { remaining: number }[]).map((p) => p.remaining);
     assert.deepEqual(await remaining(), [1, 0]);
 
+    const log = () =>
+      JSON.parse(
+        (sqlite.prepare('SELECT change_log_json FROM issue_comments WHERE issue_id = ?').get(issue.id) as { change_log_json: string })
+          .change_log_json
+      );
+    // A rename of a status that is not there changes nothing, the logs included.
+    assert.equal((await call('PATCH', '/api/projects/MKT/statuses/99999', { name: '別名' })).status, 404);
+    assert.deepEqual(log(), [{ field: 'status_id', label: '状態', old: '未対応', new: 'X' }]);
+
     const other = sqlite.prepare("SELECT id FROM statuses WHERE project_id = 3 AND name NOT IN ('未対応', 'X') LIMIT 1").get() as {
       id: number;
     };
     assert.equal((await call('PATCH', `/api/projects/MKT/statuses/${other.id}`, { name: '別名' })).status, 200);
     const openId = (sqlite.prepare("SELECT id FROM statuses WHERE project_id = 3 AND name = '未対応'").get() as { id: number }).id;
-    const log = sqlite.prepare('SELECT change_log_json FROM issue_comments WHERE issue_id = ?').get(issue.id) as {
-      change_log_json: string;
-    };
-    assert.deepEqual(JSON.parse(log.change_log_json), [
-      { field: 'status_id', label: '状態', old: '未対応', new: 'X', old_id: openId, new_id: null },
-    ]);
+    assert.deepEqual(log(), [{ field: 'status_id', label: '状態', old: '未対応', new: 'X', old_id: openId, new_id: null }]);
+    assert.deepEqual(await remaining(), [1, 0]);
+
+    // Listed the other way round, the closed X above the open one, the name still reads as the closed X.
+    const ids = (
+      sqlite.prepare('SELECT id FROM statuses WHERE project_id = 3 ORDER BY display_order DESC, id DESC').all() as { id: number }[]
+    ).map((s) => s.id);
+    assert.equal((await call('PUT', '/api/projects/MKT/statuses/order', { ids })).status, 200);
     assert.deepEqual(await remaining(), [1, 0]);
   });
 

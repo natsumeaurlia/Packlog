@@ -211,14 +211,17 @@ function remove(list: List, row: HTMLElement) {
 }
 
 function add(list: List, form: HTMLFormElement) {
-  const data = new FormData(form);
-  const fields =
-    list.kind === 'status'
+  const read = () => {
+    const data = new FormData(form);
+    return list.kind === 'status'
       ? { name: data.get('name'), color: data.get('color'), is_closed: data.has('is_closed'), hidden_on_board: data.has('hidden_on_board') }
       : { name: data.get('name'), color: catColor(form) };
+  };
+  const fields = read();
   save(list, null, async () => {
     await send(list, '', 'POST', fields);
-    form.reset();
+    // What was typed for the next one while this save waited stays.
+    if (JSON.stringify(read()) === JSON.stringify(fields)) form.reset();
     return '追加しました';
   });
 }

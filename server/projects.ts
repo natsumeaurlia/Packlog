@@ -308,6 +308,7 @@ SET change_log_json = (
   FROM json_each(issue_comments.change_log_json) j
 )
 WHERE issue_id IN (SELECT id FROM issues WHERE project_id = ?1)
+  AND EXISTS (SELECT 1 FROM statuses WHERE id = ?2 AND project_id = ?1)
   AND change_log_json LIKE '%"status_id"%'
   AND json_valid(change_log_json)
   AND json_type(change_log_json) = 'array'
@@ -339,7 +340,9 @@ export async function updateProjectResource(
     const vals = entries.map(([, val]) => val);
     // Stamp pre-rename status IDs onto name-only logs in the same transaction before the status name changes.
     const stmts: D1PreparedStatement[] =
-      table === 'statuses' && parsed.output.name !== undefined ? [env.DB.prepare(BACKFILL_STATUS_HISTORY_SQL).bind(project.id)] : [];
+      table === 'statuses' && parsed.output.name !== undefined
+        ? [env.DB.prepare(BACKFILL_STATUS_HISTORY_SQL).bind(project.id, resourceId)]
+        : [];
     const updateIdx = stmts.length;
     stmts.push(
       env.DB.prepare(`UPDATE ${table} SET ${cols.map((col) => `${col} = ?`).join(', ')} WHERE id = ? AND project_id = ?`).bind(

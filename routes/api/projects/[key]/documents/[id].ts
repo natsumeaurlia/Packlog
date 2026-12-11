@@ -1,10 +1,20 @@
+import { and, eq, getTableColumns } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
 import { deleteAsGuest, parentProblem } from '#server/documents.ts';
 import { conflict, error, json, nextUpdatedAt, parseBody } from '#server/http.ts';
 import { pruneProjectDocumentSearchIndex, upsertSearchIndex } from '#server/jp-search.ts';
+import { orm } from '#server/orm.ts';
 import { projectFallback, requireProject } from '#server/projects.ts';
+import { documents, users } from '#server/schema.ts';
 import type { DocumentRow } from '#server/types.ts';
+
+const findDocument = (db: D1Database, id: number, projectId: number) =>
+  orm(db)
+    .select()
+    .from(documents)
+    .where(and(eq(documents.id, id), eq(documents.project_id, projectId)))
+    .get();
 
 // One document with its content. Sign-in and the project are checked before the document id.
 export const GET = defineHandler(async (c) => {
@@ -13,23 +23,18 @@ export const GET = defineHandler(async (c) => {
   const id = digitsParam(c, 'id');
   if (id === null) return apiNotFound(c);
 
-  const document = await apiContext(c)
-    .env.DB.prepare('SELECT * FROM documents WHERE id = ? AND project_id = ?')
-    .bind(Number(id), project.id)
-    .first<DocumentRow>();
+  const document = await findDocument(apiContext(c).env.DB, Number(id), project.id);
   if (!document) return error('ドキュメントが見つかりません', 404, 'NOT_FOUND');
   return json({ document });
 });
 
 async function loadDocumentConflictSnapshot(db: D1Database, docId: number, fallback: DocumentRow) {
-  const row = await db
-    .prepare(
-      `SELECT d.*, u.name as updated_by_name
-       FROM documents d LEFT JOIN users u ON u.id = d.updated_by
-       WHERE d.id = ?`
-    )
-    .bind(docId)
-    .first<DocumentRow & { updated_by_name: string | null }>();
+  const row = await orm(db)
+    .select({ ...getTableColumns(documents), updated_by_name: users.name })
+    .from(documents)
+    .leftJoin(users, eq(users.id, documents.updated_by))
+    .where(eq(documents.id, docId))
+    .get();
   return row ?? { ...fallback, updated_by_name: null };
 }
 
@@ -44,9 +49,7 @@ export const PATCH = defineHandler(async (c) => {
   if (!docId) return apiNotFound(c);
 
   const body = await parseBody(request);
-  const existing = await env.DB.prepare('SELECT * FROM documents WHERE id = ? AND project_id = ?')
-    .bind(docId, project.id)
-    .first<DocumentRow>();
+  const existing = await findDocument(env.DB, docId, project.id);
   if (!existing) return error('ドキュメントが見つかりません', 404);
   const expectedUpdatedAt =
     typeof body.expected_updated_at === 'string' && body.expected_updated_at.length > 0 ? body.expected_updated_at : null;

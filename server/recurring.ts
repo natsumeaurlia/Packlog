@@ -1,6 +1,5 @@
 import * as v from 'valibot';
 import { buildPeopleSyncStatements } from './assignees.ts';
-import { insertCategoriesByIssueKeyStatement } from './categories.ts';
 import { notifyUsersAndEmail, recordActivity } from './db.ts';
 import type { BackgroundContext } from './db.ts';
 import { extractMentions } from './http.ts';
@@ -474,40 +473,35 @@ async function createIssueFromRule(
   const issueKey = `${project.project_key}-${nextSeq}`;
   const actorId = options.actor?.id ?? rule.updated_by ?? rule.created_by ?? null;
 
-  const createStmts: D1PreparedStatement[] = [
-    db
-      .prepare(
-        `INSERT INTO issues (
-          project_id, key_id, issue_key, issue_type_id, summary, description,
-          status_id, priority_id, assignee_id, category_id, milestone_id,
-          start_date, due_date, custom_fields_json,
-          created_by, updated_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT id FROM categories WHERE id = ? AND project_id = ?), ?, '', ?, '{}', ?, ?, ?, ?)
-        RETURNING *`
-      )
-      .bind(
-        project.id,
-        nextSeq,
-        issueKey,
-        issueTypeId,
-        summary,
-        description,
-        statusId,
-        rule.priority_id,
-        rule.assignee_id,
-        rule.category_id,
-        project.id,
-        rule.milestone_id,
-        dueDate,
-        actorId,
-        actorId,
-        nowStr,
-        nowStr
-      ),
-  ];
-  if (rule.category_id) createStmts.push(insertCategoriesByIssueKeyStatement(db, issueKey, [rule.category_id]));
-  const createRes = await db.batch(createStmts);
-  const created = createRes[0].results[0] as IssueRow;
+  const created = (await db
+    .prepare(
+      `INSERT INTO issues (
+        project_id, key_id, issue_key, issue_type_id, summary, description,
+        status_id, priority_id, assignee_id, category_id, milestone_id,
+        start_date, due_date, custom_fields_json,
+        created_by, updated_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '{}', ?, ?, ?, ?)
+      RETURNING *`
+    )
+    .bind(
+      project.id,
+      nextSeq,
+      issueKey,
+      issueTypeId,
+      summary,
+      description,
+      statusId,
+      rule.priority_id,
+      rule.assignee_id,
+      rule.category_id,
+      rule.milestone_id,
+      dueDate,
+      actorId,
+      actorId,
+      nowStr,
+      nowStr
+    )
+    .first<IssueRow>())!;
 
   if (rule.assignee_id) {
     const [first, ...rest] = buildPeopleSyncStatements(

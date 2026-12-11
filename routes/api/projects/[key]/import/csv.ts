@@ -234,18 +234,12 @@ export const POST = defineHandler(async (c) => {
     let seq = reserved!.issue_seq - prepared.length;
     const stamps = { created_by: user.id, updated_by: user.id, created_at: now, updated_at: now };
     const insertIssue = insertEach(db, issues);
-    const insertRes = await db.batch([
-      ...prepared.map((row) => {
+    const insertRes = await db.batch(
+      prepared.map((row) => {
         seq++;
         return insertIssue({ project_id: project.id, key_id: seq, issue_key: `${project.project_key}-${seq}`, ...row.values, ...stamps });
-      }),
-      db
-        .prepare(
-          `INSERT OR IGNORE INTO issue_categories (issue_id, category_id)
-           SELECT id, category_id FROM issues WHERE project_id = ? AND key_id > ? AND key_id <= ? AND category_id IS NOT NULL`
-        )
-        .bind(project.id, reserved!.issue_seq - prepared.length, reserved!.issue_seq),
-    ]);
+      })
+    );
     prepared.forEach((row, idx) => {
       row.id = insertRes[idx].meta.last_row_id;
       if (row.oldKey) newIds.set(row.oldKey, row.id);

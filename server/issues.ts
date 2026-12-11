@@ -596,7 +596,7 @@ export async function applyIssueUpdate(
     // apply, or none do when the issue changed in the meantime or a statement fails.
     const stillAsRead = exists(db.select({ id: issues.id }).from(issues).where(where));
     const [first, ...rest] = [
-      ...(categories ? buildCategorySyncStatements(env.DB, issue.id, categories.next, stillAsRead) : []),
+      ...(categories ? buildCategorySyncStatements(env.DB, issue.id, categories.next.slice(1), stillAsRead) : []),
       ...buildPeopleSyncStatements(
         env.DB,
         issue.id,
@@ -808,7 +808,7 @@ export async function createIssue(
     .returning();
   const [[created]] = await db
     // The categories go in with the issue, so no request finds the issue without them and changes them in between.
-    .batch([insertIssue, insertCategoriesOfNewIssue(env.DB, issueKey, categoryIds)])
+    .batch([insertIssue, insertCategoriesOfNewIssue(env.DB, issueKey, categoryIds.slice(1))])
     // A category deleted since the input was checked fails on its foreign key, and no row is written. The check then says which.
     .catch(async (err: unknown) => {
       const again = await checkIssueInput(env.DB, project.id, body);

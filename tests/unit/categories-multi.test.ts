@@ -158,6 +158,10 @@ describe('multiple categories per issue', () => {
       [bothAfter, onlyAAfter].map((issue) => (indexed.get(issue.id) as Row).updated_at),
       [bothAfter.updated_at, onlyAAfter.updated_at]
     );
+
+    // The promoted category left the rows of the others, so an old Worker that clears it is not answered from there.
+    sqlite.prepare('UPDATE issues SET category_id = NULL WHERE id = ?').run(bothAfter.id);
+    assert.deepEqual((await call('GET', `/api/issues/${both.data.issue.issue_key}`)).data.issue.category_ids, []);
   });
 
   it('filters across project issues, search, gantt, and counts every category on project home', async () => {
@@ -185,7 +189,7 @@ describe('multiple categories per issue', () => {
     );
   });
 
-  it('syncs issue_categories on recurring runs, CSV import, and JSON export/import round-trips', async () => {
+  it('reads the category of recurring runs and CSV import, and keeps several through a JSON export/import round trip', async () => {
     const { sqlite, call, addCategory } = await workspace();
     const [cat1, cat2, dup1, dup2] = [
       await addCategory('定例分類'),
@@ -207,8 +211,8 @@ describe('multiple categories per issue', () => {
     assert.deepEqual((await call('GET', `/api/issues/${runRes.data.issue.issue_key}`)).data.issue.category_ids, [cat1]);
 
     assert.equal((await call('POST', '/api/projects/TASK/import/csv', { csv: '件名,カテゴリー\nCSV課題,定例分類\n' })).status, 201);
-    const csvRow = sqlite.prepare("SELECT id FROM issues WHERE summary = 'CSV課題'").get() as { id: number };
-    assert.equal(sqlite.prepare('SELECT category_id FROM issue_categories WHERE issue_id = ?').all(csvRow.id).length, 1);
+    const csvRow = sqlite.prepare("SELECT issue_key FROM issues WHERE summary = 'CSV課題'").get() as { issue_key: string };
+    assert.deepEqual((await call('GET', `/api/issues/${csvRow.issue_key}`)).data.issue.category_ids, [cat1]);
 
     const multi = await call('POST', '/api/projects/TASK/issues', { summary: 'JSON往復', category_ids: [cat2, cat1, dup1, dup2] });
     const exp = await call('GET', '/api/projects/TASK/export/json');
@@ -229,11 +233,18 @@ describe('multiple categories per issue', () => {
       restored.categories.map((c: { name: string }) => c.name),
       ['副分類', 'Review', 'Review', '定例分類']
     );
+    // The copy keeps its primary in the issue alone, as an issue made here does.
+    sqlite.prepare('UPDATE issues SET category_id = NULL WHERE id = ?').run(restored.id);
+    const cleared = (await call('GET', `/api/issues/${restored.issue_key}`)).data.issue;
+    assert.deepEqual(
+      cleared.categories.map((c: { name: string }) => c.name),
+      ['Review', 'Review', '定例分類']
+    );
   });
 
   it('keeps legacy single-column issues in sync without resurrection, rejects unknown category_refs, and guards batch/delete/ball races', async () => {
     const { DB, sqlite, call, addCategory } = await workspace();
-    const [catA, catB] = [await addCategory('移行A'), await addCategory('移行B')];
+    const [catA, catB, catC] = [await addCategory('移行A'), await addCategory('移行B'), await addCategory('移行C')];
 
     // 1. Issues carrying only issues.category_id (e.g. written by old Worker during deploy rollout) export and clear cleanly.
     const legacyRes = sqlite
@@ -246,6 +257,23 @@ describe('multiple categories per issue', () => {
     assert.deepEqual(expLegacy.data.issues.find((i: Row) => i.issue_key === 'TASK-900').category_names, ['移行A']);
     sqlite.prepare('UPDATE issues SET category_id = NULL WHERE id = ?').run(legacyId);
     assert.deepEqual((await call('GET', '/api/issues/TASK-900')).data.issue.category_ids, []);
+
+    // What an old Worker clears or replaces also holds on an issue this version wrote: the primary has no row of its own.
+    for (const write of ['POST', 'PATCH'] as const) {
+      const afterOldWorker = async (category_ids: number[], set: number | null) => {
+        const made = (await call('POST', '/api/projects/TASK/issues', { summary: '旧版が更新', ...(write === 'POST' && { category_ids }) }))
+          .data.issue;
+        if (write === 'PATCH') await call('PATCH', `/api/issues/${made.issue_key}`, { category_ids });
+        sqlite.prepare('UPDATE issues SET category_id = ? WHERE id = ?').run(set, made.id);
+        return (await call('GET', `/api/issues/${made.issue_key}`)).data.issue.category_ids;
+      };
+      assert.deepEqual(
+        [await afterOldWorker([catA], null), await afterOldWorker([catA], catB), await afterOldWorker([catA, catC], catB)],
+        [[], [catB], [catB, catC]]
+      );
+      // The others stay when the primary of several is cleared.
+      assert.deepEqual(await afterOldWorker([catA, catC], null), [catC]);
+    }
 
     // 2. JSON import rejects unknown category_refs with 400 before creating users or projects.
     const usersBefore = (sqlite.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;
@@ -405,19 +433,19 @@ describe('multiple categories per issue', () => {
     assert.equal((sqlite.prepare('SELECT user_id FROM issue_ball_holders WHERE issue_id = ?').get(raceIssue.id) as Row).user_id, suzukiId);
 
     // 6. An edit that lands as a PATCH is about to write refuses it, and its categories stay with the row.
-    const kept = (await call('POST', '/api/projects/TASK/issues', { summary: '同時更新', category_ids: [catA] })).data.issue;
+    const kept = (await call('POST', '/api/projects/TASK/issues', { summary: '同時更新', category_ids: [catA, catB] })).data.issue;
     await asWritten(
       /^delete from "issue_categories"/i,
       () => sqlite.prepare("UPDATE issues SET updated_at = '2999-01-01 00:00:00' WHERE id = ?").run(kept.id),
       async () => {
         const late = await call('PATCH', `/api/issues/${kept.issue_key}`, { category_ids: [catB], expected_updated_at: kept.updated_at });
-        assert.deepEqual([late.status, late.data.current.category_ids], [409, [catA]]);
+        assert.deepEqual([late.status, late.data.current.category_ids], [409, [catA, catB]]);
       }
     );
     const keptRows = sqlite.prepare('SELECT category_id FROM issue_categories WHERE issue_id = ?').all(kept.id) as Row[];
     assert.deepEqual(
       keptRows.map((row) => row.category_id),
-      [catA]
+      [catB]
     );
   });
 });

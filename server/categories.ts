@@ -58,37 +58,41 @@ export function parseCategoryIds(body: RequestBody): { ids: number[] | undefined
 export const ANY_CATEGORY_SQL =
   'i.id IN (SELECT id FROM issues WHERE category_id IN (SELECT value FROM json_each(?)) UNION SELECT issue_id FROM issue_categories WHERE category_id IN (SELECT value FROM json_each(?)))';
 
+// The table holds the categories of an issue after its primary. The primary is `issues.category_id` alone, the column
+// an old Worker still writes, so the category it clears or replaces there is not kept in a row here.
 // The SELECTs of the two functions below fill the table by position: the columns in the order schema.ts declares them.
 
 /** To batch with the insert of the issue `issueKey`. A category deleted meanwhile fails the batch on its foreign key. */
-export function insertCategoriesOfNewIssue(d1: D1Database, issueKey: string, ids: readonly number[]): BatchItem<'sqlite'> {
+export function insertCategoriesOfNewIssue(d1: D1Database, issueKey: string, others: readonly number[]): BatchItem<'sqlite'> {
   return orm(d1)
     .insert(issueCategories)
-    .select(sql`SELECT issues.id, value FROM issues, json_each(${JSON.stringify(ids)}) WHERE issue_key = ${issueKey}`);
+    .select(sql`SELECT issues.id, value FROM issues, json_each(${JSON.stringify(others)}) WHERE issue_key = ${issueKey}`);
 }
 
-/** Statements that make `ids` the categories of the issue, each under `guard`. A category deleted meanwhile is left out. */
-export function buildCategorySyncStatements(d1: D1Database, issueId: number, ids: readonly number[], guard: SQL): BatchItem<'sqlite'>[] {
+/** Statements that make `others` the categories of the issue after its primary, each under `guard`. One deleted meanwhile is left out. */
+export function buildCategorySyncStatements(d1: D1Database, issueId: number, others: readonly number[], guard: SQL): BatchItem<'sqlite'>[] {
   const db = orm(d1);
   const stmts: BatchItem<'sqlite'>[] = [db.delete(issueCategories).where(and(eq(issueCategories.issue_id, issueId), sql`(${guard})`))];
-  if (ids.length > 0) {
+  if (others.length > 0) {
     stmts.push(
       db
         .insert(issueCategories)
-        .select(sql`SELECT ${issueId}, id FROM categories WHERE id IN (SELECT value FROM json_each(${JSON.stringify(ids)})) AND ${guard}`)
+        .select(
+          sql`SELECT ${issueId}, id FROM categories WHERE id IN (SELECT value FROM json_each(${JSON.stringify(others)})) AND ${guard}`
+        )
     );
   }
   return stmts;
 }
 
-export function insertCategoriesByIssueKeyStatement(db: D1Database, issueKey: string, ids: readonly number[]): D1PreparedStatement {
+export function insertCategoriesByIssueKeyStatement(db: D1Database, issueKey: string, others: readonly number[]): D1PreparedStatement {
   return db
     .prepare(
       `INSERT OR IGNORE INTO issue_categories (issue_id, category_id)
        SELECT i.id, c.id FROM issues i JOIN categories c ON c.project_id = i.project_id AND c.id IN (SELECT value FROM json_each(?))
        WHERE i.issue_key = ?`
     )
-    .bind(JSON.stringify(ids), issueKey);
+    .bind(JSON.stringify(others), issueKey);
 }
 
 /** Single-column correlated subquery so list/detail reads see categories from the same SQL statement snapshot as `i.*`. */
@@ -195,5 +199,12 @@ export function categoryRemovalStatements(
           WHERE ${LOSES_CATEGORY}`
       )
       .bind(categoryId, projectId, now, userId),
+    // The category that became the primary is no longer one of the others.
+    db
+      .prepare(
+        `DELETE FROM issue_categories WHERE issue_id IN (SELECT id FROM issues WHERE project_id = ?)
+            AND category_id = (SELECT i.category_id FROM issues i WHERE i.id = issue_categories.issue_id)`
+      )
+      .bind(projectId),
   ];
 }

@@ -434,7 +434,7 @@ export async function importTasklogBundle(
           });
         }),
         ...issueCategoryIds.flatMap((cids, i) =>
-          cids.length > 0 ? [insertCategoriesByIssueKeyStatement(db, issueKeys[i].issueKey, cids)] : []
+          cids.length > 1 ? [insertCategoriesByIssueKeyStatement(db, issueKeys[i].issueKey, cids.slice(1))] : []
         ),
       ])
     : [];

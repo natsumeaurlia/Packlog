@@ -411,16 +411,16 @@ describe('project share links', () => {
       assert.equal(crossSite.data.error.code, 'CSRF_REJECTED');
       assert.equal(crossSite.headers.get('Set-Cookie'), null);
     }
-    // Another spelling of the exchange's path must not reach it unchecked, whatever the middleware reads the path from.
-    for (const origin of ['https://evil.example', ORIGIN]) {
-      const headers = { Origin: origin, 'CF-Connecting-IP': '203.0.113.7' };
-      const alias = await w.app.request('/%61pi/auth/share-link', {
+    // The router reads another spelling of the path as the exchange too, so the same checks must answer it.
+    const alias = (origin: string) =>
+      w.app.request('/%61pi/auth/share-link', {
         method: 'POST',
-        headers,
+        headers: { Origin: origin, 'CF-Connecting-IP': '203.0.113.7' },
         body: { token: locked.token, password: PASSWORD },
       });
-      assert.deepEqual([alias.status, alias.headers.get('Set-Cookie')], [404, null], origin);
-    }
+    const crossSiteAlias = await alias('https://evil.example');
+    assert.deepEqual([crossSiteAlias.data.error.code, crossSiteAlias.headers.get('Set-Cookie')], ['CSRF_REJECTED', null]);
+    assert.equal((await alias(ORIGIN)).status, 200);
     for (const key of [{ 'X-API-Key': 'pk_nothing' }, { Authorization: 'Bearer nothing' }]) {
       const keyed = await locked.open(PASSWORD, '203.0.113.5', 'https://evil.example', '', key);
       assert.deepEqual([keyed.status, keyed.data.error?.code, keyed.headers.get('Set-Cookie')], [400, 'INVALID_INPUT', null]);
@@ -429,18 +429,20 @@ describe('project share links', () => {
     assert.equal((await locked.call('GET', '/api/projects/TASK?apiKey=pk_nothing')).status, 401);
   });
 
-  it('answers 404 to a link on a path with an encoded unreserved character', async () => {
+  it('answers a link on another spelling of a path as on the path itself', async () => {
     const w = await setup();
     const view = await w.link();
-    for (const path of ['/api/projects/T%41SK', '/api/%70rojects/TASK', '/api/issues/TASK%2D1']) {
-      assert.equal((await view.call('GET', path)).status, 404, path);
+    for (const [path, spelled] of [
+      ['/api/projects/TASK', '/api/%70rojects/T%41SK'],
+      ['/api/issues/TASK-1', '/api/issues/TASK%2D1'],
+      ['/api/projects/TASK/members', '/api/%70rojects/TASK/members'],
+      ['/api/projects/WEB', '/api/projects/W%45B'],
+    ]) {
+      const [plain, other] = [await view.call('GET', path), await view.call('GET', spelled)];
+      assert.deepEqual([other.status, other.data], [plain.status, plain.data], spelled);
     }
-    const opened = await w.app.request('/api/%61uth/share-link', {
-      method: 'POST',
-      headers: { Origin: ORIGIN, 'CF-Connecting-IP': '203.0.113.1' },
-      body: { token: view.token },
-    });
-    assert.equal(opened.status, 404);
+    assert.equal((await view.call('GET', '/api/%70rojects/TASK/members')).status, 401);
+    assert.equal((await view.call('POST', '/api/issues/TASK%2D1/comments', { content: 'x' })).status, 401);
   });
 
   it('charges a refused password attempt to neither budget', async () => {

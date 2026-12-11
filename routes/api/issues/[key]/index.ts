@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import { hydrateIssuesWithPeople } from '#server/assignees.ts';
 import { apiContext } from '#server/context.ts';
@@ -6,7 +7,9 @@ import { deleteStoredFiles } from '#server/files.ts';
 import { json, nowSql, safeJsonParse } from '#server/http.ts';
 import { requireIssue, updateIssue, visibleCommentsSql } from '#server/issues.ts';
 import { deleteSearchIndex } from '#server/jp-search.ts';
+import { orm } from '#server/orm.ts';
 import { visibleProjects } from '#server/projects.ts';
+import { issues } from '#server/schema.ts';
 import type { AttachmentRow, GithubEventRow, IssueCommentRow, IssueRow, IssueWatcherRow, UserRow } from '#server/types.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
 
@@ -225,7 +228,7 @@ export const DELETE = defineHandler(async (c) => {
   });
   await deleteStoredFiles(env, 'issue_id = ?', [issue.id]);
   await deleteSearchIndex(env.DB, 'issue', issue.id);
-  await env.DB.prepare('DELETE FROM issues WHERE id = ?').bind(issue.id).run();
+  await orm(env.DB).delete(issues).where(eq(issues.id, issue.id));
   dispatchProjectWebhooks(env, ctx, {
     projectId: issue.project_id,
     event: 'issue.deleted',

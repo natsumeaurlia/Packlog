@@ -100,11 +100,18 @@ describe('Layer 1 security headers and edge defense', () => {
     app.use(apiMiddleware as unknown as MiddlewareHandler);
     app.get('/', () => new Response('<html><body>Tasklog</body></html>', { headers: { 'Content-Type': 'text/html' } }));
     app.get('/api/health', () => new Response(JSON.stringify({ ok: true }), { headers: { 'Content-Type': 'application/json' } }));
+    app.get('/projects/:key/board', (c) => c.text(c.req.param('key')));
+    app.get('/api/projects/:key', (c) => c.json({ key: c.req.param('key') }));
 
     const pageRes = await app.request('https://tasklog.example.com/', {}, { DB });
     assert.equal(pageRes.status, 200);
     assert.equal(pageRes.headers.get('X-Frame-Options'), 'DENY');
     assert.equal(pageRes.headers.get('Strict-Transport-Security'), 'max-age=31536000; includeSubDomains');
+
+    const page = await app.request('https://tasklog.example.com/projects/T%41SK/board', {}, { DB });
+    assert.deepEqual([page.status, await page.text()], [200, 'TASK'], 'an encoded letter in a page path reaches the page');
+    const api = await app.request('https://tasklog.example.com/api/projects/T%41SK', {}, { DB });
+    assert.deepEqual([api.status, await api.json()], [200, { key: 'TASK' }], 'an encoded letter in an API path reaches the route');
 
     const probeRes = await app.request('https://tasklog.example.com/.env', {}, { DB });
     assert.equal(probeRes.status, 404);
@@ -267,6 +274,30 @@ describe('Layer 1 security headers and edge defense', () => {
       body: { summary: 'api key issue' },
     });
     assert.equal(res.status, 201);
+  });
+
+  it('gates an API path however its characters are percent-encoded', async () => {
+    const { app, sqlite } = await createSecurityHarness('https://tasklog.example.com');
+    const oversized = await app.request('/%61pi/projects/TASK/issues', {
+      method: 'POST',
+      headers: { 'X-API-Key': seededApiKey(sqlite, 'admin'), 'Content-Length': String(3 * 1024 * 1024) },
+      body: { summary: 'small body with oversized content-length' },
+    });
+    assert.deepEqual([oversized.status, oversized.data.error?.code], [413, 'PAYLOAD_TOO_LARGE']);
+
+    sqlite.prepare('UPDATE org_settings SET ip_restriction_enabled = 1, allowed_ips_json = ? WHERE id = 1').run('["203.0.113.0/24"]');
+    const encoded = await app.request('/%61pi/auth/login', {
+      method: 'POST',
+      headers: { 'CF-Connecting-IP': '198.51.100.1' },
+      body: { email: 'admin@tasklog.example', password: PASSWORD },
+    });
+    assert.deepEqual([encoded.status, encoded.data.error?.code], [403, 'IP_NOT_ALLOWED']);
+    const crossSite = await app.request('/%61pi/auth/register', {
+      method: 'POST',
+      headers: { 'CF-Connecting-IP': '203.0.113.5', Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' },
+      body: { email: 'x@example.com', name: 'x', password: PASSWORD },
+    });
+    assert.deepEqual([crossSite.status, crossSite.data.error?.code], [403, 'CSRF_REJECTED']);
   });
 
   it('enforces the 2MB body limit on standard API routes', async () => {

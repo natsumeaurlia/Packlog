@@ -13,7 +13,7 @@ import {
   icon,
   isOverdue,
   flameIconHtml,
-  formatDateShort,
+  formatDateWithTime,
   formatDateTime,
   formatRelativeTimeJa,
   isSpaceAdmin,
@@ -309,6 +309,9 @@ async function signOut() {
   mfaSetupRequired = false;
   closeDropdowns();
   await renderAuthScreen();
+  // Last, because the old screen can still open a dialog or a toast while the steps above wait.
+  document.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach((dlg) => dlg.close());
+  document.getElementById('toast-root')?.replaceChildren();
 }
 
 /** Shown instead of the app while the organization requires two-step verification this user has not set up. */
@@ -1010,7 +1013,7 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
                       <span class="pill pill-status" style="min-width:60px;height:18px;font-size:10px;--pill:${safeColor(i.status_color, '#E5484D')}">${esc(i.status_name || '')}</span>
                     </div>
                     <div style="font-size:12px;color:#222;">${esc(i.summary)}</div>
-                    ${i.due_date ? `<div class="text-xs ${isOverdue(i.due_date, i.is_closed) ? 'due-overdue' : 'text-muted'}">期限: ${esc(formatDateShort(i.due_date))}${isOverdue(i.due_date, i.is_closed) ? flameIconHtml() : ''}</div>` : ''}
+                    ${i.due_date ? `<div class="text-xs ${isOverdue(i.due_date, i.is_closed) ? 'due-overdue' : 'text-muted'}">期限: ${esc(formatDateWithTime(i.due_date, i.due_time))}${isOverdue(i.due_date, i.is_closed) ? flameIconHtml() : ''}</div>` : ''}
                   </a>
                 `
                   )
@@ -1374,13 +1377,13 @@ const PROJECT_LOADERS: Record<string, (content: HTMLElement, projKey: string, ex
 
 const SHARE_TOKEN_RE = /^[a-zA-Z0-9_-]{16,128}$/;
 
-function parsePublicShareToken(): { token: string; kind: 'issue' | 'project' } | null {
+function parsePublicShareToken(): { token: string; kind: 'issue' | 'project' | 'files' } | null {
   const hash = location.hash || '';
-  const match = hash.match(/^#\/share\/(?:(project)\/)?([^/?#]+)/);
+  const match = hash.match(/^#\/share\/(?:(project|files)\/)?([^/?#]+)/);
   if (!match) return null;
   try {
     const token = decodeURIComponent(match[2]).trim();
-    return SHARE_TOKEN_RE.test(token) ? { token, kind: (match[1] as 'project' | undefined) ?? 'issue' } : null;
+    return SHARE_TOKEN_RE.test(token) ? { token, kind: (match[1] as 'project' | 'files' | undefined) ?? 'issue' } : null;
   } catch {
     return null;
   }
@@ -1396,22 +1399,30 @@ async function renderPublicRoute(seq: number): Promise<boolean> {
     return true;
   }
   const share = parsePublicShareToken();
+  if (share?.kind === 'files') {
+    const { renderPublicFileShare } = await import('./views/public-file-share.ts');
+    if (seq !== navSeq) return true;
+    await renderPublicFileShare(appEl, share.token, () => seq !== navSeq);
+    return true;
+  }
+  if (share?.kind === 'project') {
+    const { renderProjectShareEntry } = await import('./views/public-project-share.ts');
+    if (seq !== navSeq) return true;
+    // Each visit draws into its own element, so a late answer for an earlier link lands outside the page.
+    const page = document.createElement('div');
+    appEl.replaceChildren(page);
+    await renderProjectShareEntry(page, share.token, async (projectKey) => {
+      if (seq !== navSeq) return;
+      // The session now lives in a cookie, so the token leaves the address bar and the history.
+      history.replaceState(null, '', `/projects/${encodeURIComponent(projectKey)}`);
+      await bootstrap();
+    });
+    return true;
+  }
   if (share) {
-    const render =
-      share.kind === 'project'
-        ? (await import('./views/public-project-share.ts')).renderProjectShareEntry
-        : (await import('./views/public-share.ts')).renderPublicShare;
-    if (seq === navSeq) {
-      // Each visit draws into its own element, so a late answer for an earlier link lands outside the page.
-      const page = document.createElement('div');
-      appEl.replaceChildren(page);
-      await render(page, share.token, async (projectKey) => {
-        if (seq !== navSeq) return;
-        // The session now lives in a cookie, so the token leaves the address bar and the history.
-        history.replaceState(null, '', `/projects/${encodeURIComponent(projectKey)}`);
-        await bootstrap();
-      });
-    }
+    const { renderPublicShare } = await import('./views/public-share.ts');
+    if (seq !== navSeq) return true;
+    await renderPublicShare(appEl, share.token);
     return true;
   }
   return false;

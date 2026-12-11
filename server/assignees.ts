@@ -1,6 +1,11 @@
+import { and, eq, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import type { BatchItem } from 'drizzle-orm/batch';
 import { recordActivity, notifyUsersAndEmail } from './db.ts';
 import type { BackgroundContext } from './db.ts';
 import { nowSql } from './http.ts';
+import { orm } from './orm.ts';
+import { issueAssignees, issueBallHolders, issueComments, issues } from './schema.ts';
 import type { AuthUser, Env, IssueAssigneeRole, IssueRow, RequestBody, UserRow } from './types.ts';
 import { dispatchProjectWebhooks } from './webhooks.ts';
 
@@ -193,34 +198,36 @@ export async function validatePeopleMembership(
   return null;
 }
 
-/** Builds D1 statements that replace assignees/reviewers and upsert ball holder for an issue. */
-export function buildPeopleSyncStatements(db: D1Database, issueId: number, input: ParsedPeopleInput, now: string): D1PreparedStatement[] {
-  const stmts: D1PreparedStatement[] = [];
-  if (input.assigneeIds !== undefined) {
-    stmts.push(db.prepare("DELETE FROM issue_assignees WHERE issue_id = ? AND role = 'assignee'").bind(issueId));
-    for (const uid of input.assigneeIds) {
-      stmts.push(
-        db.prepare("INSERT INTO issue_assignees (issue_id, user_id, role, created_at) VALUES (?, ?, 'assignee', ?)").bind(issueId, uid, now)
-      );
-    }
-  }
-  if (input.reviewerIds !== undefined) {
-    stmts.push(db.prepare("DELETE FROM issue_assignees WHERE issue_id = ? AND role = 'reviewer'").bind(issueId));
-    for (const uid of input.reviewerIds) {
-      stmts.push(
-        db.prepare("INSERT INTO issue_assignees (issue_id, user_id, role, created_at) VALUES (?, ?, 'reviewer', ?)").bind(issueId, uid, now)
-      );
+/** Builds the statements that replace assignees/reviewers and upsert ball holder for an issue, each applied only under `guard`. */
+export function buildPeopleSyncStatements(
+  d1: D1Database,
+  issueId: number,
+  input: ParsedPeopleInput,
+  now: string,
+  guard: SQL = sql`1`
+): BatchItem<'sqlite'>[] {
+  const db = orm(d1);
+  // Each SELECT below fills its table by position, so it lists every column in the order schema.ts declares them.
+  const stmts: BatchItem<'sqlite'>[] = [];
+  for (const [role, ids] of [
+    ['assignee', input.assigneeIds],
+    ['reviewer', input.reviewerIds],
+  ] as const) {
+    if (ids === undefined) continue;
+    stmts.push(db.delete(issueAssignees).where(and(eq(issueAssignees.issue_id, issueId), eq(issueAssignees.role, role), sql`(${guard})`)));
+    for (const uid of ids) {
+      stmts.push(db.insert(issueAssignees).select(sql`SELECT ${issueId}, ${uid}, ${role}, ${now} WHERE ${guard}`));
     }
   }
   if (input.ballHolderId !== undefined) {
     stmts.push(
       db
-        .prepare(
-          `INSERT INTO issue_ball_holders (issue_id, user_id, updated_at)
-           VALUES (?, ?, ?)
-           ON CONFLICT(issue_id) DO UPDATE SET user_id = excluded.user_id, updated_at = excluded.updated_at`
-        )
-        .bind(issueId, input.ballHolderId, now)
+        .insert(issueBallHolders)
+        .select(sql`SELECT ${issueId}, ${input.ballHolderId}, ${now} WHERE ${guard}`)
+        .onConflictDoUpdate({
+          target: issueBallHolders.issue_id,
+          set: { user_id: sql`excluded.user_id`, updated_at: sql`excluded.updated_at` },
+        })
     );
   }
   return stmts;
@@ -392,21 +399,28 @@ export async function passIssueBall(
   ];
 
   const now = nowSql();
-  const [ballUpsertStmt] = buildPeopleSyncStatements(
+  const [ballUpsert] = buildPeopleSyncStatements(
     env.DB,
     issue.id,
     { assigneeIds: undefined, reviewerIds: undefined, ballHolderId: nextBallId },
     now
   );
-  const [, updatedRes, cmRes] = await env.DB.batch([
-    ballUpsertStmt,
-    env.DB.prepare('UPDATE issues SET updated_by = ?, updated_at = ? WHERE id = ? RETURNING *').bind(user.id, now, issue.id),
-    env.DB.prepare(
-      'INSERT INTO issue_comments (issue_id, content, change_log_json, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
-    ).bind(issue.id, '', JSON.stringify(changeLog), user.id, now, now),
+  const db = orm(env.DB);
+  const [, [updated = issue], [{ id: commentId }]] = await db.batch([
+    ballUpsert,
+    db.update(issues).set({ updated_by: user.id, updated_at: now }).where(eq(issues.id, issue.id)).returning(),
+    db
+      .insert(issueComments)
+      .values({
+        issue_id: issue.id,
+        content: '',
+        change_log_json: JSON.stringify(changeLog),
+        created_by: user.id,
+        created_at: now,
+        updated_at: now,
+      })
+      .returning({ id: issueComments.id }),
   ]);
-  const updated = (updatedRes.results[0] as IssueRow | undefined) ?? issue;
-  const commentId = cmRes.meta.last_row_id;
 
   const activityId = await recordActivity(env.DB, {
     projectId: issue.project_id,

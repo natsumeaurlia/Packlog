@@ -66,7 +66,8 @@ const HIDDEN = [
   '.doc-tree-add-btn',
 ];
 // Calls that write, per view a link opens. A change here means a control to check for `data-needs`.
-const WRITES = { issues: 6, 'issue-detail': 15, board: 2, gantt: 1, wiki: 4, files: 4, documents: 3, 'project-home': 0 };
+// The two of the file share links in `files` are drawn for members only (`canShare`).
+const WRITES = { issues: 6, 'issue-detail': 15, board: 2, gantt: 1, wiki: 4, files: 6, documents: 3, 'project-home': 0 };
 
 describe('the project share entry', () => {
   it('tells a signed-in visitor outside the project why it cannot open, and opens the link after signing them out', async () => {

@@ -1,5 +1,7 @@
 import { describe, it, setSystemTime } from 'bun:test';
 import assert from 'node:assert/strict';
+import { createInboundTestHarness } from 'void/email/testing';
+import inboundHandler from '../../email/_default.ts';
 import { sha256Hex } from '../../server/auth.ts';
 import { reindexIssue } from '../../server/jp-search.ts';
 import { LINK_ROUTES } from '../../server/project-share.ts';
@@ -23,6 +25,21 @@ const concrete = (p: string) =>
   p
     .replace(/:(\w+)(\{\.\+\})?/g, (_, name: string) => (name !== 'key' ? SAMPLE[name]! : p.startsWith('/api/issues/') ? 'TASK-1' : 'TASK'))
     .replaceAll('*', 'nothing');
+
+const viewPaths = (ids: Record<string, number>): Record<string, string> => ({
+  'GET /api/bootstrap': '/api/bootstrap',
+  'GET /api/projects/:key': '/api/projects/TASK',
+  'GET /api/projects/:key/home': '/api/projects/TASK/home',
+  'GET /api/projects/:key/issues': '/api/projects/TASK/issues',
+  'GET /api/issues/:key': '/api/issues/TASK-1',
+  'GET /api/gantt': '/api/gantt',
+  'GET /api/projects/:key/wikis': '/api/projects/TASK/wikis?q=Cloudflare',
+  'GET /api/projects/:key/wikis/:wiki{.+}': '/api/projects/TASK/wikis/Guide-TASK',
+  'GET /api/projects/:key/documents': '/api/projects/TASK/documents',
+  'GET /api/projects/:key/documents/:id': `/api/projects/TASK/documents/${ids.TASKdoc}`,
+  'GET /api/projects/:key/files': '/api/projects/TASK/files',
+  'GET /api/attachments/:id/download': `/api/attachments/${ids.TASKfile}/download`,
+});
 
 async function setup() {
   const { env, sqlite } = await seededEnv({ STORAGE: createMemoryBucket(), APP_URL: ORIGIN });
@@ -186,20 +203,7 @@ describe('project share links', () => {
     await w.adminCall('POST', '/api/projects/TASK/templates', { name: 'Bug', description_template: 'template-only steps' });
     await w.adminCall('POST', '/api/issues/TASK-1/watch');
     const view = await w.link();
-    const paths: Record<string, string> = {
-      'GET /api/bootstrap': '/api/bootstrap',
-      'GET /api/projects/:key': '/api/projects/TASK',
-      'GET /api/projects/:key/home': '/api/projects/TASK/home',
-      'GET /api/projects/:key/issues': '/api/projects/TASK/issues',
-      'GET /api/issues/:key': '/api/issues/TASK-1',
-      'GET /api/gantt': '/api/gantt',
-      'GET /api/projects/:key/wikis': '/api/projects/TASK/wikis?q=Cloudflare',
-      'GET /api/projects/:key/wikis/:wiki{.+}': '/api/projects/TASK/wikis/Guide-TASK',
-      'GET /api/projects/:key/documents': '/api/projects/TASK/documents',
-      'GET /api/projects/:key/documents/:id': `/api/projects/TASK/documents/${ids.TASKdoc}`,
-      'GET /api/projects/:key/files': '/api/projects/TASK/files',
-      'GET /api/attachments/:id/download': `/api/attachments/${ids.TASKfile}/download`,
-    };
+    const paths = viewPaths(ids);
     assert.deepEqual(Object.keys(paths), [...LINK_ROUTES]);
     const tables = (
       w.sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'rate_limits'").all() as { name: string }[]
@@ -265,6 +269,91 @@ describe('project share links', () => {
     }
     assert.equal((await view.call('GET', '/api/projects/TASK/wikis/Secret')).status, 404);
     assert.equal((await view.call('GET', paths['GET /api/attachments/:id/download'])).data, 'file of TASK');
+  });
+
+  it('shows a link the text inbound mail filed without the address it put ahead of it', async () => {
+    const w = await setup();
+    const ids = await w.content();
+    const SATO = 'sato@tasklog.example';
+    // Long enough that the copy an activity keeps of the description ends inside the address.
+    const LONG = `${'q'.repeat(140)}@tasklog.example`;
+    w.sqlite.prepare("UPDATE users SET email = ? WHERE user_id = 'tanaka'").run(LONG);
+    const inbox = createInboundTestHarness({ routes: { _default: inboundHandler }, env: w.env, slug: null });
+    const to = 'TASK@tasklog.example.com';
+    const send = (from: string, subject: string) =>
+      inbox.deliver({
+        from,
+        to,
+        raw: [`From: ${from}`, `To: ${to}`, `Subject: ${subject}`, 'Content-Type: text/plain; charset=utf-8', '', 'printer jam', ''].join(
+          '\r\n'
+        ),
+      });
+    const newest = () =>
+      w.one<{ issue_key: string; description: string }>('SELECT issue_key, description FROM issues ORDER BY id DESC LIMIT 1');
+    await send(SATO, 'mailed in');
+    const mailed = newest();
+    await send(SATO, `Re: ${mailed.issue_key}`);
+    await send(LONG, 'from a long address');
+    const long = newest().issue_key;
+    const edited = `Triage first.\n\n${mailed.description}`;
+    assert.equal((await w.adminCall('PATCH', `/api/issues/${mailed.issue_key}`, { description: edited })).status, 200);
+    w.sqlite.prepare("UPDATE project_members SET role = 'guest' WHERE user_id = ?").run(userIdOf(w.sqlite, 'suzuki'));
+
+    const view = await w.link();
+    const guest = (url: string) => w.app.request(url, { headers: w.as('suzuki') });
+    const detail = `/api/issues/${mailed.issue_key}`;
+    const search = `/api/projects/TASK/issues?keyword=${encodeURIComponent(SATO)}`;
+    const shown: string[] = [];
+    for (const url of [...Object.values(viewPaths(ids)), detail, search]) {
+      const res = await view.call('GET', url);
+      assert.equal(res.status, 200, url);
+      const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+      if (/tasklog\.example|qqqq/.test(text)) shown.push(url);
+    }
+    assert.deepEqual(shown, []);
+
+    const [linked, member] = [(await view.call('GET', detail)).data, (await guest(detail)).data];
+    const replies = (data: { comments: { content: string }[] }) =>
+      data.comments.map((cm) => cm.content).filter((text) => text.includes('printer jam'));
+    assert.deepEqual(
+      [linked.issue.description, replies(linked), member.issue.description, replies(member)],
+      ['Triage first.\n\n\n\nprinter jam', ['メール返信:\n\nprinter jam'], edited, [`メール返信 (${SATO}):\n\nprinter jam`]]
+    );
+    const log = (data: { comments: { change_log: { field: string; old: string; new: string }[] }[] }) =>
+      data.comments.flatMap((cm) => cm.change_log).find((change) => change.field === 'description');
+    assert.deepEqual(log(linked), { ...log(member), old: '\n\nprinter jam', new: 'Triage first.\n\n\n\nprinter jam' });
+    assert.equal(log(member)?.old, mailed.description);
+
+    const found = async (who: (url: string) => Promise<{ data: { issues: { issue_key: string }[] } }>, keyword: string) =>
+      (await who(`/api/projects/TASK/issues?keyword=${encodeURIComponent(keyword)}`)).data.issues.map((issue) => issue.issue_key);
+    const asLink = (url: string) => view.call('GET', url);
+    assert.deepEqual(
+      [await found(asLink, SATO), await found(guest, SATO), await found(asLink, 'mailed in'), await found(asLink, 'printer jam')],
+      [[], [mailed.issue_key], [mailed.issue_key], []]
+    );
+    // A keyword of signs alone is matched by LIKE for everyone, so this is the same query with and without the link.
+    assert.deepEqual([await found(asLink, '@'), (await found(guest, '@')).sort()], [[], [long, mailed.issue_key]]);
+    for (const url of ['/api/projects/TASK/home', '/api/projects/TASK/issues']) {
+      assert.match(JSON.stringify((await guest(url)).data), /sato@tasklog\.example/, url);
+    }
+    type Activity = {
+      type: number;
+      content: { issue_key: string; description?: string; comment?: string; change_log?: { old: string }[] };
+    };
+    const copies = Object.fromEntries(
+      (await view.call('GET', '/api/projects/TASK/home')).data.activities
+        .filter((a: Activity) => [mailed.issue_key, long].includes(a.content.issue_key))
+        .map((a: Activity) => [
+          `${a.content.issue_key} ${a.type}`,
+          [a.content.description ?? a.content.comment, a.content.change_log?.[0].old],
+        ])
+    );
+    assert.deepEqual(copies, {
+      [`${mailed.issue_key} 1`]: ['\n\nprinter jam', undefined],
+      [`${mailed.issue_key} 3`]: ['メール返信:\n\nprinter jam', undefined],
+      [`${mailed.issue_key} 2`]: ['', '\n\nprinter jam'],
+      [`${long} 1`]: ['', undefined],
+    });
   });
 
   it('shows a link no wiki history, and no guest what a page said while it was internal', async () => {

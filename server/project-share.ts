@@ -77,6 +77,19 @@ export function citedFiles(origin: string, ...texts: (string | null | undefined)
 
 const siteOf = (c: CloudContext) => new URL(c.req.url).origin;
 
+// The line inbound mail puts ahead of the text it files (`server/inbound-email.ts`) holds its sender's address,
+// and a copy of that text that was cut short can end inside the address.
+const MAIL_SENDER = /(送信元: |メール返信 \()[^\s@]+(?:@\S*|(?![\s\S]))/g;
+
+/** The answer for a link: the same one, without the address of whoever mailed an issue or a comment in. */
+export async function linkAnswer(c: CloudContext, response: Response): Promise<Response> {
+  if (!c.get('currentUser')?.link || !response.headers.get('Content-Type')?.startsWith('application/json')) return response;
+  const data: unknown = JSON.parse(await response.text(), (_, value: unknown) =>
+    typeof value === 'string' ? value.replace(MAIL_SENDER, (_line, lead: string) => (lead === '送信元: ' ? '' : 'メール返信:')) : value
+  );
+  return new Response(JSON.stringify(data), response);
+}
+
 /**
  * The files of a page as the reader is listed them. Nothing stored tells a file added with an internal note
  * from the rest, so a link is listed those that `texts`, the text it is shown on the page, cite.

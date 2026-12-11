@@ -3,7 +3,7 @@ import { captureAuditBody, recordApiAudit } from '#server/audit-registry.ts';
 import { resolveRequestGate } from '#server/auth.ts';
 import { apiNotFound } from '#server/context.ts';
 import { error } from '#server/http.ts';
-import { linkGuest } from '#server/project-share.ts';
+import { linkAnswer, linkGuest } from '#server/project-share.ts';
 import { applyEdgeSecurity } from '#server/security.ts';
 
 /** Over https every cookie the API sets is Secure, so a browser never sends a session or sign-in state over plain http. */
@@ -69,6 +69,6 @@ export default defineMiddleware(async (c, next) => {
     // A handler that throws surfaces here as `c.error` with a plain-text 500 already in `c.res`.
     const response = c.error ? internalError(c.error) : c.res;
     c.res = undefined;
-    c.res = withSecureCookies(url, response);
+    c.res = withSecureCookies(url, await linkAnswer(c, response));
   });
 });

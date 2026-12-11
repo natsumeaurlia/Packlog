@@ -144,7 +144,9 @@ export const GET = defineHandler(async (c) => {
       );
       params.push(ftsQuery, project.id);
     } else {
-      where.push("(i.issue_key LIKE ? ESCAPE '\\' OR i.summary LIKE ? ESCAPE '\\' OR i.description LIKE ? ESCAPE '\\')");
+      // A link is not shown the address inbound mail put in a description, so it finds no issue by that description either.
+      const unmailed = user.link ? "AND i.description NOT LIKE '%送信元: %'" : '';
+      where.push(`(i.issue_key LIKE ? ESCAPE '\\' OR i.summary LIKE ? ESCAPE '\\' OR (i.description LIKE ? ESCAPE '\\' ${unmailed}))`);
       const like = containsLikePattern(keyword);
       params.push(like, like, like);
     }

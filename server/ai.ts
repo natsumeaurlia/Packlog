@@ -38,12 +38,17 @@ export function aiAvailable(env: AiEnv, org: AiSettings | null): boolean {
 export interface AiRagContext {
   query: string;
   allowedProjectKeys: string[];
+  hiddenStorageKeys: string[];
+}
+
+function chunkPath(chunk: AiJson): string {
+  return String(chunk?.filename || chunk?.file || chunk?.key || chunk?.source || '').trim();
 }
 
 function chunkProjectKey(chunk: AiJson): string {
   const metaKey = chunk?.metadata?.project_key ?? chunk?.metadata?.projectKey;
   if (typeof metaKey === 'string' && metaKey.trim()) return metaKey.trim().toUpperCase();
-  const path = String(chunk?.filename || chunk?.file || chunk?.key || chunk?.source || '').trim();
+  const path = chunkPath(chunk);
   const slash = path.indexOf('/');
   if (slash > 0) return path.slice(0, slash).toUpperCase();
   return '';
@@ -54,12 +59,15 @@ async function callWorkersAi(ai: Env['AI'], env: AiEnv, systemPrompt: string, us
   let ragSnippets = '';
   const query = rag ? rag.query.trim() : '';
   const allowed = new Set((rag?.allowedProjectKeys || []).map((k) => k.toUpperCase()));
+  const hidden = new Set(rag?.hiddenStorageKeys);
   if (env.AI_SEARCH && query && allowed.size > 0) {
     try {
       const searchRes = await env.AI_SEARCH.search({
         messages: [{ role: 'user', content: query.slice(0, 500) }],
       });
-      const chunks: AiJson[] = (searchRes?.chunks || searchRes?.data || []).filter((chunk: AiJson) => allowed.has(chunkProjectKey(chunk)));
+      const chunks: AiJson[] = (searchRes?.chunks || searchRes?.data || []).filter(
+        (chunk: AiJson) => allowed.has(chunkProjectKey(chunk)) && !hidden.has(chunkPath(chunk))
+      );
       if (chunks.length > 0) {
         ragSnippets =
           '\n\n[Cloudflare AI Search 関連ナレッジ]\n' +

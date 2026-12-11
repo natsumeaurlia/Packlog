@@ -100,6 +100,20 @@ export const POST = defineHandler(async (c) => {
     issues.push(...closedRes.results);
   }
 
+  // AI Search indexes the stored files, so its answer must not quote a file `requireAttachment` would refuse the asker.
+  let hiddenStorageKeys: string[] = [];
+  if (env.AI_SEARCH && user.role !== 'admin') {
+    const scope = project ? { sql: 'a.project_id = ?', params: [project.id] } : visibleProjects(user, 'a.project_id');
+    const wikiInternal = visibleInternalSql(user, 'a.project_id', 'COALESCE(w.is_internal, 0)');
+    const { results } = await env.DB.prepare(
+      `SELECT a.r2_key FROM attachments a LEFT JOIN wikis w ON w.id = a.wiki_id
+         WHERE ${scope.sql} AND a.r2_key != '' AND NOT (${wikiInternal.sql})`
+    )
+      .bind(...scope.params, ...wikiInternal.params)
+      .all<{ r2_key: string }>();
+    hiddenStorageKeys = results.map((r) => r.r2_key);
+  }
+
   const issueLines = issues
     .map(
       (i) =>
@@ -123,7 +137,7 @@ export const POST = defineHandler(async (c) => {
     ]
       .filter(Boolean)
       .join('\n\n'),
-    { query: message, allowedProjectKeys }
+    { query: message, allowedProjectKeys, hiddenStorageKeys }
   );
   const failed = handleLlmFailure(llm);
   if (failed) return failed;

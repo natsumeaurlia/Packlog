@@ -105,7 +105,9 @@ export function httpTransport(connection: Connection, options?: { sameOriginOnly
       init.body = JSON.stringify(request.body);
     }
     const response = await fetchFrom(connection, query ? `${request.path}?${query}` : request.path, init, options);
-    const text = await response.text();
+    const text = await response.text().catch((err: unknown) => {
+      throw new ConnectionError(new URL(connection.url).origin, err);
+    });
     const meta = { status: response.status, retryAfter: retryAfterOf(response) };
     if (!(response.headers.get('Content-Type') ?? '').includes('application/json')) return { ...meta, data: text };
     try {

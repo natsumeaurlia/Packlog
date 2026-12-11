@@ -166,6 +166,13 @@ describe('CLI sign-in through the browser', () => {
     const eleventh = await h.start();
     assert.equal(eleventh.status, 429);
     assert.ok(Number(eleventh.headers.get('Retry-After')) > 0);
+    const counted = () =>
+      (h.sqlite.prepare("SELECT count FROM rate_limits WHERE bucket_key LIKE 'cliauth:start:%'").get() as { count: number }).count;
+    assert.equal((await h.start()).status, 429);
+    assert.equal(counted(), 10);
+    h.sqlite.prepare("UPDATE rate_limits SET reset_at = ? WHERE bucket_key LIKE 'cliauth:start:%'").run(sqlTime(Date.now() - 1000));
+    assert.equal((await h.start()).status, 201);
+    assert.equal(counted(), 1);
 
     assert.equal((await h.poll('')).status, 400);
     assert.equal((await h.poll('bad')).status, 404);

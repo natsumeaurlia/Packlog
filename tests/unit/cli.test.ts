@@ -1,4 +1,4 @@
-import { afterAll, describe, it } from 'bun:test';
+import { afterAll, describe, it, setSystemTime } from 'bun:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
@@ -554,6 +554,22 @@ describe('tasklog CLI: login', () => {
       apiKey: 'pk_browser',
       project: 'NEW',
     });
+    assert.ok(login.requests[0].signal, 'the start request can be given up on');
+
+    // A login to another server that saved during the wait does not hand its project to this one.
+    fs.writeFileSync(file.TASKLOG_CONFIG, JSON.stringify({ url: 'https://tasklog.test', apiKey: 'pk_old', project: 'OLD' }));
+    const elsewhere = await run(['auth', 'login', '--url', 'https://tasklog.test'], {
+      env: file,
+      interactive: true,
+      respond: (req) => {
+        if (req.path === '/api/cli-auth/token') {
+          fs.writeFileSync(file.TASKLOG_CONFIG, JSON.stringify({ url: 'https://other.test', apiKey: 'pk_other', project: 'THEIRS' }));
+        }
+        return browserServer([APPROVED])(req);
+      },
+    });
+    assert.equal(elsewhere.code, 0, elsewhere.err);
+    assert.equal(JSON.parse(fs.readFileSync(file.TASKLOG_CONFIG, 'utf8')).project, 'OLD');
 
     const ssh = await run(['auth', 'login', '--url', 'http://tasklog.test'], {
       env: { ...fresh('ssh'), SSH_TTY: '/dev/pts/0' },
@@ -753,9 +769,11 @@ describe('tasklog CLI: HTTP', () => {
     try {
       retryAfter = '10';
       assert.equal((await send('POST', '/retry')).retryAfter, 10);
-      retryAfter = new Date(Date.now() + 30_000).toUTCString();
-      const dated = (await send('POST', '/retry')).retryAfter;
-      assert.ok(dated === 29 || dated === 30, String(dated));
+      const at = Date.parse('2026-01-01T00:00:00Z');
+      setSystemTime(new Date(at));
+      retryAfter = new Date(at + 30_000).toUTCString();
+      assert.equal((await send('POST', '/retry')).retryAfter, 30);
+      setSystemTime();
       retryAfter = 'soon';
       assert.equal((await send('POST', '/retry')).retryAfter, undefined);
 
@@ -802,6 +820,7 @@ describe('tasklog CLI: HTTP', () => {
       );
       assert.deepEqual(elsewhere.seen, []);
     } finally {
+      setSystemTime();
       await Promise.all([server.close(), elsewhere.close()]);
     }
   });

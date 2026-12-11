@@ -26,6 +26,7 @@ const HELP = [
 ].join('\n');
 
 const EXPIRED = '時間切れです。もう一度 tasklog auth login を実行してください';
+const START_TIMEOUT_MS = 30_000;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 interface Me {
@@ -103,6 +104,7 @@ async function browserLogin(url: string, io: Io): Promise<BrowserLogin> {
       path: '/api/cli-auth/requests',
       query: {},
       body: { client_name: hostname(), client_version: VERSION },
+      signal: AbortSignal.timeout(START_TIMEOUT_MS),
     });
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) return { unsupported: true };
@@ -178,9 +180,10 @@ async function login(argv: readonly string[], io: Io): Promise<number> {
   const me = (await send(io.connect({ url, apiKey }), { method: 'GET', path: '/api/auth/me', query: {} })) as Me;
   if (!me.user) throw new UsageError('API キーが正しくありません。画面右上のメニュー「個人設定・APIキー」で確認してください');
 
-  // Approving in the browser can take minutes, and another command may have saved meanwhile: read the file again
-  // and save over it. There is no lock; as in tasklog 2.2, the last one to save wins.
-  saveConfig(io.env, { url, apiKey, project: flagValue(parsed, 'project') ?? loadConfig(io.env).project });
+  // Approving in the browser can take minutes, and another login may have saved meanwhile. Its project is kept when
+  // it is for this server. There is no lock; as in tasklog 2.2, the last one to save wins.
+  const latest = loadConfig(io.env);
+  saveConfig(io.env, { url, apiKey, project: flagValue(parsed, 'project') ?? (latest.url === url ? latest : saved).project });
   io.out(`${url} に ${me.user.name}（${me.user.user_id}）としてログインしました`);
   io.out(`設定を保存しました: ${configPath(io.env)}`);
   if (expiresAt) io.out(`API キーの有効期限: ${expiresAt.slice(0, 10)}`);

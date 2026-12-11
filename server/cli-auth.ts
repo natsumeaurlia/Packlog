@@ -7,6 +7,7 @@ import { recordAuditLog, requestLocation } from './audit.ts';
 import { newApiKey, randomHex, sessionTokenHash, sha256Hex, sqlTime } from './auth.ts';
 import { error, json, nowSql } from './http.ts';
 import { clientRateKey, consumeRateLimit, isRateLimited, rateLimitError } from './rate-limit.ts';
+import type { RateLimitRule, RateLimitVerdict } from './rate-limit.ts';
 import type { AuthUser, CliAuthRequestRow, UserRow } from './types.ts';
 
 const CLI_AUTH_TTL_SEC = 600;
@@ -64,12 +65,18 @@ const formatUserCode = (code: string): string => `${code.slice(0, 4)}-${code.sli
 const normalizeUserCode = (input: string): string => input.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
 const notFound = (): Response => error('この確認コードは無効か、期限が切れています', 404, 'CLI_AUTH_NOT_FOUND');
 
+// These routes take no sign-in, so a full bucket is only read: a flood past the limit writes nothing to D1.
+async function countRequest(db: D1Database, rule: RateLimitRule): Promise<RateLimitVerdict> {
+  const full = await isRateLimited(db, rule.key, rule.limit);
+  return full.allowed ? consumeRateLimit(db, rule) : full;
+}
+
 /** POST /api/cli-auth/requests: starts a CLI sign-in request. */
 export async function startCliAuth(db: D1Database, request: Request, body: unknown): Promise<Response> {
   const parsed = v.safeParse(StartBody, body);
   if (!parsed.success) return error('リクエストの本文は JSON のオブジェクトにしてください', 400);
   const ip = clientRateKey(request);
-  const allowed = await consumeRateLimit(db, { key: `cliauth:start:${ip}`, ...START_LIMIT });
+  const allowed = await countRequest(db, { key: `cliauth:start:${ip}`, ...START_LIMIT });
   if (!allowed.allowed) return rateLimitError(allowed.retryAfterSec);
 
   const clientName = clean(parsed.output.client_name, 60);
@@ -118,14 +125,11 @@ export async function pollCliAuth(db: D1Database, request: Request, body: unknow
     .bind(await sha256Hex(deviceCode))
     .first<PollRequestRow>();
   if (!row) {
-    const missKey = `cliauth:miss:${ip}`;
-    const check = await isRateLimited(db, missKey, MISS_LIMIT.limit);
-    if (!check.allowed) return rateLimitError(check.retryAfterSec);
-    const miss = await consumeRateLimit(db, { key: missKey, ...MISS_LIMIT });
+    const miss = await countRequest(db, { key: `cliauth:miss:${ip}`, ...MISS_LIMIT });
     return miss.allowed ? notFound() : rateLimitError(miss.retryAfterSec);
   }
 
-  const poll = await consumeRateLimit(db, { key: `cliauth:poll:${ip}`, ...POLL_LIMIT });
+  const poll = await countRequest(db, { key: `cliauth:poll:${ip}`, ...POLL_LIMIT });
   if (!poll.allowed) return rateLimitError(poll.retryAfterSec);
   if (row.lapsed || row.status === 'consumed') return json({ status: 'expired' });
   if (row.status !== 'approved') return json({ status: row.status });

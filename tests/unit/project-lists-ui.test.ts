@@ -631,7 +631,10 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
         '/api/projects/:key/home': homeRoute,
         '/api/projects/:key/issues': issuesRoute,
         '/api/issues/:key': issueRoute,
+        '/api/projects/:key/export/json': exportRoute,
+        '/api/migration/json/import': jsonImportRoute,
         '/api/projects/:key/statuses': statusesRoute,
+        '/api/projects/:key/statuses/order': statusOrderRoute,
         '/api/projects/:key/statuses/:id': statusRoute,
       },
       { origin: 'https://tasklog.example.net' }
@@ -642,7 +645,7 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
     const [today, yesterday] = [now, now - 86400000].map((at) => new Date(at).toISOString().slice(0, 10));
 
     // The open X has the smaller ID; the closed X is the later one in the list, which is the one a name alone finds.
-    await call('POST', '/api/projects/MKT/statuses', { name: 'X' });
+    const openX = (await call('POST', '/api/projects/MKT/statuses', { name: 'X' })).data.status.id;
     const closedX = (await call('POST', '/api/projects/MKT/statuses', { name: 'X', is_closed: true })).data.status.id;
     const ms = sqlite
       .prepare("INSERT INTO milestones (project_id, name, start_date, release_due_date) VALUES (3, 'S1', ?, ?) RETURNING id")
@@ -653,9 +656,24 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
     sqlite
       .prepare('UPDATE issue_comments SET change_log_json = ?, created_at = ? WHERE issue_id = ?')
       .run(JSON.stringify([{ field: 'status_id', label: '状態', old: '未対応', new: 'X' }]), `${today} 00:00:00`, issue.id);
-    const remaining = async () =>
-      ((await call('GET', '/api/projects/MKT/home')).data.burndown.series as { remaining: number }[]).map((p) => p.remaining);
+    const remaining = async (key = 'MKT') =>
+      ((await call('GET', `/api/projects/${key}/home`)).data.burndown.series as { remaining: number }[]).map((p) => p.remaining);
     assert.deepEqual(await remaining(), [1, 0]);
+
+    // Listed the other way round the name finds the open X, and a copy made from the JSON export reads it the same.
+    const listed = (sqlite.prepare('SELECT id FROM statuses WHERE project_id = 3 ORDER BY display_order').all() as { id: number }[]).map(
+      (st) => st.id
+    );
+    await call('PUT', '/api/projects/MKT/statuses/order', { ids: listed.toReversed() });
+    const copy = await call('POST', '/api/migration/json/import', (await call('GET', '/api/projects/MKT/export/json')).data);
+    assert.deepEqual(
+      [await remaining(), await remaining(copy.data.project.project_key)],
+      [
+        [1, 1],
+        [1, 1],
+      ]
+    );
+    await call('PUT', '/api/projects/MKT/statuses/order', { ids: listed });
 
     const log = () =>
       JSON.parse(
@@ -673,6 +691,11 @@ describe('status rename burndown, POST compat, and colliding-name round-trip', (
     const openId = (sqlite.prepare("SELECT id FROM statuses WHERE project_id = 3 AND name = '未対応'").get() as { id: number }).id;
     assert.deepEqual(log(), [{ field: 'status_id', label: '状態', old: '未対応', new: 'X', old_id: openId, new_id: null }]);
     assert.deepEqual(await remaining(), [1, 0]);
+
+    // The null written while two statuses held the name is no answer once one holds it: its ID goes in before it is renamed.
+    await call('PATCH', `/api/projects/MKT/statuses/${openX}`, { name: 'Y' });
+    await call('PATCH', `/api/projects/MKT/statuses/${closedX}`, { name: 'Z' });
+    assert.deepEqual([log()[0].new_id, await remaining()], [closedX, [1, 0]]);
   });
 
   it('preserves POST compatibility, burndown across status renames, and colliding-name export associations', async () => {

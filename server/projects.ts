@@ -289,6 +289,7 @@ const soleStatusId = (side: 'old' | 'new') =>
   `(SELECT s.id FROM statuses s WHERE s.project_id = ?1 AND s.name = json_extract(j.value, '$.${side}')
       AND NOT EXISTS (SELECT 1 FROM statuses twin WHERE twin.project_id = ?1 AND twin.name = s.name AND twin.id <> s.id))`;
 
+// Rewrites the logs where an entry gains an ID. A null written while two statuses held the name counts as none: one may hold it now.
 const BACKFILL_STATUS_HISTORY_SQL = `UPDATE issue_comments
 SET change_log_json = (
   SELECT json_group_array(
@@ -313,12 +314,11 @@ WHERE issue_id IN (SELECT id FROM issues WHERE project_id = ?1)
   AND json_valid(change_log_json)
   AND json_type(change_log_json) = 'array'
   AND EXISTS (
-    SELECT 1 FROM json_each(issue_comments.change_log_json) e
-    WHERE CASE WHEN e.type = 'object' THEN json_extract(e.value, '$.field') END = 'status_id'
-      AND (
-        CASE WHEN e.type = 'object' THEN json_type(e.value, '$.old_id') END IS NULL
-        OR CASE WHEN e.type = 'object' THEN json_type(e.value, '$.new_id') END IS NULL
-      )
+    SELECT 1 FROM json_each(issue_comments.change_log_json) j
+    WHERE CASE WHEN CASE WHEN j.type = 'object' THEN json_extract(j.value, '$.field') END = 'status_id'
+      THEN (json_extract(j.value, '$.old_id') IS NULL AND ${soleStatusId('old')} IS NOT NULL)
+        OR (json_extract(j.value, '$.new_id') IS NULL AND ${soleStatusId('new')} IS NOT NULL)
+    END
   )`;
 
 export async function updateProjectResource(

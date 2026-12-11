@@ -1550,13 +1550,11 @@ async function route() {
       } else if (section === 'settings' && !canManageProject(meta.project)) {
         content.innerHTML = forbiddenHtml('プロジェクト設定はプロジェクト管理者のみ変更できます。');
       } else if (section === 'settings') {
-        const { renderProjectSettings } = await import('./views/settings.ts');
+        const { renderProjectSettings, settingsKey } = await import('./views/settings.ts');
         if (seq !== navSeq) return;
-        // The key as the project spells it. The settings keep a line of saves per key, and a URL may name the project
-        // in another case or by its number.
         await renderProjectSettings(
           content,
-          meta.project.project_key,
+          settingsKey(projKey, meta.project),
           async () => {
             const refreshed = await api(`/api/projects/${encodeURIComponent(projKey)}`);
             state.projectMeta = refreshed;

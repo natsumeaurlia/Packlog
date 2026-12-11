@@ -30,6 +30,13 @@ const PROJECT_FEATURES: [string, string][] = [
   ['git_enabled', 'Git（GitHub連携）を使用する'],
 ];
 
+/**
+ * The name the settings of a project open under. They keep a line of saves per name, and a URL may name the project in
+ * another case or by its number, so this is the key the project spells. A key of digits only stays as the URL has it:
+ * the server would read it as a number.
+ */
+export const settingsKey = (urlKey: string, project: ApiData): string => (/^\d+$/.test(project.project_key) ? urlKey : project.project_key);
+
 export async function renderProjectSettings(
   container: HTMLElement,
   projectKey: string,

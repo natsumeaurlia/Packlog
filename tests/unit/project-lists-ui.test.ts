@@ -553,6 +553,14 @@ describe('settings list interactions', () => {
     });
   });
 
+  it('opens the settings under the key the project spells, or as the URL names it when that key is digits only', async () => {
+    const { settingsKey } = await import(settingsModulePath);
+    assert.deepEqual(
+      [settingsKey('task', { project_key: 'TASK' }), settingsKey('3', { project_key: 'TASK' }), settingsKey('4', { project_key: '99' })],
+      ['TASK', 'TASK', '4']
+    );
+  });
+
   it('draws the settings and sets the project in view, but not once the settings were left', async () => {
     await withLists([row(1, 'A')], async (lists) => {
       const [{ renderProjectSettings }, { state }] = await Promise.all([import(settingsModulePath), import(apiModulePath)]);

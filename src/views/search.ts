@@ -11,6 +11,7 @@ import {
   avatarHtml,
   priorityIconHtml,
   formatDateShort,
+  formatDateWithTime,
   isOverdue,
   flameIconHtml,
   optionsHtml,
@@ -197,11 +198,12 @@ const COLUMNS: Record<ColumnKey, Column> = {
   priority: { label: '優先度', className: 'issue-search-center', cell: (i) => priorityIconHtml(i.priority_id) },
   milestone: { label: 'マイルストーン', className: 'issue-search-nowrap', cell: (i) => esc(i.milestone_name || '') },
   created: { label: '登録日', className: 'issue-search-nowrap', cell: (i) => esc(formatDateShort(i.created_at)) },
-  startDate: { label: '開始日', className: 'issue-search-nowrap', cell: (i) => esc(formatDateShort(i.start_date)) },
+  startDate: { label: '開始日', className: 'issue-search-nowrap', cell: (i) => esc(formatDateWithTime(i.start_date, i.start_time)) },
   dueDate: {
     label: '期限日',
     className: 'issue-search-nowrap',
-    cell: (i) => (i.due_date ? `${esc(formatDateShort(i.due_date))}${isOverdue(i.due_date, i.is_closed) ? flameIconHtml() : ''}` : ''),
+    cell: (i) =>
+      i.due_date ? `${esc(formatDateWithTime(i.due_date, i.due_time))}${isOverdue(i.due_date, i.is_closed) ? flameIconHtml() : ''}` : '',
   },
   estimatedHours: { label: '予定時間', className: 'issue-search-number', cell: (i) => hours(i.estimated_hours) },
   actualHours: { label: '実績時間', className: 'issue-search-number', cell: (i) => hours(i.actual_hours) },
@@ -891,8 +893,10 @@ async function renderKeywordHits(host: HTMLElement, keyword: string, prefetched:
 }
 
 /** Values every given project has, in the order of the first: states by name, members by id. */
-function commonTo<T>(lists: T[][], same: (a: T, b: T) => boolean): T[] {
-  return lists.length ? lists[0].filter((item) => lists.every((list) => list.some((other) => same(item, other)))) : [];
+function commonTo<T>(lists: T[][], key: (item: T) => unknown): T[] {
+  const others = lists.slice(1).map((list) => new Set(list.map(key)));
+  // Matched by ===, a NaN key never equals itself; Set.has finds it, so such an item is left out here.
+  return lists.length ? lists[0].filter((item) => !Number.isNaN(key(item)) && others.every((keys) => keys.has(key(item)))) : [];
 }
 
 /**
@@ -907,11 +911,11 @@ async function openBulkDialog(issues: ApiData[]): Promise<void> {
   );
   const states = commonTo<ApiData>(
     [...metas.values()].map((m) => m.statuses),
-    (a, b) => a.name === b.name
+    (s) => s.name
   );
   const members = commonTo<ApiData>(
     [...metas.values()].map((m) => m.members),
-    (a, b) => a.id === b.id
+    (m) => m.id
   );
   const keep = '<option value="__keep__">変更しない</option>';
   const options = (rows: ApiData[]) => optionsHtml(rows);

@@ -3,6 +3,7 @@ import { isValidHexColor, nowSql, sanitizeProjectKey } from './http.ts';
 import { parseBoolFlag } from './projects.ts';
 import type { AuthUser, RequestBody, UserRole, UserRow } from './types.ts';
 import { DEFAULT_THEME, isThemeId } from './themes.ts';
+import { isIssueDate, isTimeOfDay } from './time-of-day.ts';
 import { AVATAR_COLORS, validEmail } from './users.ts';
 
 export interface ImportedProject {
@@ -645,11 +646,11 @@ function queueProjectStatements(
         .prepare(
           `INSERT INTO issues (
              project_id, key_id, issue_key, issue_type_id, summary, description,
-             status_id, priority_id, category_id, milestone_id, assignee_id, start_date, due_date,
+             status_id, priority_id, category_id, milestone_id, assignee_id, start_date, due_date, start_time, due_time,
              estimated_hours, actual_hours, resolution_id, custom_fields_json, created_by, updated_by, created_at, updated_at
            ) VALUES (
              ${projectIdSql}, ?, ?, ${typeExpr.sql}, ?, ?,
-             ${statusExpr.sql}, ?, ${categoryExpr.sql}, ${milestoneExpr.sql}, ${assigneeExpr.sql}, ?, ?,
+             ${statusExpr.sql}, ?, ${categoryExpr.sql}, ${milestoneExpr.sql}, ${assigneeExpr.sql}, ?, ?, ?, ?,
              ?, ?, ?, ${cfExpr.sql}, ${creatorExpr.sql}, ${creatorExpr.sql}, ?, ?
            )`
         )
@@ -667,6 +668,8 @@ function queueProjectStatements(
           ...assigneeExpr.params,
           String(item.start_date || ''),
           String(item.due_date || ''),
+          isIssueDate(item.start_date) && isTimeOfDay(item.start_time) ? item.start_time : '',
+          isIssueDate(item.due_date) && isTimeOfDay(item.due_time) ? item.due_time : '',
           importedHours(item.estimated_hours),
           importedHours(item.actual_hours),
           [0, 1, 2, 3, 4].includes(item.resolution_id) ? item.resolution_id : null,

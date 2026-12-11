@@ -245,6 +245,19 @@ const ACTION_LABELS: Record<string, string> = {
   test: 'テストメールを送信しました',
 };
 
+/** A name someone chose, for the body of a mail: one line, no link a mail client would make clickable, `max` characters at most. */
+export function sanitizeDisplayName(value: string, max = 60): string {
+  return (
+    value
+      .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')
+      .trim()
+      .replace(/(?:https?:)?\/\/\S+|\bwww\.\S+/gi, '[url]')
+      .slice(0, max)
+      // The cut can fall inside an emoji, which leaves half of it.
+      .replace(/[\uD800-\uDBFF]$/, '')
+  );
+}
+
 /** Long text fields appear in the change list as changed, not with their old and new text. */
 const TEXT_FIELDS = new Set(['summary', 'description']);
 
@@ -270,7 +283,7 @@ export function buildNotificationEmail(
   const hideComment = restrict || (settings ? !!settings.email_hide_comment_body : true);
   const action = ACTION_LABELS[reason] ?? '課題を更新しました';
 
-  const sections: string[] = [`${actorName} さんが ${issueKey} で${action}。`];
+  const sections: string[] = [`${sanitizeDisplayName(actorName) || 'Tasklog'} さんが ${issueKey} で${action}。`];
   if (restrict) {
     sections.push('（メールセキュリティ設定により、課題の内容は記載していません）');
   } else {

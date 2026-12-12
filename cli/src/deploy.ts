@@ -144,12 +144,24 @@ function dig(value: unknown, ...keys: (string | number)[]): unknown {
  * and WRANGLER_CI_OVERRIDE_NAME, set in the shell or in a `.env` there. Each would send a command to another Worker
  * than the one that was looked up, so every command gets its own config, its own folder and both variables.
  */
-function wrangler({ io, name, dir, config, report }: Job, captured: boolean, args: readonly string[]): Ran {
-  return io.run('npx', ['--yes', WRANGLER, ...args, '--config', config, '--cwd', dir], captured, {
-    CLOUDFLARE_ENV: '',
-    WRANGLER_CI_OVERRIDE_NAME: name,
-    WRANGLER_OUTPUT_FILE_PATH: report,
-  });
+function wrangler(
+  { io, name, dir, config, report }: Job,
+  captured: boolean,
+  args: readonly string[],
+  secrets?: Record<string, string>
+): Ran {
+  const secretArgs = secrets ? ['--secrets-file', '/dev/stdin'] : [];
+  return io.run(
+    'npx',
+    ['--yes', WRANGLER, ...args, ...secretArgs, '--config', config, '--cwd', dir],
+    captured,
+    {
+      CLOUDFLARE_ENV: '',
+      WRANGLER_CI_OVERRIDE_NAME: name,
+      WRANGLER_OUTPUT_FILE_PATH: report,
+    },
+    secrets && JSON.stringify(secrets)
+  );
 }
 
 const query = (job: Job, ...args: string[]): Ran => wrangler(job, true, args);
@@ -161,8 +173,13 @@ function jsonOf(ran: Ran): unknown {
   return json;
 }
 
-function step(job: Job, args: readonly string[], failed = '上の wrangler のエラーを確認して、もう一度実行してください'): void {
-  if (wrangler(job, false, args).status !== 0) throw new Stop(`デプロイを中止しました。${failed}`);
+function step(
+  job: Job,
+  args: readonly string[],
+  failed = '上の wrangler のエラーを確認して、もう一度実行してください',
+  secrets?: Record<string, string>
+): void {
+  if (wrangler(job, false, args, secrets).status !== 0) throw new Stop(`デプロイを中止しました。${failed}`);
 }
 
 /** wrangler appends one JSON object per line. */
@@ -312,18 +329,17 @@ async function confirmed({ io, name }: Job, plan: Plan): Promise<boolean> {
 }
 
 function prepareSetup(job: Job, interactive: boolean) {
-  const { io, dir, name } = job;
+  const { io, name } = job;
   const supplied = io.env.SETUP_TOKEN;
   const token = supplied || randomBytes(32).toString('base64url');
-  const file = path.join(dir, 'setup.json');
-  writeFileSync(file, JSON.stringify({ SETUP_TOKEN: token }), { mode: 0o600, flag: 'wx' });
-  if (supplied) return { file };
-  if (interactive && !io.env.CI) return { file, message: '初回の管理者登録用トークン（再表示できません） ' + token };
+  const secrets = { SETUP_TOKEN: token };
+  if (supplied) return { secrets };
+  if (interactive && !io.env.CI) return { secrets, message: '初回の管理者登録用トークン（再表示できません） ' + token };
   const folder = path.join(path.dirname(configPath(io.env)), 'setup');
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const saved = path.join(folder, name + '-' + crypto.randomUUID() + '.txt');
   writeFileSync(saved, token + '\n', { mode: 0o600, flag: 'wx' });
-  return { file, message: '初回の管理者登録用トークンを保存しました。登録後に削除してください。 ' + saved };
+  return { secrets, message: '初回の管理者登録用トークンを保存しました。登録後に削除してください。 ' + saved };
 }
 
 function install(job: Job, plan: Plan, interactive: boolean): string {
@@ -332,7 +348,7 @@ function install(job: Job, plan: Plan, interactive: boolean): string {
   const leftovers = `上の wrangler のエラーを直してもう一度実行してください。再実行で D1「${name}-db」や R2「${name}-storage」が既にあると出た場合、今回の失敗で残った空のものなら削除して再実行し、以前から使っているものなら消さずに --name で別の名前を指定してください`;
   const setup = plan === 'install' ? prepareSetup(job, interactive) : undefined;
   try {
-    step(job, ['deploy', '--tag', TAG, ...(setup ? ['--secrets-file', setup.file] : [])], setup ? leftovers : undefined);
+    step(job, ['deploy', '--tag', TAG], setup ? leftovers : undefined, setup?.secrets);
     // wrangler prints the address hundreds of lines above, before the migrations.
     const targets = [dig(reported(job, 'deploy'), 'targets')].flat();
     const url = targets.find((target): target is string => isText(target) && target.startsWith('https://'));
@@ -342,7 +358,6 @@ function install(job: Job, plan: Plan, interactive: boolean): string {
     step(job, MIGRATE, unfinished);
     return `Tasklog ${VERSION} をデプロイしました。最初に登録した人が管理者になります。${register}。`;
   } finally {
-    if (setup) rmSync(setup.file, { force: true });
     // An interrupted deploy may have already made the Worker public.
     if (setup?.message) job.io.out(setup.message);
   }
@@ -421,7 +436,7 @@ async function configureUpdater(job: Job, interactive: boolean) {
     interactive,
     url,
     sql: (statement) => executeSql(job, statement),
-    install(name, config, secrets) {
+    install(name, config, token) {
       const updater = { ...job, name, config, report: path.join(job.dir, 'updater-report.ndjson') };
       const live = fetchLive(updater, true);
       if (
@@ -432,7 +447,7 @@ async function configureUpdater(job: Job, interactive: boolean) {
         throw new Stop('同名の別の Worker があるため更新設定を中止しました');
       }
       if (!isDeepStrictEqual(survey(job, true), { resources, versionId, plan })) throw new Stop('設定中に配備先が変わりました');
-      const deployed = query(updater, 'deploy', '--tag', UPDATER_TAG, '--secrets-file', secrets);
+      const deployed = wrangler(updater, true, ['deploy', '--tag', UPDATER_TAG], { UPDATE_TOKEN: token });
       if (deployed.status !== 0)
         throw new Stop('更新専用 Worker の配備に失敗しました。アカウント権限と Cron Trigger の上限を確認してください');
     },

@@ -12,7 +12,7 @@
 4. 配備に使う `CLOUDFLARE_API_TOKEN` に既に [Account API Tokens Write](https://developers.cloudflare.com/api/accounts/tokens/methods/create/) があり、個別 Worker の編集権限を取得・検証できる場合、CLI が更新専用トークンを自動発行します。値は端末に表示しません。自動発行のためだけに配備用トークンの権限を広げる必要はありません。
 5. 通常の `wrangler login` などで発行権限がない場合は、Cloudflare で[個別の Worker に限定した API トークン](https://developers.cloudflare.com/workers/authorization/workers/)を作ります。対象は **Tasklog 本体の Worker だけ**、ロールは **Editor** です。CLI の非表示入力にこのトークンを渡します。初回の配備に使ったアカウント全体のトークンは使わないでください。
 
-CLI は本体のビルド ID、稼働中の版、D1・R2、管理者を照合してから、同じアカウントに `<本体名>-updates` を配備します。更新専用 Worker は公開 URL を持たず、本体と同じ D1 を使います。専用トークンはこの Worker のシークレットに保存します。CLI は一時ファイルを所有者だけが読み書きできる状態で作り、設定後に削除します。トークンを変更するときも `update` を使います。新しいトークンへの切り替えを確認してから、使わなくなったトークンを Cloudflare で失効させてください。
+CLI は本体のビルド ID、稼働中の版、D1・R2、管理者を照合してから、同じアカウントに `<本体名>-updates` を配備します。更新専用 Worker は公開 URL を持たず、本体と同じ D1 を使います。専用トークンはこの Worker のシークレットに保存します。CLI は専用トークンを標準入力で Wrangler に渡し、ローカルファイルには保存しません。トークンを変更するときも `update` を使います。新しいトークンへの切り替えを確認してから、使わなくなったトークンを Cloudflare で失効させてください。
 
 - 非対話実行は `deploy --updates --yes` または `update --yes` に `CLOUDFLARE_ACCOUNT_ID`、`TASKLOG_ORIGIN`、`TASKLOG_UPDATE_OPERATOR` を環境変数で渡します。自動発行を使わない場合は `TASKLOG_UPDATE_TOKEN` も指定します。指定した値が優先されます。`deploy --yes` だけでは有効にしません。
 - 本体の Worker 名は 55 文字以内です。追加の Worker と毎分の Cron Trigger が 1 つ必要です。配布物の検証と送信には CPU 時間を使います。[Workers の実行上限](https://developers.cloudflare.com/workers/platform/limits/) を確認し、事前に検証環境で試してください。特に Free プランの Cron は CPU 時間が短いため、上限に収まらない場合は手動で更新してください。

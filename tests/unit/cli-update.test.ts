@@ -1,7 +1,7 @@
 import { afterEach, describe, it } from 'bun:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, openSync, fstatSync, closeSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Io } from '../../cli/src/io.ts';
@@ -269,6 +269,14 @@ it('stops oversized release streams before parsing, even without a usable Conten
 });
 
 describe('updater installation', () => {
+  it.skipIf(process.platform === 'win32')('lets Wrangler read a private pipe by path, keeping all arguments literal', () => {
+    const check =
+      "const data = require('node:fs').readFileSync('/dev/stdin','utf8'); process.exit(data==='stdin only' && process.argv[1]==='two words $HOME' ? 0 : 1)";
+    const result = terminalIo().run(process.execPath, ['-e', check, 'two words $HOME'], true, {}, 'stdin only');
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '');
+  });
+
   it('serializes manual deploys and setup with accepted requests and releases failed operations', async () => {
     const f = await fixture();
     const sql = (statement: string) => f.sqlite.prepare(statement).all();
@@ -338,7 +346,6 @@ describe('updater installation', () => {
         sqlite.exec("INSERT INTO update_install(id,runner_id,worker_version,build_id) VALUES (1,'previous','previous','previous')");
       let exists = setupOnly;
       let config: Target | undefined;
-      let secrets = '';
       const outputs: string[] = [];
       const answerJson = (data: unknown) => ({ status: 0, stdout: JSON.stringify(data), stderr: '' });
       const io: Io = {
@@ -355,7 +362,7 @@ describe('updater installation', () => {
         interactive: false,
         out: (text) => outputs.push(text),
         err: (text) => outputs.push(text),
-        run(program, args, _capture, env) {
+        run(program, args, _capture, env, input) {
           assert.equal(program, 'npx');
           const isUpdater = env?.WRANGLER_CI_OVERRIDE_NAME === 'tasklog-updates';
           const command = args.slice(2, args.indexOf('--config'));
@@ -370,14 +377,8 @@ describe('updater installation', () => {
               assert.deepEqual(parsed.triggers.crons, ['* * * * *']);
               assert.equal(parsed.d1_databases[0].database_id, 'database');
               config = parsed.vars.TARGET;
-              secrets = command[command.indexOf('--secrets-file') + 1];
-              const descriptor = openSync(secrets, 'r');
-              try {
-                if (process.platform !== 'win32') assert.equal(fstatSync(descriptor).mode & 0o777, 0o600);
-                assert.deepEqual(JSON.parse(readFileSync(descriptor, 'utf8')), { UPDATE_TOKEN: 'worker-only' });
-              } finally {
-                closeSync(descriptor);
-              }
+              assert.equal(command[command.indexOf('--secrets-file') + 1], '/dev/stdin');
+              assert.deepEqual(JSON.parse(input!), { UPDATE_TOKEN: 'worker-only' });
             } else {
               assert.equal(exists, false);
               exists = true;
@@ -429,7 +430,6 @@ describe('updater installation', () => {
         assert.equal(sqlite.prepare('SELECT runner_id FROM update_install').get()?.runner_id, config.runnerId);
         assert.equal(sqlite.prepare('SELECT user_id FROM update_operators').get()?.user_id, userIdOf(sqlite, 'admin'));
         assert.doesNotMatch(outputs.join(), /worker-only|deploy-only/);
-        assert.equal(existsSync(secrets), false);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

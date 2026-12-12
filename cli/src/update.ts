@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { UsageError } from '../../spec/client.ts';
 import { DEPLOYMENT_HEADER, deploymentHash } from '../../spec/deployment.ts';
@@ -34,7 +34,7 @@ interface Installation {
   url?: string;
   interactive: boolean;
   sql: (statement: string) => Record<string, unknown>[];
-  install: (name: string, config: string, secrets: string) => void;
+  install: (name: string, config: string, token: string) => void;
 }
 export function withMaintenance<T>(sql: Installation['sql'], work: () => T): T {
   const owner = crypto.randomUUID();
@@ -116,15 +116,9 @@ export async function setupUpdates(install: Installation) {
           d1_databases: [{ binding: 'DB', database_id: databaseId }],
         })
       );
-      const secrets = path.join(dir, 'updater-secrets.json');
-      try {
-        writeFileSync(secrets, JSON.stringify({ UPDATE_TOKEN: token }), { mode: 0o600, flag: 'wx' });
-        install.install(updater, config, secrets);
-        state.deployed = true;
-        if (issued) io.out('更新専用トークン「' + issued.label + '」を作成し、更新専用 Worker に設定しました。');
-      } finally {
-        rmSync(secrets, { force: true });
-      }
+      install.install(updater, config, token);
+      state.deployed = true;
+      if (issued) io.out('更新専用トークン「' + issued.label + '」を作成し、更新専用 Worker に設定しました。');
       const quote = (value: string) => "'" + value.replaceAll("'", "''") + "'";
       const enrolled = sql(`INSERT INTO update_install(id,runner_id,worker_version,build_id)
     SELECT 1,${quote(target.runnerId)},${quote(versionId)},${quote(build.buildId)}

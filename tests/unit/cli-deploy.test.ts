@@ -124,20 +124,15 @@ async function deploy(argv: string[], options: Options = {}): Promise<Deploy> {
     openBrowser: refuse,
     sleep: refuse,
     now: refuse,
-    run(program, args, captured, env) {
+    run(program, args, captured, env, input) {
       assert.equal(program, 'npx');
       assert.deepEqual(args.slice(0, 2), ['--yes', 'wrangler@4.142.0']);
       const rest = args.slice(2);
       const secret = rest.indexOf('--secrets-file');
       if (secret >= 0) {
-        const file = rest[secret + 1];
-        const handle = fs.openSync(file, 'r');
-        try {
-          if (process.platform !== 'win32') assert.equal(fs.fstatSync(handle).mode & 0o777, 0o600);
-          setup = JSON.parse(fs.readFileSync(handle, 'utf8')).SETUP_TOKEN;
-        } finally {
-          fs.closeSync(handle);
-        }
+        assert.equal(rest[secret + 1], '/dev/stdin');
+        setup = JSON.parse(input!).SETUP_TOKEN;
+        assert.ok(setup && !JSON.stringify([args, env]).includes(setup));
         rest.splice(secret, 2);
       }
       const at = rest.indexOf('--config');

@@ -12,11 +12,13 @@ import { ssoReady } from './sso.ts';
 import { DEFAULT_THEME } from './themes.ts';
 import type { AuthUser, OrgSettingsRow, SpaceSettingsRow, UserRow } from './types.ts';
 
-const EMAIL = /^[^\s@]+@[^\s@]+$/;
+// Characters that let an address read as a link or markup in a mail client (`a@evil.example/login`) are refused.
+const EMAIL = /^[^\s@/\\:?#<>"]+@[^\s@/\\:?#<>"]+$/;
+const MAX_EMAIL_LENGTH = 254;
 
 /** Sign-in accepts an email address or a user ID in one field, so an account's email must not look like a user ID. */
 export function validEmail(email: string | undefined): email is string {
-  return !!email && EMAIL.test(email);
+  return !!email && email.length <= MAX_EMAIL_LENGTH && EMAIL.test(email);
 }
 
 export const AVATAR_COLORS = ['#4263EB', '#1C7ED6', '#7048E8', '#AE3EC9', '#D6336C', '#E03131', '#E8590C', '#495057'];
@@ -82,6 +84,7 @@ export async function bootstrapResponse({
     space: space || { space_name: 'Tasklog Space', theme: DEFAULT_THEME, allow_signup: 1 },
     user: fullUser,
     needsSetup: !hasUser,
+    setupTokenRequired: !hasUser && !!env.SETUP_TOKEN,
     ssoEnabled: !!sso,
     ssoProviderName: sso?.sso_provider_name || 'SSO',
     aiAvailable: aiAvailable(env, org),

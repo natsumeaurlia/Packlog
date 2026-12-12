@@ -68,7 +68,7 @@ export async function linkBundleUsers(
     const choice = choices[u.ref];
     if (choice === null) continue;
     if (typeof choice === 'number') choiceIds.add(choice);
-    else if (validEmail(u.email)) lookupEmails.add(u.email);
+    else if (u.email) lookupEmails.add(u.email);
   }
 
   const existingById = new Set<number>();
@@ -111,12 +111,12 @@ export async function linkBundleUsers(
       if (existingById.has(choice)) byRef.set(u.ref, choice);
       continue;
     }
-    // Sign-in reads one field as an email address or a user ID, so an address with no `@` could shadow a user ID.
-    if (!validEmail(u.email)) continue;
+    // An existing account links whatever its address. An invite needs a valid one: sign-in reads one field as an
+    // email address or a user ID, so an address with no `@` could shadow a user ID.
     const existing = existingByEmail.get(u.email);
     if (existing !== undefined) {
       byRef.set(u.ref, existing);
-    } else if (importer.role === 'admin') {
+    } else if (importer.role === 'admin' && validEmail(u.email)) {
       let inviteIdx = pendingByEmail.get(u.email);
       if (inviteIdx === undefined) {
         const base =

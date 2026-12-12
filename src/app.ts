@@ -693,7 +693,8 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
     collapseBtn.onclick = () => {
       state.sidebarCollapsed = !state.sidebarCollapsed;
       appEl.querySelector('#project-sidebar')!.classList.toggle('collapsed', state.sidebarCollapsed);
-      if (!state.sidebarCollapsed && versionRow?.querySelector('.update-expand')) showUpdates(versionRow);
+      if (!state.sidebarCollapsed && versionRow?.querySelector('.update-expand') && !versionRow.querySelector('.update-patch'))
+        showUpdates(versionRow);
     };
   }
 

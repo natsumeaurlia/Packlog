@@ -972,6 +972,8 @@ textarea:focus-visible {
   font-size: 15px;
   line-height: 1;
 }
+.project-sidebar:not(.collapsed) .sidebar-version .update-expand,
+.project-sidebar.collapsed .sidebar-version :is(.update-patch, .update-dismiss),
 .project-sidebar.collapsed .sidebar-version > :not(:has(.update-expand)) {
   display: none;
 }

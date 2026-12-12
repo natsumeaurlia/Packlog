@@ -5,6 +5,8 @@ CREATE TABLE IF NOT EXISTS update_operators (
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS update_install (
   id INTEGER PRIMARY KEY CHECK (id = 1),
+  runner_id TEXT NOT NULL,
+  last_seen INTEGER,
   worker_version TEXT NOT NULL,
   build_id TEXT NOT NULL,
   candidate_id TEXT,

@@ -12,8 +12,6 @@ export async function updateOperator({ request, user, env, mfaSetupRequired }: A
     user?.role !== 'admin' ||
     mfaSetupRequired ||
     BUILD.distribution !== 'official' ||
-    !env.UPDATE_DISPATCH_TOKEN ||
-    !/^[\w-]+\/[\w-][\w.-]*$/.test(env.UPDATE_REPOSITORY ?? '') ||
     !parseCookies(request).tasklog_session ||
     request.headers.has('Authorization') ||
     request.headers.has('X-API-Key') ||
@@ -22,35 +20,8 @@ export async function updateOperator({ request, user, env, mfaSetupRequired }: A
     return null;
   const session = await requestSession(request, env.DB, user.id);
   if (!session) return null;
-  const allowed = await env.DB.prepare(`SELECT 1 WHERE ${OPERATOR_SQL}`).bind(user.id, session.id).first();
+  const allowed = await env.DB.prepare(`SELECT 1 FROM update_install WHERE id=1 AND ${OPERATOR_SQL}`).bind(user.id, session.id).first();
   return allowed ? { actor: user.id, session: session.id } : null;
-}
-
-async function dispatch({ env }: Access, jobId: string) {
-  let rejected: boolean;
-  try {
-    const res = await fetch(`https://api.github.com/repos/${env.UPDATE_REPOSITORY}/actions/workflows/tasklog-update.yml/dispatches`, {
-      method: 'POST',
-      redirect: 'error',
-      signal: AbortSignal.timeout(10000),
-      headers: {
-        'User-Agent': 'Tasklog',
-        Authorization: `Bearer ${env.UPDATE_DISPATCH_TOKEN}`,
-        Accept: 'application/vnd.github+json',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ ref: 'main', inputs: { job_id: jobId } }),
-    });
-    if (res.ok) return;
-    rejected = res.status >= 400 && res.status < 500 && res.status !== 408;
-  } catch (err) {
-    console.warn('Update dispatch status unknown', jobId, err instanceof Error ? err.name : 'network');
-    // The workflow may already have started. Preserve the lock until the runner or operator reconciles it.
-    rejected = false;
-  }
-  await env.DB.prepare("UPDATE update_jobs SET status=?, reason='dispatch',updated_at=unixepoch() WHERE id=? AND status='queued'")
-    .bind(rejected ? 'failed' : 'unknown', jobId)
-    .run();
 }
 
 export async function updates(ctx: ApiContext, action: 'status' | 'notice' | 'apply'): Promise<Response> {
@@ -88,7 +59,16 @@ export async function updates(ctx: ApiContext, action: 'status' | 'notice' | 'ap
       candidate: blocked ? null : candidate,
       history: history.results,
       checkedAt: row?.checked_at,
-      reason: !matches ? 'install' : (row.reason ?? (!row.fresh ? 'expired' : row.tried && !row.busy ? 'blocked' : null)),
+      reason: !matches
+        ? 'install'
+        : (row.reason ??
+          (!row.last_seen || row.last_seen < Date.now() / 1000 - 300
+            ? 'offline'
+            : !row.fresh
+              ? 'expired'
+              : row.tried && !row.busy
+                ? 'blocked'
+                : null)),
     });
   if (request.headers.get('Origin') !== ctx.url.origin) return error('同じサイトから操作してください', 403, 'FORBIDDEN');
   const body = await parseBody(request);
@@ -140,6 +120,5 @@ export async function updates(ctx: ApiContext, action: 'status' | 'notice' | 'ap
     details: { jobId: id },
     request,
   });
-  await dispatch(ctx, id);
   return json({ jobId: id }, 202);
 }

@@ -1,55 +1,43 @@
-# バージョン表示とワンクリック更新
+# サイドバーからのワンクリック更新
 
-プロジェクトのサイドバー下部で稼働版を、右上のユーザーメニューで開いている画面の版を確認できます。「コピー」で両方の版、ビルド ID、配布種別をコピーできます。更新後も作業中のタブはそのままです。入力を保存してから再読み込みしてください。
+プロジェクトのサイドバー下部には稼働中の版が表示されます。右上のユーザーメニューには今開いている画面の版が表示され、「コピー」で両方の版、ビルド ID、配布種別をコピーできます。
 
-ワンクリック更新は任意です。初期状態では配布元を自動照会しません。接続した場合も配備の開始には登録したスペース管理者のクリックが必要です。案内は管理者ごとに各版につき一度だけです。×で閉じたら、版番号かユーザーメニューから **組織設定 → バージョンと更新** を開いてください。全プロジェクトが対象です。
+ワンクリック更新は任意です。標準の手動更新も引き続き使えます。設定しない限り更新用の外部照会は行いません。利用者の GitHub アカウント、リポジトリ、CI の設定は不要です。
 
-## 対象となる版
+## 初回に設定する
 
-- 公式の npm 配布物から稼働させた単一の Worker と、同じメジャー・マイナーの新しい安定版が対象です。リリース担当者が旧画面からの保存とデータ形式の互換性を確認し、リポジトリ変数 `TASKLOG_PATCH_RANGE` に更新元と更新先を `3.2.0..3.2.1` の形式で指定した組み合わせだけを許可します。指定はリリースの前に行います。
-- 公式の [Release ワークフロー](../.github/workflows/release.yml) は npm 公開を有効にしたとき、公開済みファイルと手元のアーカイブを照合し、証明付きの `update.json` を公開します。更新元にもこのファイルが必要です。機能の初回導入、DB 変更を伴う版、独自ビルド、fork は [手動更新](../README.md#新しい版への更新) を使ってください。
-- 確認では GitHub の直近 100 件の正式リリースから同じ系列の最新パッチを選びます。証明・タグ・ビルド・npm の SHA-512・移行 SQL・実 DB の適用記録・既存リソースを照合します。自動経路では Worker の新規作成、DB 移行、手元の CLI や MCP の更新は行いません。
+1. 署名付き更新に対応した公式 npm 版を使い、`npx tasklog-cli@latest deploy` で本体を配備します。初回は表示された URL を開き、すぐに管理者を登録します。
+2. CLI が「ワンクリック更新を有効にしますか？」と聞いたら `y` を選びます。既存環境なら、稼働中と同じ公式版の `npx tasklog-cli@<版> update --name <本体のWorker名>` で更新設定だけを追加できます。署名情報がない旧版からの初回アップグレードには通常の `deploy` が必要です。
+3. 必要に応じて公開 URL、Cloudflare のアカウント ID と、更新を任せるスペース管理者のログイン用ユーザー ID を入力します。URL は末尾にスラッシュのない HTTPS オリジンです。
+4. Cloudflare で[個別の Worker に限定した API トークン](https://developers.cloudflare.com/workers/authorization/workers/)を作ります。対象は **Tasklog 本体の Worker だけ**、ロールは **Editor** です。CLI の非表示入力にこのトークンを渡します。初回の配備に使ったアカウント全体のトークンは使わないでください。
 
-## 運用者の初期設定
+CLI は本体のビルド ID、稼働中の版、D1・R2、管理者を照合してから、同じアカウントに `<本体名>-updates` を配備します。更新専用 Worker は公開 URL を持たず、本体と同じ D1 を使います。専用トークンはこの Worker のシークレットに保存します。CLI は一時ファイルを所有者だけが読み書きできる状態で作り、設定後に削除します。トークンを変更するときも `update` を使います。
 
-先に検証環境で一連の操作を確認してください。1 環境ごとに専用の非公開 GitHub リポジトリを作ります。環境の所有者だけに書き込みを許可し、同じ Worker を配備する別の自動処理は停止します。セルフホスト環境の登録先は自分の D1 と運用リポジトリです。
+- 非対話実行は `deploy --updates --yes` または `update --yes` に `CLOUDFLARE_ACCOUNT_ID`、`TASKLOG_ORIGIN`、`TASKLOG_UPDATE_OPERATOR`、`TASKLOG_UPDATE_TOKEN` を環境変数で渡します。`deploy --yes` だけでは有効にしません。
+- 本体の Worker 名は 55 文字以内です。追加の Worker と毎分の Cron Trigger が 1 つ必要です。配布物の検証と送信には CPU 時間を使います。[Workers の実行上限](https://developers.cloudflare.com/workers/platform/limits/) を確認し、事前に検証環境で試してください。特に Free プランの Cron は CPU 時間が短いため、上限に収まらない場合は手動で更新してください。
+- 複数の管理者を許可するときは対象 D1 の `users.id` を確認し、`INSERT OR IGNORE INTO update_operators(user_id) VALUES (<内部ID>)` を実行します。権限の取り消しは `DELETE FROM update_operators WHERE user_id = <内部ID>` です。管理者ロールだけでは更新できません。
+- 無効にするときは処理中の更新がないことを確認し、更新専用 Worker の Cron を停止して専用トークンを失効させ、対象 D1 の `update_install` と `update_operators` の登録を解除します。履歴は `update_jobs` に残ります。
 
-1. 更新機能を含む公式版を通常の手順で配備します。D1 に `0017_app_updates.sql` が適用されていることを確認します。
-2. 専用リポジトリの main に [テンプレート](./tasklog-update.yml) を `.github/workflows/tasklog-update.yml` として置きます。次の値を Actions に設定します。
+## 更新する
 
-| 種別     | 名前                                     | 値                                                                            |
-| -------- | ---------------------------------------- | ----------------------------------------------------------------------------- |
-| Secret   | `CLOUDFLARE_API_TOKEN`                   | 対象アカウントの Workers Scripts と D1 を更新できる運用者用トークン           |
-| Variable | `CLOUDFLARE_ACCOUNT_ID`                  | 対象アカウントの ID                                                           |
-| Variable | `TASKLOG_WORKER` / `TASKLOG_ORIGIN`      | Worker 名と、末尾にスラッシュのない HTTPS オリジン                            |
-| Variable | `TASKLOG_DATABASE_ID` / `TASKLOG_BUCKET` | DB の ID と STORAGE のバケット名                                              |
-| Variable | `TASKLOG_JURISDICTION`                   | R2 バケットの jurisdiction。未指定なら空欄                                    |
-| Variable | `UPDATER_VERSION` / `UPDATER_INTEGRITY`  | 運用者が選んだ固定版の番号（v なし）と検証済みの `update.json` の `integrity` |
+更新専用 Worker は毎分、D1 の実行申請を確認します。初回と以後 24 時間ごとに npm の公開版一覧と公式 GitHub Releases の署名付き配布物を確認します。配布元に送るリクエストにアカウント ID、公開 URL、ユーザー情報、課題の内容は含めません。
 
-更新ツールはこの 2 変数で固定されます。公式のタグのコミットを照合し、次のように[証明を検証](https://cli.github.com/manual/gh_attestation_verify)してから値を登録します。
+対象は互換性を確認した同じメジャー・マイナーの安定版パッチです。署名や移行 SQL が一致しない版、独自ビルド、fork、分割配信、追加バインディングのある構成などは、[手動更新](../README.md#新しい版への更新) を使ってください。CLI、MCP、更新専用 Worker 自身は自動更新しません。
 
-```sh
-repo=natsumeaurlia/Tasklog
-tag="v$UPDATER_VERSION"
-gh release download "$tag" --repo "$repo" --pattern update.json
-gh attestation verify update.json --repo "$repo" \
-  --signer-workflow "$repo/.github/workflows/release.yml" \
-  --source-ref refs/heads/main --source-digest "$(gh api "repos/$repo/commits/$tag" --jq .sha)"
-```
+サイドバーの「↑ v… に更新」を押すと全プロジェクトが対象になります。確認ダイアログはありません。折りたたみ中の矢印は展開専用です。各管理者への案内は版ごとに一度で、×で閉じても版番号かユーザーメニューの **組織設定 → バージョンと更新** から実行できます。
 
-3. Worker の変数 `UPDATE_REPOSITORY` に専用リポジトリの `owner/name` を、シークレット `UPDATE_DISPATCH_TOKEN` にそのリポジトリだけを対象とする [Actions 書き込み権限](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event) のトークンを設定します。通常の GitHub 連携用トークンとは別にします。Cloudflare の配備用トークンは CI だけが保持します。
-4. 変数設定後、Cloudflare で 100% 配信中の Worker バージョン ID、実 URL の `/api/health` の `build.buildId` と `distribution: official`、対象管理者の内部 ID を確認します。次の例の値を差し替え、対象 D1 に登録します。
+クリックで D1 に申請が記録され、通常は次の毎分の実行で処理を始めます。開始後は画面を閉じても進みます。チェックから 36 時間、申請から 30 分が期限です。開始時と配信切替直前にも申請者の権限、ログインセッション、配備先を確認します。更新中にログアウトすると切替前の処理は中止します。開いている画面は強制リロードしません。入力内容を保存してから再読み込みしてください。
 
-```sql
-SELECT id, user_id FROM users WHERE role='admin' AND status='active';
-INSERT INTO update_install (id,worker_version,build_id) VALUES (1,'<worker-version-id>','<build-id>');
-INSERT INTO update_operators (user_id) VALUES (<admin-id>);
-```
+## 失敗したとき
 
-5. 専用リポジトリで `job_id` を空欄にして手動実行します。以後は 1 日 1 回、自動で確認します。`--check` は候補と確認結果だけを D1 に記録します。候補の期限は 36 時間です。権限を取り消す場合は `DELETE FROM update_operators WHERE user_id = <admin-id>` を実行します。
+新しい版をアップロードし、配備先が変わっていないことを確認してから配信を切り替えます。配信先、ヘルスチェック、DB 読み取り、HTML、JS を最大 3 回確認します。3 回とも異常を確認でき、移行履歴が一致し、自分が切り替えた版だけが稼働している場合に限り、元の Worker に一度戻して再確認します。DB や R2 は復元しません。
 
-## 失敗時の確認
+通信断、処理の中断、復旧未確認などで「確認中」になったら、次の更新は保留します。Cloudflare の配信履歴、更新専用 Worker のログ、D1 の `update_jobs` の `source_worker`、`target_worker` と実 URL を照合してください。実行が終了し、稼働版と動作が確認できた場合に限り、運用者が該当 ID の状態を修正します。切替前なら `failed`、復旧済みなら `restored`、対象版が正常に動作していれば `done` です。`done` にすると登録版も更新されます。失敗した同一候補は自動で再配備しません。
 
-実行申請は 30 分間有効です。受付時、CI 開始時、配信切替直前にログインセッションと権限を確認します。起動要求がタイムアウトした場合も同じ申請を二重配備しません。CI は切替後、配信先、ヘルスチェック、DB 読み取り、HTML と JS を最大 3 回確認します。新しい版だけが稼働し、3 回とも異常を確認でき、移行履歴も変わっていない場合だけ直前の Worker に一度戻して確認します。D1 と R2 は復元しません。
+## 公式リリースの担当者向け
 
-「確認中」や長時間変化のない処理は再実行せず、専用リポジトリの実行履歴と D1 の `update_jobs`（`run_id`、`source_worker`、`target_worker`、`status`）、実際の配信先を照合します。未完了の申請がある間は次の更新を止めます。実行が終了し、実際の版と動作を確認できた場合に限り、該当 ID の行を運用者が修正します。切替前なら `failed`、元に戻した場合は `restored`、対象版が正常に動作している場合のみ `done` とします。`done` への変更時に登録版も更新されます。失敗した同一候補は再配備できません。手動で版を変えた場合は、未完了の申請がないことを確認してから登録版とビルド ID を更新し、候補をクリアして再確認します。
+[リリース処理](../.github/workflows/release.yml) で npm 公開を有効にし、公式リポジトリの Actions シークレット `TASKLOG_UPDATE_SIGNING_KEY` に Ed25519 秘密鍵（PKCS#8 DER の Base64）を登録します。この鍵はリリース間で維持します。秘密鍵がない場合は手動更新向けの通常版を公開します。秘密鍵を利用者の Worker に配備する必要はありません。
+
+旧画面からの保存、データ形式、運用設定の互換性を確認したら、リリース前にリポジトリ変数 `TASKLOG_PATCH_RANGE` を `3.2.0..3.2.1` のように指定します。一致する更新元と更新先だけを許可します。指定がなければその版へのワンクリック更新は無効です。
+
+更新用の公開鍵は公式 CLI に同梱します。リリース時にサーバーと静的ファイルを `tasklog-worker.json` にまとめ、SHA-256、対象コミット、移行 SQL のハッシュ、ビルド ID、許可した更新元を含む `update.json` に署名します。証明と配布物を公開し、npm に版が出てから利用者の更新候補になります。鍵を変更した場合は新しい鍵を含む公式 CLI で再設定してください。

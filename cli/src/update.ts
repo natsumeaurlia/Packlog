@@ -1,260 +1,115 @@
-import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
-import { isPatch, type BUILD } from '../../spec/build.ts';
-import { FRESH_SQL, OPERATOR_SQL, RUNNING_SQL, type Installation, type UpdateJob } from '../../spec/updates.ts';
-import { patchWorker } from './deploy.ts';
+import { UsageError } from '../../spec/client.ts';
+import { RUNNING_SQL } from '../../spec/updates.ts';
+import { VERSION } from '../../spec/version.ts';
+import { cloudflare } from '../../updater/cloudflare.ts';
+import type { Installer, Target } from '../../updater/types.ts';
 import type { Io } from './io.ts';
-import { manifest, newestPatch, unpack, type Release } from './release.ts';
 
-interface Job extends UpdateJob {
-  candidate_id: string;
-  actor: number;
-  session_id: number;
-  source_worker: string;
-  source_build: string;
-  target_build: string;
-  integrity: string;
+export const UPDATER_TAG = 'tasklog-updater';
+export const UPDATE_HELP = [
+  '登録済みの Tasklog に更新専用 Worker を接続します。Tasklog 本体は配備しません。',
+  '使い方: tasklog update [--name <Worker 名>] [--yes]',
+  '稼働中の版と同じ公式 CLI を使ってください。配備先、許可する管理者、専用トークンを順に確認します。',
+  '非対話実行では CLOUDFLARE_ACCOUNT_ID、TASKLOG_ORIGIN、TASKLOG_UPDATE_OPERATOR、TASKLOG_UPDATE_TOKEN を設定してください。',
+].join('\n');
+
+export function updaterAvailable(server: string) {
+  return existsSync(path.join(server, '../updater.json')) && existsSync(path.join(server, '../updater.mjs'));
 }
 
-function config(io: Io) {
-  function required(key: string) {
-    const value = io.env[key];
-    if (!value) throw new Error('設定不足 ' + key);
+interface Installation {
+  io: Io;
+  server: string;
+  name: string;
+  dir: string;
+  versionId: string;
+  databaseId: string;
+  bucketName: string;
+  jurisdiction?: string;
+  url?: string;
+  interactive: boolean;
+  sql: (statement: string) => Record<string, unknown>[];
+  install: (name: string, config: string, secrets: string) => void;
+}
+export async function setupUpdates(install: Installation) {
+  const { server, name, dir, io, versionId, databaseId, bucketName, jurisdiction, sql } = install;
+  if (!updaterAvailable(server)) throw new UsageError('署名付き更新に対応した公式 npm 配布版が必要です');
+  if (name.length > 55) throw new UsageError('更新専用 Worker を作るには本体の名前を55文字以内にしてください');
+  const installer: Installer = JSON.parse(readFileSync(path.join(server, '../updater.json'), 'utf8'));
+  if (installer.version !== VERSION || !installer.publicKey || !installer.buildId) throw new UsageError('更新用の配布情報を確認できません');
+  async function input(key: string, label: string, hidden = false) {
+    const value = io.env[key] || (install.interactive ? (await io.ask(label + ' ', hidden)).trim() : '');
+    if (!value) throw new UsageError(key + ' を設定してください');
     return value;
   }
-  const origin = required('TASKLOG_ORIGIN');
-  const name = required('TASKLOG_WORKER');
-  if (!origin.startsWith('https://') || new URL(origin).origin !== origin || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name))
-    throw new Error('配備先を確認してください');
-  const resources = {
-    databaseId: required('TASKLOG_DATABASE_ID'),
-    bucketName: required('TASKLOG_BUCKET'),
-    jurisdiction: io.env.TASKLOG_JURISDICTION || undefined,
-  };
-  const account = required('CLOUDFLARE_ACCOUNT_ID');
-  const token = required('CLOUDFLARE_API_TOKEN');
-  const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}/d1/database/${encodeURIComponent(resources.databaseId)}/query`;
-  async function query<T>(sql: string, ...params: (string | number)[]): Promise<T[]> {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-      redirect: 'error',
-      signal: AbortSignal.timeout(20000),
-      body: JSON.stringify({ sql, params }),
-    });
-    if (!response.ok) throw new Error('D1 の照会に失敗しました');
-    const data = await response.json<{ success: boolean; result: { success: boolean; results: T[] }[] }>();
-    if (!data.success || !data.result[0]?.success || !Array.isArray(data.result[0].results)) throw new Error('D1 の結果を確認できません');
-    return data.result[0].results;
-  }
-  return { name, origin, resources, query, runId: required('GITHUB_RUN_ID') };
-}
-type Target = ReturnType<typeof config>;
-const fetchLive = (origin: string, route: string) =>
-  fetch(origin + route, { redirect: 'error', headers: { 'Cache-Control': 'no-cache' }, signal: AbortSignal.timeout(10000) });
-async function liveBuild(origin: string) {
-  const response = await fetchLive(origin, '/api/health');
-  if (!response.ok) return null;
-  const { build, status, service } = await response.json<{ build?: typeof BUILD; status: string; service: string }>();
-  return status === 'ok' && service === 'tasklog' && build?.distribution === 'official' ? build : null;
-}
-async function healthy(origin: string, release: Release) {
-  const build = await liveBuild(origin);
-  if (build?.buildId !== release.buildId || build.version !== release.version) return false;
-  const bootstrap = await fetchLive(origin, '/api/bootstrap');
-  if (!bootstrap.ok || (await bootstrap.json<{ build?: typeof BUILD }>()).build?.buildId !== release.buildId) return false;
-  const page = await fetchLive(origin, '/');
-  const html = await page.text();
-  const js = html.match(/<script [^>]*src="(\/assets\/[\w.-]+\.js)"/)?.[1];
-  if (!page.ok || !js || !html.includes(`name="tasklog-build" content="${release.buildId}"`)) return false;
-  const asset = await fetchLive(origin, js);
-  return asset.ok && !!asset.headers.get('content-type')?.includes('javascript') && (await asset.text()).includes(release.buildId);
-}
-
-async function verify(io: Io, worker: ReturnType<typeof patchWorker>, origin: string, version: string, release: Release) {
-  let confirmedFailures = 0;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (attempt) await io.sleep(10000);
-    try {
-      if (worker.current() !== version) continue;
-      if (await healthy(origin, release)) return true;
-      confirmedFailures++;
-    } catch (err) {
-      io.err(`稼働確認を再試行します（${err instanceof Error ? err.name : '通信エラー'}）`);
-      // Unreachable is inconclusive: a timeout alone never authorizes rollback.
-      continue;
-    }
-  }
-  if (confirmedFailures !== 3) throw new Error('稼働状況が不明です');
-  return false;
-}
-
-const idle = `NOT EXISTS (SELECT 1 FROM update_jobs WHERE ${RUNNING_SQL})`;
-const eligible = `created_at BETWEEN unixepoch()-1800 AND unixepoch() AND EXISTS (
-    SELECT 1 FROM update_install i WHERE i.id=1 AND ${FRESH_SQL}
-    AND i.worker_version=source_worker AND i.build_id=source_build AND i.candidate_id=update_jobs.candidate_id
-    AND i.target_version=update_jobs.target_version AND i.target_build=update_jobs.target_build AND i.integrity=update_jobs.integrity)`;
-async function claim({ query, runId }: Target, id: string) {
-  const pending = "(status='queued' OR (status='unknown' AND reason='dispatch')) AND run_id IS NULL";
-  const job = (await query<Job>(`SELECT * FROM update_jobs WHERE id=? AND ${pending}`, id)).at(0);
-  if (!job) return null;
-  const claimed = (
-    await query<Job>(
-      `UPDATE update_jobs SET run_id=?,status='checking',reason=NULL,updated_at=unixepoch()
-    WHERE id=? AND ${pending} AND ${eligible} AND ${OPERATOR_SQL} RETURNING *`,
-      runId,
-      id,
-      job.actor,
-      job.session_id
-    )
-  ).at(0);
-  if (!claimed)
-    await query(`UPDATE update_jobs SET status='failed',reason='permission',updated_at=unixepoch() WHERE id=? AND ${pending}`, id);
-  return claimed;
-}
-async function checkMigrations({ query }: Target, names: string[]) {
-  const applied = await query<{ name: string }>('SELECT name FROM d1_migrations ORDER BY name');
-  if (
-    !isDeepStrictEqual(
-      applied.map((row) => row.name),
-      names
-    )
-  )
-    throw new Error('移行履歴が一致しません');
-}
-async function record(target: Target, source: Installation, reason: string | null, release?: Release) {
-  const candidate = release
-    ? createHash('sha256')
-        .update(JSON.stringify([source.worker_version, source.build_id, release.version, release.buildId, release.integrity]))
-        .digest('hex')
-    : null;
-  const set =
-    release && candidate
-      ? 'candidate_id=?,target_version=?,target_build=?,integrity=?,reason=NULL'
-      : "candidate_id=NULL,target_version=NULL,target_build=NULL,integrity=NULL,reason=NULLIF(?,'')";
-  const values = release && candidate ? [candidate, release.version, release.buildId, release.integrity] : [reason ?? ''];
-  await target.query(
-    `UPDATE update_install SET ${set},checked_at=unixepoch()
-    WHERE id=1 AND worker_version=? AND build_id=? AND ${idle}`,
-    ...values,
-    source.worker_version,
-    source.build_id
+  const origin = io.env.TASKLOG_ORIGIN || install.url || (await input('TASKLOG_ORIGIN', 'Tasklog の公開 URL（https://...）'));
+  if (!origin.startsWith('https://') || new URL(origin).origin !== origin)
+    throw new UsageError('末尾に / のない HTTPS オリジンを指定してください');
+  const account = await input('CLOUDFLARE_ACCOUNT_ID', 'Cloudflare のアカウント ID');
+  const operator = await input('TASKLOG_UPDATE_OPERATOR', '管理者を登録してから、更新を許可する管理者のユーザー ID を入力してください。');
+  if (!/^[\w.-]+$/.test(operator)) throw new UsageError('ユーザー ID を確認してください');
+  const actor = sql(`SELECT id FROM users WHERE user_id='${operator}' AND role='admin' AND status='active'`).at(0)?.id;
+  if (typeof actor !== 'number' || !Number.isSafeInteger(actor)) throw new UsageError('有効なスペース管理者を指定してください');
+  if (sql(`SELECT id FROM update_jobs WHERE ${RUNNING_SQL} LIMIT 1`).length) throw new UsageError('前の更新の結果を確認してください');
+  const health = await fetch(origin + '/api/health', { redirect: 'error', signal: AbortSignal.timeout(15000) });
+  if (!health.ok) throw new UsageError('稼働状態を確認できません');
+  const { build } = await health.json<{ build?: { distribution: string; buildId: string; version: string } }>();
+  if (build?.distribution !== 'official' || build.version !== VERSION || build.buildId !== installer.buildId)
+    throw new UsageError('本体と同じビルドの公式 CLI を使ってください');
+  if (install.interactive && !io.env.TASKLOG_UPDATE_TOKEN)
+    io.out('Cloudflare で更新専用トークンを作成してください。手順 https://developers.cloudflare.com/workers/authorization/workers/');
+  const token = await input(
+    'TASKLOG_UPDATE_TOKEN',
+    `Cloudflare で「${name}」だけに Editor を付与した更新専用 API トークン（非表示）`,
+    true
   );
-}
-
-async function run(io: Io, dir: string, target: Target, id: string | undefined) {
-  const { query, origin, resources, name, runId } = target;
-  const job = id ? await claim(target, id) : null;
-  if (id && !job) return 1;
-  const source = (await query<Installation>('SELECT * FROM update_install WHERE id=1')).at(0);
-  if (!source) throw new Error('対象が未登録です');
-  let switching = false;
-  let reason = 'check';
-  const finish = async (status: UpdateJob['status'], detail = '') => {
-    const rows = await query(
-      `UPDATE update_jobs SET status=?,reason=NULLIF(?,''),updated_at=unixepoch()
-      WHERE id=? AND run_id=? AND status IN ('checking','switching','verifying') RETURNING id`,
-      status,
-      detail,
-      id!,
-      runId
-    );
-    if (!rows.length) throw new Error('実行記録を保存できません');
+  if (token === io.env.CLOUDFLARE_API_TOKEN) throw new UsageError('配備用と異なる専用トークンを作成してください');
+  const target: Target = {
+    name,
+    origin,
+    account,
+    database: databaseId,
+    bucket: bucketName,
+    jurisdiction,
+    runnerId: crypto.randomUUID(),
+    installer,
   };
+  await cloudflare(target, token).check(versionId);
+  const updater = name + '-updates';
+  const config = path.join(dir, 'updater.json');
+  writeFileSync(
+    config,
+    JSON.stringify({
+      name: updater,
+      account_id: account,
+      main: path.join(server, '../updater.mjs'),
+      no_bundle: true,
+      compatibility_date: '2026-03-27',
+      workers_dev: false,
+      preview_urls: false,
+      triggers: { crons: ['* * * * *'] },
+      vars: { TARGET: target },
+      d1_databases: [{ binding: 'DB', database_id: databaseId }],
+    })
+  );
+  const secrets = path.join(dir, 'updater-secrets.json');
   try {
-    const live = await liveBuild(origin);
-    if (!live || source.build_id !== live.buildId) throw new Error('稼働版が一致しません');
-    const before = manifest(io, dir, live.version);
-    if (before.buildId !== live.buildId) throw new Error('公式ビルドと一致しません');
-    const version = job?.target_version ?? newestPatch(io, live.version);
-    if (!version) {
-      await record(target, source, null);
-      io.out('新しいパッチはありません');
-      return 0;
-    }
-    if (!isPatch(live.version, version)) throw new Error('更新先の版が正しくありません');
-    const release = manifest(io, dir, version);
-    if (release.from !== live.version || before.migrations !== release.migrations) {
-      if (job) throw new Error('手動更新が必要です');
-      await record(target, source, 'manual');
-      io.out('手動更新が必要です');
-      return 0;
-    }
-    if (
-      job &&
-      (job.integrity !== release.integrity ||
-        job.target_build !== release.buildId ||
-        job.source_worker !== source.worker_version ||
-        job.source_build !== source.build_id)
-    )
-      throw new Error('更新候補が一致しません');
-    const { server, names } = await unpack(io, dir, release);
-    const worker = patchWorker(io, dir, server, name, resources);
-    worker.check(source.worker_version);
-    await checkMigrations(target, names);
-    if (!(await healthy(origin, before))) throw new Error('配備先の動作を確認できません');
-    if (!job) {
-      await record(target, source, null, release);
-      io.out(`v${version} を確認しました`);
-      return 0;
-    }
-    const uploaded = worker.upload();
-    worker.check(source.worker_version);
-    await checkMigrations(target, names);
-    reason = 'permission';
-    const ready = await query(
-      `UPDATE update_jobs SET status='switching',target_worker=?,updated_at=unixepoch()
-      WHERE id=? AND run_id=? AND status='checking' AND ${eligible} AND ${OPERATOR_SQL} RETURNING id`,
-      uploaded,
-      job.id,
-      runId,
-      job.actor,
-      job.session_id
-    );
-    if (!ready.length) throw new Error('切り替えできません');
-    switching = true;
-    reason = 'verify';
-    worker.switchTo(uploaded);
-    await finish('verifying');
-    if (await verify(io, worker, origin, uploaded, release)) {
-      await finish('done');
-      io.out(`v${version} に更新しました`);
-      return 0;
-    }
-    await checkMigrations(target, names);
-    worker.check(uploaded);
-    worker.switchTo(source.worker_version);
-    if (!(await verify(io, worker, origin, source.worker_version, before))) throw new Error('復旧を確認できません');
-    await finish('restored', reason);
-    io.err('元の版に復旧しました');
-    return 1;
-  } catch (err) {
-    if (job) await finish(switching ? 'unknown' : 'failed', reason);
-    else await record(target, source, 'check');
-    throw err;
-  }
-}
-
-export async function updateCommand(args: readonly string[], io: Io) {
-  const usage = 'tasklog update --check | tasklog update --job <job-id>';
-  if (args[0] === '--help') {
-    io.out(usage);
-    return 0;
-  }
-  if (!(args.length === 1 && args[0] === '--check') && !(args.length === 2 && args[0] === '--job' && /^[a-f0-9-]{36}$/.test(args[1]))) {
-    io.err(usage);
-    return 2;
-  }
-  const dir = mkdtempSync(path.join(tmpdir(), 'tasklog-update-'));
-  try {
-    return await run(io, dir, config(io), args[1]);
-  } catch (err) {
-    io.err('更新を停止しました。' + (err instanceof Error ? err.message : '設定と稼働状況を確認してください'));
-    return 1;
+    writeFileSync(secrets, JSON.stringify({ UPDATE_TOKEN: token }), { mode: 0o600, flag: 'wx' });
+    install.install(updater, config, secrets);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(secrets, { force: true });
   }
+  const quote = (value: string) => "'" + value.replaceAll("'", "''") + "'";
+  const enrolled = sql(`INSERT INTO update_install(id,runner_id,worker_version,build_id)
+    SELECT 1,${quote(target.runnerId)},${quote(versionId)},${quote(build.buildId)}
+    WHERE NOT EXISTS (SELECT 1 FROM update_jobs WHERE ${RUNNING_SQL})
+    ON CONFLICT(id) DO UPDATE SET runner_id=excluded.runner_id,worker_version=excluded.worker_version,build_id=excluded.build_id,
+      candidate_id=NULL,target_version=NULL,target_build=NULL,integrity=NULL,checked_at=NULL,reason=NULL,last_seen=NULL RETURNING id`);
+  if (enrolled.length !== 1) throw new UsageError('実行中の更新を確認してください');
+  sql(`INSERT OR IGNORE INTO update_operators(user_id) SELECT id FROM users WHERE id=${actor} AND role='admin' AND status='active'`);
+  if (!sql(`SELECT user_id FROM update_operators WHERE user_id=${actor}`).length)
+    throw new UsageError('更新担当者の登録を確認できませんでした');
+  io.out(`更新専用 Worker「${updater}」を設定しました。次の定期実行で更新を確認します。`);
 }

@@ -21,10 +21,15 @@ it('only claims an expanded operator notice, dismisses it and applies once from 
   const calls: string[] = [];
   let seen = false;
   let applied = false;
+  let releaseNotice!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    releaseNotice = resolve;
+  });
   globalThis.fetch = (async (url: string) => {
     calls.push(url);
     if (url.endsWith('/notice')) {
       seen = true;
+      await pending;
       return Response.json({ candidate: { id: 'patch' } });
     }
     if (url.endsWith('/apply')) {
@@ -52,7 +57,14 @@ it('only claims an expanded operator notice, dismisses it and applies once from 
     root.parentElement!.classList.remove('collapsed');
     showUpdates(root);
     await tick();
+    // Navigate while D1 has recorded the claim but its response has not arrived yet.
+    assert.equal(seen, true);
+    showUpdates(root);
+    await tick();
+    releaseNotice();
+    await tick();
     assert.equal(root.querySelector('.update-patch')?.getAttribute('aria-label'), 'Tasklog 全体を v3.1.1 に更新');
+    assert.ok(root.querySelector('.update-expand'));
     root.querySelector('.update-dismiss')!.click();
     showUpdates(root);
     await tick();

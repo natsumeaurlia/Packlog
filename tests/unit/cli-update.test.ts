@@ -1,218 +1,337 @@
 import { afterEach, describe, it } from 'bun:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { terminalIo } from '../../cli/src/terminal.ts';
 import type { Io } from '../../cli/src/io.ts';
-import { integrity, migrationDigest } from '../../cli/src/release.ts';
-import { updateCommand } from '../../cli/src/update.ts';
+import { main } from '../../cli/src/main.ts';
+import { terminalIo } from '../../cli/src/terminal.ts';
+import * as apply from '../../routes/api/org/updates/apply.ts';
+import * as status from '../../routes/api/org/updates/index.ts';
+import { BUILD } from '../../spec/build.ts';
+import { VERSION } from '../../spec/version.ts';
+import { digest } from '../../updater/releases.ts';
+import type { UpdaterEnv, Installer, Target } from '../../updater/types.ts';
+import { tick } from '../../updater/worker.ts';
 import { seededEnv, sessionCookieFor, userIdOf } from '../helpers/org.ts';
-
+import { createRouteApp } from '../helpers/route-app.ts';
 const originalFetch = globalThis.fetch;
+const originalBuild = { ...BUILD };
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  Object.assign(BUILD, originalBuild);
 });
 const before = { version: '3.1.1', buildId: crypto.randomUUID(), distribution: 'official' };
 const after = { version: '3.1.10', buildId: crypto.randomUUID(), distribution: 'official' };
 const html = (build: typeof before) =>
   `<meta name="tasklog-build" content="${build.buildId}"><script type="module" src="/assets/index.js"></script>`;
-const commit = 'a'.repeat(40);
-
-function pack() {
-  const dir = mkdtempSync(path.join(tmpdir(), 'tasklog-test-'));
-  try {
-    const server = path.join(dir, 'package/dist/server');
-    for (const sub of ['migrations', 'ssr', 'client']) mkdirSync(path.join(server, sub), { recursive: true });
-    writeFileSync(path.join(server, 'migrations/one.sql'), 'SELECT 1;');
-    writeFileSync(path.join(server, 'client/index.html'), html(after));
-    writeFileSync(
-      path.join(server, 'ssr/wrangler.json'),
-      JSON.stringify({
-        main: 'index.js',
-        vars: { WORKERS_AI_MODEL: 'model' },
-        d1_databases: [{ binding: 'DB' }],
-        r2_buckets: [{ binding: 'STORAGE' }],
-      })
-    );
-    writeFileSync(path.join(dir, 'package/package.json'), JSON.stringify({ name: 'tasklog-cli', version: after.version }));
-    const bytes = execFileSync('tar', ['-czf', '-', '-C', dir, 'package']);
-    return { bytes, migrations: migrationDigest(path.join(server, 'migrations')).digest };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-const { bytes, migrations } = pack();
-
-type Failure = 'revoked' | 'db' | 'download' | 'drift' | 'proof' | 'cutover' | 'health' | 'timeout' | 'manual' | 'changed';
+const origin = 'https://tasklog.example';
+const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+const installer: Installer = {
+  version: before.version,
+  buildId: before.buildId,
+  names: ['one.sql'],
+  model: 'model',
+  migrations: 'sql',
+  publicKey: publicKey.export({ format: 'der', type: 'spki' }).toString('base64'),
+};
+const target: Target = {
+  account: 'account',
+  name: 'tasklog',
+  origin,
+  runnerId: 'updater',
+  database: 'database',
+  bucket: 'bucket',
+  installer,
+};
+const bindings = [
+  { name: 'DB', type: 'd1', database_id: 'database' },
+  { name: 'STORAGE', type: 'r2_bucket', bucket_name: 'bucket' },
+  { name: 'AI', type: 'ai' },
+  { name: 'ASSETS', type: 'assets' },
+  { name: 'WORKERS_AI_MODEL', type: 'plain_text', text: 'model' },
+  { name: 'CUSTOM', type: 'secret_text' },
+];
+const file = html(after);
+const archive = JSON.stringify({
+  modules: { 'index.js': after.buildId },
+  assets: { '/index.html': { type: 'text/html', data: btoa(file), hash: 'hash', size: file.length } },
+  compatibility_date: '2026-03-27',
+  compatibility_flags: ['nodejs_compat'],
+  routing: { run_worker_first: ['/**'], not_found_handling: 'single-page-application' },
+});
+const answer = (result: unknown) => Response.json({ success: true, result });
+const noop = async () => {};
+type Failure =
+  | 'revoked'
+  | 'db'
+  | 'download'
+  | 'drift'
+  | 'proof'
+  | 'cutover'
+  | 'health'
+  | 'timeout'
+  | 'manual'
+  | 'changed'
+  | 'missingAssets'
+  | 'restore'
+  | 'split';
 async function fixture(failure?: Failure) {
-  const { sqlite } = await seededEnv();
+  const { env, sqlite } = await seededEnv();
   const actor = userIdOf(sqlite, 'admin');
-  sessionCookieFor(sqlite, actor);
+  const headers = { Cookie: sessionCookieFor(sqlite, actor), Origin: origin };
+  const app = createRouteApp(env, { '/api/org/updates': status, '/api/org/updates/apply': apply }, { origin });
+  Object.assign(BUILD, before);
   sqlite.prepare('INSERT INTO update_operators VALUES(?)').run(actor);
-  sqlite.prepare("INSERT INTO update_install(id,worker_version,build_id) VALUES(1,'original',?)").run(before.buildId);
-  sqlite.exec("CREATE TABLE d1_migrations(name TEXT); INSERT INTO d1_migrations VALUES ('one.sql')");
-  if (failure === 'db') sqlite.exec("INSERT INTO d1_migrations VALUES('two.sql')");
+  sqlite.prepare("INSERT INTO update_install(id,runner_id,worker_version,build_id) VALUES(1,'updater','original',?)").run(before.buildId);
+  sqlite.exec("CREATE TABLE d1_migrations(name TEXT); INSERT INTO d1_migrations VALUES('one.sql')");
+  if (failure === 'db') sqlite.exec("INSERT INTO d1_migrations VALUES ('two.sql')");
+  const payload = JSON.stringify({
+    format: 1,
+    ...after,
+    commit: 'a'.repeat(40),
+    migrations: 'sql',
+    model: 'model',
+    from: failure === 'manual' ? null : before.version,
+    integrity: await digest(new TextEncoder().encode(archive)),
+  });
+  const signature = sign(null, Buffer.from(payload), privateKey).toString('base64');
   let current = 'original';
-  const errors: string[] = [];
   const switches: string[] = [];
   let uploads = 0;
-  const passed = (value: unknown = '') => ({ status: 0, stdout: typeof value === 'string' ? value : JSON.stringify(value), stderr: '' });
-  const io: Io = {
-    ...terminalIo(),
-    env: {
-      TASKLOG_WORKER: 'worker',
-      TASKLOG_ORIGIN: 'https://tasklog.example',
-      TASKLOG_DATABASE_ID: 'database',
-      TASKLOG_BUCKET: 'bucket',
-      CLOUDFLARE_ACCOUNT_ID: 'account',
-      CLOUDFLARE_API_TOKEN: 'test',
-      GITHUB_RUN_ID: 'run',
-    },
-    out: () => {},
-    err: (message: string) => errors.push(message),
-    sleep: () => Promise.resolve(),
-    run(program, args, _capture, env) {
-      const command = args.join(' ');
-      if (program === 'gh') {
-        if (args[1] === 'list') return passed('v4.0.0\nv3.1.2\nv3.1.10\nv3.1.11-rc.1');
-        if (args[1] === 'view') return passed(args[2]);
-        if (args[0] === 'api') return passed(commit);
-        if (args[1] === 'download') {
-          const build = args[2] === 'v' + after.version ? after : before;
-          writeFileSync(
-            args.at(-1)!,
-            JSON.stringify({
-              format: 1,
-              ...build,
-              commit,
-              integrity: integrity(bytes),
-              migrations,
-              from: failure === 'manual' ? null : before.version,
-            })
-          );
-          return passed();
-        }
-        if (args[0] === 'attestation' && args.includes(commit)) return failure === 'proof' ? { ...passed(), status: 1 } : passed();
+  let requests = 0;
+  const runner: UpdaterEnv = { DB: env.DB, TARGET: target, UPDATE_TOKEN: 'dedicated' };
+  globalThis.fetch = (async (url: string, options?: RequestInit) => {
+    requests++;
+    assert.notEqual(options?.redirect, 'error', 'workerd only supports manual and follow');
+    const auth = new Headers(options?.headers).get('Authorization');
+    if (url.startsWith('https://api.cloudflare.com/')) {
+      if (url.endsWith('/assets/upload?base64=true')) {
+        assert.equal(auth, 'Bearer session');
+        const form = options?.body as FormData;
+        assert.equal(await (form.get('hash') as Blob).text(), btoa(file));
+        return answer(failure === 'missingAssets' ? {} : { jwt: 'complete' });
       }
-      if (program === 'tar') {
-        execFileSync('tar', args);
-        return passed();
-      }
-      if (program === 'npx') {
-        if (command.includes('deployments status')) return passed({ versions: [{ version_id: current, percentage: 100 }] });
-        if (command.includes('versions view'))
-          return passed({
-            resources: {
-              bindings: [
-                { name: 'DB', type: 'd1', database_id: 'database' },
-                { name: 'STORAGE', type: 'r2_bucket', bucket_name: 'bucket' },
-                { name: 'WORKERS_AI_MODEL', type: 'plain_text', text: failure === 'drift' ? 'different' : 'model' },
-              ],
-            },
-          });
-        if (command.includes('d1 execute'))
-          return passed([
-            { success: true, results: ['d1_migrations', 'wiki_revisions', 'issues', 'space_settings'].map((name) => ({ name })) },
-          ]);
-        if (command.includes('versions upload')) {
-          uploads++;
-          writeFileSync(env!.WRANGLER_OUTPUT_FILE_PATH, JSON.stringify({ type: 'version-upload', version_id: 'uploaded' }));
-          if (failure === 'cutover') sqlite.exec('DELETE FROM sessions');
-          if (failure === 'changed') current = 'other';
-          return passed();
-        }
-        if (command.includes('versions deploy')) {
-          current = args[4].split('@')[0];
+      assert.equal(auth, 'Bearer dedicated');
+      assert.ok(url.startsWith('https://api.cloudflare.com/client/v4/accounts/account/workers/scripts/tasklog/'));
+      if (url.endsWith('/deployments')) {
+        if (options?.method === 'POST') {
+          const { versions } = JSON.parse(String(options.body));
+          assert.equal(versions[0].percentage, 100);
+          current = versions[0].version_id;
           switches.push(current);
-          return passed();
+          return answer({ id: 'deployment' });
         }
+        return answer({ deployments: [{ versions: [{ version_id: current, percentage: failure === 'split' ? 90 : 100 }] }] });
       }
-      throw new Error('Unexpected command ' + program + ' ' + command);
-    },
-  };
-  globalThis.fetch = (async (input: string, init?: RequestInit) => {
-    if (input.startsWith('https://api.cloudflare.com/')) {
-      const { sql, params } = JSON.parse(String(init?.body));
-      const results = sqlite.prepare(sql).all(...params);
-      return Response.json({ success: true, result: [{ success: true, results }] });
+      if (url.includes('/versions/'))
+        return answer({ resources: { bindings: failure === 'drift' ? [...bindings, { name: 'OTHER', type: 'kv_namespace' }] : bindings } });
+      if (url.endsWith('/assets-upload-session')) return answer({ jwt: 'session', buckets: [['hash']] });
+      if (url.endsWith('/versions?bindings_inherit=strict')) {
+        uploads++;
+        const form = options?.body as FormData;
+        const metadata = JSON.parse(String(form.get('metadata')));
+        assert.equal(metadata.assets.jwt, 'complete');
+        assert.ok(metadata.keep_bindings.includes('secret_text'));
+        assert.equal(await (form.get('index.js') as Blob).text(), after.buildId);
+        if (failure === 'cutover') sqlite.exec('DELETE FROM sessions');
+        if (failure === 'changed') current = 'other';
+        return answer({ id: 'uploaded' });
+      }
+      throw new Error('Unexpected API route ' + url);
     }
-    if (input.startsWith('https://registry.npmjs.org/')) return new Response(failure === 'download' ? 'bad' : bytes);
+    assert.equal(auth, null);
+    if (url.startsWith('https://registry.npmjs.org/'))
+      return Response.json({ versions: { '4.0.0': {}, '3.1.2': {}, '3.1.10': {}, '3.1.11-rc.1': {} } });
+    if (url.endsWith('/v3.1.10/update.json')) return Response.json({ payload: failure === 'proof' ? payload + ' ' : payload, signature });
+    if (url.endsWith('/v3.1.10/tasklog-worker.json')) return new Response(failure === 'download' ? 'bad' : archive);
+    assert.ok(url.startsWith(origin + '/'));
     const build = current === 'uploaded' ? after : before;
     if (build === after && failure === 'timeout') throw new Error('timeout');
-    if (build === after && failure === 'health') return new Response(null, { status: 500 });
-    if (input.endsWith('/api/health') || input.endsWith('/api/bootstrap'))
-      return Response.json({ service: 'tasklog', status: 'ok', build });
-    if (input.endsWith('index.js')) return new Response(build.buildId, { headers: { 'Content-Type': 'application/javascript' } });
+    if ((build === after && failure === 'health') || (switches.length > 0 && failure === 'restore'))
+      return new Response(null, { status: 500 });
+    if (url.endsWith('/api/health') || url.endsWith('/api/bootstrap')) return Response.json({ service: 'tasklog', status: 'ok', build });
+    if (url.endsWith('index.js')) return new Response(build.buildId, { headers: { 'Content-Type': 'application/javascript' } });
     return new Response(html(build));
   }) as typeof fetch;
-  const id = crypto.randomUUID();
-  function queue() {
-    sqlite
-      .prepare(
-        `INSERT INTO update_jobs (id,candidate_id,actor,session_id,source_worker,source_build,target_version,target_build,integrity,status)
-      SELECT ?,candidate_id,?,(SELECT id FROM sessions WHERE user_id=?),worker_version,build_id,target_version,target_build,integrity,'queued'
-      FROM update_install`
-      )
-      .run(id, actor, actor);
+  async function approve() {
+    const {
+      data: { candidate },
+    } = await app.request('/api/org/updates', { headers });
+    assert.equal(candidate.version, after.version);
+    const result = await app.request('/api/org/updates/apply', { method: 'POST', headers, body: { candidateId: candidate.id } });
+    assert.equal(result.status, 202);
     if (failure === 'revoked') sqlite.exec('DELETE FROM update_operators');
   }
   return {
-    queue,
+    sqlite,
+    runner,
+    approve,
     switches,
-    errors,
+    requests: () => requests,
     uploads: () => uploads,
-    check: () => updateCommand(['--check'], io),
-    apply: () => updateCommand(['--job', id], io),
+    run: () => tick(runner, noop),
     installed: () => sqlite.prepare('SELECT * FROM update_install').get()!,
     job: () => sqlite.prepare('SELECT * FROM update_jobs').get()!,
   };
 }
-
-describe('operator CI', () => {
-  it('publishes only a verified patch, then applies a queued job exactly once and updates the receipt', async () => {
+describe('Cloudflare update Worker', () => {
+  it('detects a signed patch daily, consumes an app approval exactly once and verifies the result', async () => {
     const f = await fixture();
-    assert.equal(await f.check(), 0, f.errors.join());
-    assert.equal(f.installed().target_version, after.version);
+    await f.run();
+    const count = f.requests();
+    await f.run();
+    assert.equal(f.requests(), count);
     assert.equal(f.uploads(), 0);
-    f.queue();
-    assert.equal(await f.apply(), 0, f.errors.join());
+    await f.approve();
+    await Promise.all([f.run(), f.run()]);
+    assert.equal(f.uploads(), 1);
     assert.equal(f.job().status, 'done');
     assert.equal(f.installed().worker_version, 'uploaded');
     assert.equal(f.installed().candidate_id, null);
-    assert.equal(await f.apply(), 1);
     assert.deepEqual(f.switches, ['uploaded']);
   });
-  it('holds back missing provenance, hash mismatch, migrations, configuration drift and manual releases', async () => {
-    for (const reason of ['db', 'download', 'drift', 'proof', 'manual'] as const) {
-      const f = await fixture(reason);
-      assert.equal(await f.check(), reason === 'manual' ? 0 : 1, reason);
+  it('rejects a bad signature, changed content, incompatible resources, split traffic or migrations', async () => {
+    for (const failure of ['proof', 'download', 'db', 'drift', 'split', 'manual'] as const) {
+      const f = await fixture(failure);
+      if (failure === 'manual') await f.run();
+      else await assert.rejects(f.run());
       assert.equal(f.installed().candidate_id, null);
-      assert.equal(f.installed().reason, reason === 'manual' ? 'manual' : 'check');
+      assert.equal(f.installed().reason, failure === 'manual' ? 'manual' : 'check');
       assert.equal(f.uploads(), 0);
     }
   });
-  it('rechecks authority and the live deployment after upload', async () => {
-    for (const reason of ['revoked', 'cutover', 'changed'] as const) {
-      const f = await fixture(reason);
-      assert.equal(await f.check(), 0, f.errors.join());
-      f.queue();
-      assert.equal(await f.apply(), 1);
+  it('rechecks approvals and current Worker before taking traffic', async () => {
+    for (const failure of ['revoked', 'cutover', 'changed', 'missingAssets'] as const) {
+      const f = await fixture(failure);
+      await f.run();
+      await f.approve();
+      if (failure === 'revoked') await f.run();
+      else await assert.rejects(f.run());
       assert.equal(f.job().status, 'failed');
       assert.deepEqual(f.switches, []);
-      assert.equal(f.uploads(), reason === 'revoked' ? 0 : 1);
+      assert.equal(f.uploads(), failure === 'revoked' || failure === 'missingAssets' ? 0 : 1);
     }
   });
-  it('restores a verified previous version on definite failure and preserves the lock on uncertain status', async () => {
-    for (const reason of ['health', 'timeout'] as const) {
-      const f = await fixture(reason);
-      assert.equal(await f.check(), 0, f.errors.join());
-      f.queue();
-      assert.equal(await f.apply(), 1);
-      assert.equal(f.job().status, reason === 'health' ? 'restored' : 'unknown', f.errors.join());
-      assert.deepEqual(f.switches, reason === 'health' ? ['uploaded', 'original'] : ['uploaded']);
+  it('only restores after confirmed failure and holds on timeout or failed recovery', async () => {
+    for (const failure of ['health', 'timeout', 'restore'] as const) {
+      const f = await fixture(failure);
+      await f.run();
+      await f.approve();
+      if (failure === 'health') await f.run();
+      else await assert.rejects(f.run());
+      assert.equal(f.job().status, failure === 'health' ? 'restored' : 'unknown');
+      await f.run();
+      assert.deepEqual(f.switches, failure === 'timeout' ? ['uploaded'] : ['uploaded', 'original']);
       assert.equal(f.installed().worker_version, 'original');
+    }
+  });
+  it('does not let a replaced runner claim a job and marks interrupted work unknown', async () => {
+    const f = await fixture();
+    await f.run();
+    await f.approve();
+    await tick({ ...f.runner, TARGET: { ...target, runnerId: 'stale' } }, noop);
+    assert.equal(f.job().status, 'queued');
+    f.sqlite.exec("UPDATE update_jobs SET status='switching', updated_at=unixepoch()-1300");
+    await f.run();
+    assert.equal(f.job().status, 'unknown');
+    assert.deepEqual(f.switches, []);
+  });
+});
+
+describe('updater installation', () => {
+  it('sets up a private scheduled Worker in deploy or standalone mode without copying the deploy token', async () => {
+    for (const setupOnly of [false, true]) {
+      const { sqlite } = await seededEnv();
+      const dir = mkdtempSync(path.join(tmpdir(), 'tasklog-install-test-'));
+      const server = path.join(dir, 'server');
+      const write = (file: string, value: unknown) => writeFileSync(path.join(dir, file), JSON.stringify(value));
+      mkdirSync(path.join(server, 'ssr'), { recursive: true });
+      write('server/ssr/wrangler.json', {
+        main: 'index.js',
+        vars: { WORKERS_AI_MODEL: 'model' },
+        assets: { binding: 'ASSETS' },
+        ai: { binding: 'AI' },
+        d1_databases: [{ binding: 'DB' }],
+        r2_buckets: [{ binding: 'STORAGE' }],
+      });
+      write('updater.json', { ...installer, version: VERSION });
+      write('updater.mjs', 'dummy');
+      let exists = setupOnly;
+      let config: Target | undefined;
+      let secrets = '';
+      const outputs: string[] = [];
+      const answerJson = (data: unknown) => ({ status: 0, stdout: JSON.stringify(data), stderr: '' });
+      const io: Io = {
+        ...terminalIo(),
+        env: {
+          TASKLOG_SERVER_DIR: server,
+          CLOUDFLARE_ACCOUNT_ID: 'account',
+          CLOUDFLARE_API_TOKEN: 'deploy-only',
+          TASKLOG_UPDATE_TOKEN: 'worker-only',
+          TASKLOG_UPDATE_OPERATOR: 'admin',
+          TASKLOG_ORIGIN: origin,
+        },
+        interactive: false,
+        out: (text) => outputs.push(text),
+        err: (text) => outputs.push(text),
+        run(program, args, _capture, env) {
+          assert.equal(program, 'npx');
+          const isUpdater = env?.WRANGLER_CI_OVERRIDE_NAME === 'tasklog-updates';
+          const command = args.slice(2, args.indexOf('--config'));
+          const configText = readFileSync(args[args.indexOf('--config') + 1], 'utf8');
+          assert.doesNotMatch(configText + JSON.stringify(args), /worker-only|deploy-only/);
+          if (command[0] === 'deploy') {
+            if (isUpdater) {
+              const parsed = JSON.parse(configText);
+              assert.equal(parsed.workers_dev, false);
+              assert.equal(parsed.preview_urls, false);
+              assert.deepEqual(parsed.triggers.crons, ['* * * * *']);
+              assert.equal(parsed.d1_databases[0].database_id, 'database');
+              config = parsed.vars.TARGET;
+              secrets = command[command.indexOf('--secrets-file') + 1];
+              assert.equal(statSync(secrets).mode & 0o777, 0o600);
+              assert.deepEqual(JSON.parse(readFileSync(secrets, 'utf8')), { UPDATE_TOKEN: 'worker-only' });
+            } else {
+              assert.equal(exists, false);
+              exists = true;
+            }
+            return answerJson({});
+          }
+          if (command[0] === 'deployments') {
+            if (isUpdater || !exists) return { status: 1, stdout: '', stderr: '[code: 10007]' };
+            return answerJson({ versions: [{ version_id: 'original', percentage: 100 }] });
+          }
+          if (command[0] === 'versions' && command[1] === 'view') return answerJson({ resources: { bindings } });
+          if (command[0] === 'd1' && command[1] === 'migrations' && !setupOnly) return answerJson({});
+          if (command[0] === 'd1' && command[1] === 'execute') {
+            const sql = command.at(-1)!;
+            const results = sql.includes('sqlite_master')
+              ? ['issues', 'space_settings', 'wiki_revisions', 'd1_migrations'].map((name) => ({ name }))
+              : sqlite.prepare(sql).all();
+            return answerJson([{ success: true, results }]);
+          }
+          throw new Error('Unexpected command ' + command.join(' '));
+        },
+      };
+      globalThis.fetch = (async (url: string, opts?: RequestInit) => {
+        if (url === origin + '/api/health') return Response.json({ build: { ...before, version: VERSION } });
+        assert.equal(new Headers(opts?.headers).get('Authorization'), 'Bearer worker-only');
+        if (url.endsWith('/deployments')) return answer({ deployments: [{ versions: [{ version_id: 'original', percentage: 100 }] }] });
+        return answer({ resources: { bindings } });
+      }) as typeof fetch;
+      try {
+        assert.equal(await main(setupOnly ? ['update', '--yes'] : ['deploy', '--updates', '--yes'], io), 0, outputs.join());
+        assert.ok(config);
+        assert.equal(config.database, 'database');
+        assert.equal(sqlite.prepare('SELECT runner_id FROM update_install').get()?.runner_id, config.runnerId);
+        assert.equal(sqlite.prepare('SELECT user_id FROM update_operators').get()?.user_id, userIdOf(sqlite, 'admin'));
+        assert.doesNotMatch(outputs.join(), /worker-only|deploy-only/);
+        assert.equal(existsSync(secrets), false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
   });
 });

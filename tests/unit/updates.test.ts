@@ -16,15 +16,15 @@ const body = { candidateId: 'patch' };
 const Origin = 'http://localhost:8787';
 
 async function fixture() {
-  const { env, sqlite } = await seededEnv({ UPDATE_REPOSITORY: 'example/deploy', UPDATE_DISPATCH_TOKEN: 'test' });
+  const { env, sqlite } = await seededEnv();
   const app = createRouteApp(env, { '/api/bootstrap': bootstrap, [base]: status, [base + '/notice']: notice, [base + '/apply']: apply });
   const user = userIdOf(sqlite, 'admin');
   const other = userIdOf(sqlite, 'sato');
   const headers = { Cookie: sessionCookieFor(sqlite, user), Origin };
   const second = { Cookie: sessionCookieFor(sqlite, other), Origin };
   sqlite.prepare('INSERT INTO update_operators(user_id) VALUES (?), (?)').run(user, other);
-  sqlite.exec(`INSERT INTO update_install(id,worker_version,build_id,candidate_id,target_version,target_build,integrity,checked_at)
-    VALUES(1,'worker','source','patch','3.1.1','next','digest',unixepoch())`);
+  sqlite.exec(`INSERT INTO update_install(id,runner_id,last_seen,worker_version,build_id,candidate_id,target_version,target_build,integrity,checked_at)
+    VALUES(1,'test',unixepoch(),'worker','source','patch','3.1.1','next','digest',unixepoch())`);
   function post(path: string, auth = headers, payload: Record<string, unknown> = body) {
     return app.request(base + '/' + path, { method: 'POST', headers: auth, body: payload });
   }
@@ -47,7 +47,7 @@ describe('operator updates', () => {
     for (const target of ['3.1.1', '3.1.0', '3.2.1', '4.1.1', '3.1.2-rc.1', '3.1.02', '3.1.2+x']) assert.ok(!isPatch('3.1.1', target));
   });
   it('requires a configured official build, an allowed admin, and a real browser session', async () => {
-    const { sqlite, app, env, headers, second, user, post } = await fixture();
+    const { sqlite, app, headers, second, user, post } = await fixture();
     assert.equal((await app.request(base)).status, 401);
     assert.equal((await post('apply', second)).status, 403);
     assert.equal((await post('apply', { ...headers, Origin: 'https://elsewhere.example' })).status, 403);
@@ -61,7 +61,7 @@ describe('operator updates', () => {
     sqlite.exec('DELETE FROM update_operators');
     assert.equal((await post('apply')).status, 403);
     sqlite.prepare('INSERT INTO update_operators VALUES(?)').run(user);
-    Object.assign(env, { UPDATE_DISPATCH_TOKEN: undefined });
+    sqlite.exec('DELETE FROM update_install');
     assert.equal((await bootstrapState()).canUpdate, false);
     assert.equal((await post('apply')).status, 403);
   });
@@ -91,44 +91,26 @@ describe('operator updates', () => {
     }
     assert.equal(sqlite.prepare('SELECT * FROM update_jobs').get(), undefined);
   });
-  it('dispatches only a job ID, once, even when two operators approve concurrently', async () => {
+  it('queues one D1 job without an external dispatch when two operators approve concurrently', async () => {
     const { post, other, sqlite, second, app, headers } = await fixture();
     sqlite.prepare("UPDATE users SET role='admin' WHERE id=?").run(other);
-    const calls: unknown[] = [];
-    globalThis.fetch = (async (url: string, options: RequestInit) => {
-      calls.push([url, JSON.parse(String(options.body))]);
-      return new Response(null, { status: 204 });
-    }) as typeof fetch;
     const [a, b] = await Promise.all([post('apply'), post('apply', second)]);
     assert.equal(a.status, 202);
     assert.deepEqual(a.data, b.data);
-    assert.deepEqual(calls, [
-      [
-        'https://api.github.com/repos/example/deploy/actions/workflows/tasklog-update.yml/dispatches',
-        { ref: 'main', inputs: { job_id: a.data.jobId } },
-      ],
-    ]);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM update_jobs').get()?.n, 1);
+    assert.equal(sqlite.prepare('SELECT id FROM update_jobs').get()?.id, a.data.jobId);
     const snapshot = (await app.request(base, { headers })).data;
     assert.equal(snapshot.candidate, null);
     assert.equal(snapshot.history[0].status, 'queued');
     sqlite.exec("UPDATE update_install SET candidate_id='different'");
     assert.equal((await post('apply', headers, { candidateId: 'different' })).status, 409);
   });
-  it('blocks retries on uncertain dispatch and records explicit rejection as failure', async () => {
-    for (const [code, expected] of [
-      [503, 'unknown'],
-      [403, 'failed'],
-    ] as const) {
-      const { post, sqlite } = await fixture();
-      let calls = 0;
-      globalThis.fetch = (async () => {
-        calls++;
-        return new Response(null, { status: code });
-      }) as unknown as typeof fetch;
-      const first = await post('apply');
-      assert.deepEqual((await post('apply')).data, first.data);
-      assert.equal(calls, 1);
-      assert.equal(sqlite.prepare('SELECT status FROM update_jobs').get()?.status, expected);
-    }
+  it('withholds candidates and blocks approval if the updater stops reporting', async () => {
+    const { post, sqlite, app, headers } = await fixture();
+    sqlite.exec('UPDATE update_install SET last_seen=unixepoch()-600');
+    const { data } = await app.request(base, { headers });
+    assert.equal(data.reason, 'offline');
+    assert.equal(data.candidate, null);
+    assert.equal((await post('apply')).status, 409);
   });
 });

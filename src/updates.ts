@@ -4,6 +4,18 @@ import { api, copyText, esc, state } from './api.ts';
 
 const settings = '/org?section=updates';
 const endpoint = '/api/org/updates';
+// A route may replace its sidebar while the once-per-version claim is still in flight.
+let pendingNotice: { key: string; claim: Promise<unknown> } | undefined;
+function addExpandButton(row: HTMLElement) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'update-expand';
+  button.setAttribute('aria-label', '更新候補を表示');
+  button.title = '更新候補を表示';
+  button.textContent = '↑';
+  button.onclick = () => document.getElementById('sidebar-collapse-btn')?.click();
+  row.append(button);
+}
 const labels = {
   queued: '受付中',
   checking: '準備中',
@@ -19,7 +31,8 @@ const reasons: Record<string, string> = {
   expired: '確認期限が切れています。次の確認をお待ちください。',
   manual: 'この版は手動で更新してください。',
   check: '配布物または配備先を確認できませんでした。',
-  dispatch: '更新処理の起動を確認できませんでした。',
+  timeout: '更新処理が時間内に完了しませんでした。配信先と履歴を照合してください。',
+  offline: '更新専用 Worker の稼働を確認できません。',
   permission: '申請期限または実行権限を確認できませんでした。',
   verify: '更新後の動作を確認できませんでした。',
   blocked: 'この候補は再実行できません。履歴を確認してください。',
@@ -95,10 +108,10 @@ export function showUpdates(root: HTMLElement, full = false) {
   };
   async function offer(row: HTMLElement, candidate: NonNullable<Snapshot['candidate']>) {
     if (!full) {
-      if (candidate.seen) return;
+      const key = JSON.stringify([state.user?.id, candidate.id]);
+      if (candidate.seen && pendingNotice?.key !== key) return;
       if (root.closest('.collapsed')) {
-        row.innerHTML = '<button type="button" class="update-expand" aria-label="更新候補を表示" title="更新候補を表示">↑</button>';
-        row.querySelector('button')!.onclick = () => document.getElementById('sidebar-collapse-btn')?.click();
+        addExpandButton(row);
         return;
       }
       if (
@@ -112,14 +125,22 @@ export function showUpdates(root: HTMLElement, full = false) {
         }, 1000);
         return;
       }
-      const claim = await api(endpoint + '/notice', { method: 'POST', body: { candidateId: candidate.id } });
-      if (!claim || !row.isConnected) return;
+      if (pendingNotice?.key !== key)
+        pendingNotice = { key, claim: api(endpoint + '/notice', { method: 'POST', body: { candidateId: candidate.id } }) };
+      const notice = pendingNotice;
+      try {
+        const claim = await notice.claim;
+        if (!claim || !row.isConnected || pendingNotice !== notice) return;
+      } finally {
+        if (row.isConnected && pendingNotice === notice) pendingNotice = undefined;
+      }
     }
     const target = esc(candidate.version);
     const label = `Tasklog 全体を v${target} に更新`;
     row.innerHTML =
       `<button type="button" class="${full ? 'btn btn-primary' : 'update-patch'}" title="${label}" aria-label="${label}">↑ v${target} に更新</button>` +
       (full ? '' : '<button type="button" class="update-dismiss" title="あとで" aria-label="あとで">×</button>');
+    if (!full) addExpandButton(row);
     const close = row.querySelector<HTMLButtonElement>('.update-dismiss');
     if (close) close.onclick = () => row.remove();
     row.querySelector('button')!.onclick = async () => {

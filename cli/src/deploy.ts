@@ -7,15 +7,17 @@ import { UsageError } from '../../spec/client.ts';
 import { VERSION } from '../../spec/version.ts';
 import { flagOn, flagValue, parseArgs } from './args.ts';
 import type { Io, Ran } from './io.ts';
+import { UPDATE_HELP, UPDATER_TAG, setupUpdates, updaterAvailable } from './update.ts';
 
 const HELP = [
   'この CLI に同梱した Tasklog を、自分の Cloudflare アカウントにデプロイします。同じコマンドで新しい版に更新できます。',
   '',
   '使い方:',
-  '  tasklog deploy [--name <Worker 名>] [--yes]',
+  '  tasklog deploy [--name <Worker 名>] [--yes] [--updates]',
   '',
   'オプション:',
   '  --name <Worker 名>   デプロイ先の Worker（省略時は tasklog）',
+  '  --updates            本体の配備後にワンクリック更新を設定する',
   '  -y, --yes            確認せずに実行する',
   '',
   'Node.js 22 以降が必要です。Cloudflare へのログインは wrangler のものを使います。',
@@ -344,37 +346,59 @@ function readShipped(server: string): Shipped {
   return shipped;
 }
 
-/** Only the operations needed to replace an enrolled Worker. Never installs or migrates. */
-export function patchWorker(io: Io, dir: string, server: string, name: string, expected: Resources) {
-  const job: Job = {
-    io,
-    name,
-    server,
-    shipped: readShipped(server),
-    dir,
-    config: path.join(dir, 'wrangler.json'),
-    report: path.join(dir, 'report.ndjson'),
-  };
-  return {
-    check(versionId: string) {
-      const seen = survey(job, true);
-      if (seen.plan !== 'update' || seen.versionId !== versionId || !isDeepStrictEqual(seen.resources, expected))
-        throw new Stop('稼働環境が一致しません');
-    },
-    upload: () => uploadVersion(job),
-    switchTo: (versionId: string) => switchVersion(job, versionId),
-    current: () => fetchLive(job, true)?.versionId,
-  };
+async function connectUpdater(job: Job, interactive: boolean) {
+  try {
+    await configureUpdater(job, interactive);
+  } catch (err) {
+    if (err instanceof Stop || err instanceof UsageError) throw err;
+    throw new Stop('更新設定を完了できませんでした。公開 URL、アカウント、更新専用トークンの権限と接続を確認してください');
+  }
 }
 
-export async function deploy(argv: readonly string[], io: Io): Promise<number> {
+async function configureUpdater(job: Job, interactive: boolean) {
+  const { resources, versionId, plan } = survey(job, true);
+  if (plan !== 'update' || !resources || !versionId) throw new Stop('更新対象の稼働中の Tasklog が見つかりません');
+  const targets = [dig(reported(job, 'deploy'), 'targets')].flat();
+  const url = targets.find((v): v is string => isText(v) && v.startsWith('https://'));
+  await setupUpdates({
+    ...job,
+    ...resources,
+    versionId,
+    interactive,
+    url,
+    sql(statement) {
+      const answer = dig(jsonOf(query(job, 'd1', 'execute', 'DB', '--remote', '--json', '--command', statement)), 0);
+      const rows = dig(answer, 'results');
+      if (dig(answer, 'success') !== true || !Array.isArray(rows) || !rows.every(isRecord)) throw new Stop('D1 の登録内容を確認できません');
+      return rows;
+    },
+    install(name, config, secrets) {
+      const updater = { ...job, name, config, report: path.join(job.dir, 'updater-report.ndjson') };
+      const live = fetchLive(updater, true);
+      if (
+        live &&
+        (live.tag !== UPDATER_TAG ||
+          !live.bindings.some((b) => b.name === 'DB' && b.type === 'd1' && b.database_id === resources.databaseId))
+      ) {
+        throw new Stop('同名の別の Worker があるため更新設定を中止しました');
+      }
+      if (!isDeepStrictEqual(survey(job, true), { resources, versionId, plan })) throw new Stop('設定中に配備先が変わりました');
+      const deployed = query(updater, 'deploy', '--tag', UPDATER_TAG, '--secrets-file', secrets);
+      if (deployed.status !== 0)
+        throw new Stop('更新専用 Worker の配備に失敗しました。アカウント権限と Cron Trigger の上限を確認してください');
+    },
+  });
+}
+
+export async function deploy(argv: readonly string[], io: Io, setupOnly = false): Promise<number> {
   const parsed = parseArgs(argv, [
     { name: 'name' },
+    { name: 'updates', boolean: true },
     { name: 'yes', short: 'y', boolean: true },
     { name: 'help', short: 'h', boolean: true },
   ]);
   if (flagOn(parsed, 'help')) {
-    io.out(HELP);
+    io.out(setupOnly ? UPDATE_HELP : HELP);
     return 0;
   }
   if (parsed.positionals.length > 0) throw new UsageError(`引数が多すぎます: ${parsed.positionals.join(' ')}`);
@@ -387,11 +411,18 @@ export async function deploy(argv: readonly string[], io: Io): Promise<number> {
   // wrangler reads the paths in its config from the folder of that config, not from here.
   const server = path.resolve(io.env.TASKLOG_SERVER_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), 'server'));
   const shipped = readShipped(server);
+  const requested = setupOnly || flagOn(parsed, 'updates');
+  if (requested && !updaterAvailable(server)) throw new UsageError('署名付き更新に対応した公式 npm 配布版が必要です');
 
   // wrangler moves into this folder, so a relative TMPDIR would send it looking for its config somewhere else.
   const dir = mkdtempSync(path.resolve(tmpdir(), 'tasklog-deploy-'));
   try {
     const job: Job = { io, name, server, shipped, dir, config: path.join(dir, 'wrangler.json'), report: path.join(dir, 'report.ndjson') };
+    if (setupOnly) {
+      if (!yes && !/^y(es)?$/i.test((await io.ask(`「${name}」に更新専用 Worker を設定しますか？ [y/N] `)).trim())) return 1;
+      await connectUpdater(job, !yes);
+      return 0;
+    }
     const seen = survey(job);
     if (!yes) {
       if (!(await confirmed(job, seen.plan))) {
@@ -404,6 +435,14 @@ export async function deploy(argv: readonly string[], io: Io): Promise<number> {
       }
     }
     io.out(seen.plan === 'update' ? update(job) : install(job, seen.plan));
+    const offer = !yes && updaterAvailable(server);
+    if (
+      requested ||
+      (offer && /^y(es)?$/i.test((await io.ask('更新専用 Worker を追加し、管理者のワンクリック更新を有効にしますか？ [y/N] ')).trim()))
+    ) {
+      io.out('本体の配備は完了しました。更新設定だけをやり直す場合は tasklog update --name ' + name + ' を使ってください。');
+      await connectUpdater(job, !yes);
+    }
     return 0;
   } catch (err) {
     if (!(err instanceof Stop)) throw err;

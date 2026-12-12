@@ -1,5 +1,6 @@
 import {
   api,
+  asText,
   state,
   esc,
   safeColor,
@@ -197,7 +198,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
       `;
       panel.querySelector<HTMLElement>('#close-slideover')!.onclick = () => loadSlideover(null);
       bindBallPassButton(panel.querySelector<HTMLElement>('#slide-pass-ball-btn')!, i, meta.members || [], () => {
-        load();
+        void load();
       });
       panel.querySelector<HTMLSelectElement>('#slide-status-sel')!.onchange = async (e: Event) => {
         await api(`/api/issues/${encodeURIComponent(i.issue_key)}`, {
@@ -205,7 +206,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           body: { status_id: Number((e.target as HTMLSelectElement).value) },
         });
         toast('状態を更新しました');
-        load();
+        await load();
       };
       panel.querySelector<HTMLFormElement>('#slide-comment-form')!.onsubmit = async (e: SubmitEvent) => {
         e.preventDefault();
@@ -216,7 +217,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           body: { content },
         });
         toast('コメントを登録しました');
-        loadSlideover(i.issue_key);
+        await loadSlideover(i.issue_key);
       };
     } catch (err) {
       panel.innerHTML = `<div class="issue-slideover"><div class="empty-state">${esc((err as Error).message)}</div></div>`;
@@ -278,7 +279,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           toast(`${res.deleted}件の課題を削除しました`);
           selectedIds.clear();
           close();
-          load();
+          await load();
         };
         box.querySelector<HTMLFormElement>('#bulk-form')!.onsubmit = async (e: SubmitEvent) => {
           e.preventDefault();
@@ -294,7 +295,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           toast(res.updated > 0 ? `${res.updated}件の課題を一括更新しました` : '変更された課題はありません');
           selectedIds.clear();
           close();
-          load();
+          await load();
         };
       }
     );
@@ -331,7 +332,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         box.querySelector<HTMLFormElement>('#batch-create-form')!.onsubmit = async (e: SubmitEvent) => {
           e.preventDefault();
           const fd = new FormData(e.target as HTMLFormElement);
-          const lines = String(fd.get('lines') || '')
+          const lines = asText(fd.get('lines'))
             .split('\n')
             .map((s: string) => s.trim())
             .filter(Boolean);
@@ -347,7 +348,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           });
           toast(`${res.created}件の課題を一括登録しました`);
           close();
-          load();
+          await load();
         };
       }
     );
@@ -625,26 +626,26 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
     // Bind filter controls
     container.querySelector<HTMLElement>('#toggle-search-panel')!.onclick = () => {
       searchOpen = !searchOpen;
-      load();
+      void load();
     };
     container.querySelectorAll<HTMLElement>('[data-smode]').forEach((b) => {
       b.onclick = () => {
         searchMode = b.dataset.smode!;
-        load();
+        void load();
       };
     });
     container.querySelectorAll<HTMLElement>('[data-f-status]').forEach((b) => {
       b.onclick = () => {
         filter.statusId = b.dataset.fStatus!;
         filter.page = 1;
-        load();
+        void load();
       };
     });
     container.querySelectorAll<HTMLElement>('[data-f-pc]').forEach((b) => {
       b.onclick = () => {
         filter.parentChild = b.dataset.fPc!;
         filter.page = 1;
-        load();
+        void load();
       };
     });
 
@@ -654,7 +655,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         el.onchange = (e: Event) => {
           filter[key] = (e.target as HTMLInputElement).value;
           filter.page = 1;
-          load();
+          void load();
         };
     };
     const searchable = (sel: string, avatarColors?: Map<string, string>) => {
@@ -679,7 +680,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
       const myId = String(state.user?.id || '');
       filter.assigneeId = String(filter.assigneeId) === myId ? '' : myId;
       filter.page = 1;
-      load();
+      void load();
     };
 
     const kwInput = container.querySelector<HTMLInputElement>('#f-keyword')!;
@@ -688,7 +689,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
       if (e.key === 'Enter') {
         filter.keyword = kwInput.value.trim();
         filter.page = 1;
-        load();
+        void load();
       }
     };
     const resetBtn = container.querySelector<HTMLElement>('#f-reset-btn');
@@ -710,7 +711,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           keyword: '',
           page: 1,
         });
-        load();
+        void load();
       };
     }
 
@@ -742,7 +743,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
     onAction('toggle-bulk', () => {
       bulkMode = !bulkMode;
       if (!bulkMode) selectedIds.clear();
-      load();
+      void load();
     });
     onAction('bulk-edit', openBulkModal);
     onAction('batch-create', openBatchCreateModal);
@@ -778,7 +779,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         cb.onchange = () => {
           visibleCols[cb.dataset.colToggle!] = cb.checked;
           menu.remove();
-          load();
+          void load();
         };
       });
     });
@@ -803,7 +804,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           filter.sort = col;
           filter.order = 'asc';
         }
-        load();
+        void load();
       };
     });
 
@@ -813,12 +814,11 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         const pid = Number(btn.dataset.expandParent);
         if (expandedParents.has(pid)) {
           expandedParents.delete(pid);
-          load();
         } else {
           const detail = await api(`/api/issues/${encodeURIComponent(btn.dataset.parentKey!)}`);
           expandedParents.set(pid, detail.children || []);
-          load();
         }
+        await load();
       };
     });
 
@@ -828,7 +828,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
       chkAll.onchange = () => {
         if (chkAll.checked) data.issues.forEach((i: ApiData) => selectedIds.add(i.id));
         else selectedIds.clear();
-        load();
+        void load();
       };
     }
     container.querySelectorAll<HTMLInputElement>('.issue-chk').forEach((cb) => {
@@ -836,7 +836,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         const id = Number(cb.dataset.chkId);
         if (cb.checked) selectedIds.add(id);
         else selectedIds.delete(id);
-        load();
+        void load();
       };
     });
 
@@ -845,11 +845,11 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
       tr.style.cursor = 'pointer';
       tr.onclick = (e: MouseEvent) => {
         if ((e.target as Element | null)?.closest('a, input, button, label, [data-stop-row-click]')) return;
-        loadSlideover(tr.dataset.rowKey!);
+        void loadSlideover(tr.dataset.rowKey!);
       };
     });
 
-    if (activeIssueKey) loadSlideover(activeIssueKey);
+    if (activeIssueKey) void loadSlideover(activeIssueKey);
   }
 
   await load();

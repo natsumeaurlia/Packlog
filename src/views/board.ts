@@ -4,6 +4,7 @@ import {
   esc,
   safeColor,
   toast,
+  refreshView,
   navigate,
   ICONS,
   formatDateWithTime,
@@ -135,28 +136,28 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
 
     container.querySelector<HTMLElement>('#board-toggle-filter')!.onclick = () => {
       filterVisible = !filterVisible;
-      load();
+      void load();
     };
     container.querySelector<HTMLElement>('#b-type')!.onchange = (e: Event) => {
       filter.issueTypeId = (e.target as HTMLSelectElement).value;
-      load();
+      void load();
     };
     container.querySelector<HTMLElement>('#b-cat')!.onchange = (e: Event) => {
       filter.categoryId = (e.target as HTMLSelectElement).value;
-      load();
+      void load();
     };
     container.querySelector<HTMLElement>('#b-ms')!.onchange = (e: Event) => {
       filter.milestoneId = (e.target as HTMLSelectElement).value;
-      load();
+      void load();
     };
     container.querySelector<HTMLElement>('#b-assignee')!.onchange = (e: Event) => {
       filter.assigneeId = (e.target as HTMLSelectElement).value;
-      load();
+      void load();
     };
     container.querySelector<HTMLElement>('#b-assignee-me')!.onclick = () => {
       const myId = String(state.user?.id || '');
       filter.assigneeId = String(filter.assigneeId) === myId ? '' : myId;
-      load();
+      void load();
     };
 
     // Quick inline add card inside status column
@@ -195,7 +196,7 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
             body: { summary, status_id: stId },
           });
           toast('課題を追加しました');
-          load();
+          await load();
         };
       };
     });
@@ -232,11 +233,12 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
             method: 'PATCH',
             body: { status_id: nextStatusId },
           });
-          toast(`${key} の状態を更新しました`);
-          load();
         } catch (err) {
           toast((err as ApiError).message, 'error');
+          return;
         }
+        toast(`${key} の状態を更新しました`);
+        await refreshView(load);
       };
     });
   }

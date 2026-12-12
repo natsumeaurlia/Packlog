@@ -177,7 +177,7 @@ export async function importTasklogBundle(
   links: UserLinks
 ): Promise<ImportedProject> {
   const userId = importer.id;
-  const linked = (ref: unknown) => (ref === null || ref === undefined ? undefined : links.byRef.get(String(ref)));
+  const linked = (ref: unknown) => (typeof ref === 'string' || typeof ref === 'number' ? links.byRef.get(String(ref)) : undefined);
   // A record says who wrote it. Only a space administrator's import may say that of other people; in anyone else's,
   // what the bundle gives to others is recorded as written by the importer.
   const author = (ref: unknown) => {

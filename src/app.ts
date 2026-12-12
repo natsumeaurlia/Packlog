@@ -207,7 +207,7 @@ function renderMfaChallengeScreen(mfaToken: string) {
       } catch (err) {
         const { code, message } = err as ApiError;
         if (code === 'MFA_CHALLENGE_INVALID') {
-          renderAuthScreen(message);
+          await renderAuthScreen(message);
           return;
         }
         toast(message, 'error');
@@ -278,7 +278,7 @@ function renderResetPasswordScreen() {
   const leave = (notice = '') => {
     history.replaceState({}, '', '/');
     state.user = null;
-    renderAuthScreen(notice);
+    void renderAuthScreen(notice);
   };
   appEl.querySelector<HTMLElement>('#reset-back')!.onclick = () => leave();
   const form = appEl.querySelector<HTMLFormElement>('#reset-form')!;
@@ -1618,7 +1618,7 @@ window.addEventListener('unhandledrejection', (e: PromiseRejectionEvent) => {
   if (typeof err?.status !== 'number') return;
   e.preventDefault();
   if (err.code === 'MFA_SETUP_REQUIRED') {
-    bootstrap();
+    void bootstrap();
     return;
   }
   toast(err.message || '処理に失敗しました。もう一度お試しください。', 'error');
@@ -1682,4 +1682,4 @@ window.addEventListener('popstate', route);
 window.addEventListener('hashchange', route);
 window.addEventListener('tasklog:navigate', route);
 
-bootstrap();
+void bootstrap();

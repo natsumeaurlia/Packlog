@@ -270,11 +270,13 @@ it('stops oversized release streams before parsing, even without a usable Conten
 
 describe('updater installation', () => {
   it.skipIf(process.platform === 'win32')('lets Wrangler read a private pipe by path, keeping all arguments literal', () => {
+    // Under bun test, process.execPath is Bun. Use Node as in the published CLI.
     const check =
-      "const data = require('node:fs').readFileSync('/dev/stdin','utf8'); process.exit(data==='stdin only' && process.argv[1]==='two words $HOME' ? 0 : 1)";
-    const result = terminalIo().run(process.execPath, ['-e', check, 'two words $HOME'], true, {}, 'stdin only');
+      "const data = require('node:fs').readFileSync('/dev/stdin','utf8'); if (data!=='stdin only') process.exit(1); process.stdout.write(JSON.stringify(process.argv.slice(1)))";
+    const args = ['two words $HOME', 'a path/with spaces', "single'quote", 'double"quote', 'a;b', ''];
+    const result = terminalIo().run('node', ['-e', check, ...args], true, {}, 'stdin only');
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, '');
+    assert.deepEqual(JSON.parse(result.stdout), args);
   });
 
   it('serializes manual deploys and setup with accepted requests and releases failed operations', async () => {

@@ -3,6 +3,8 @@ import { defineEnv, string, url } from 'void/env';
 export default defineEnv({
   // The public URL of this Tasklog, for links in webhook payloads of events no browser request started, such as inbound mail.
   APP_URL: url().optional(),
+  UPDATE_REPOSITORY: string().optional(),
+  UPDATE_DISPATCH_TOKEN: string().optional(),
   GITHUB_TOKEN: string().optional(),
   GITHUB_WEBHOOK_SECRET: string().optional(),
   RESEND_API_KEY: string().optional(),

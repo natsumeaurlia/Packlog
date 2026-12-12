@@ -72,6 +72,7 @@ interface Binding {
   database_id?: unknown;
   bucket_name?: unknown;
   jurisdiction?: string | null;
+  text?: string;
 }
 
 interface Live {
@@ -158,7 +159,7 @@ function reported({ report }: Job, type: string): unknown {
   return lines.map(parse).findLast((entry) => dig(entry, 'type') === type);
 }
 
-function fetchLive(job: Job): Live | null {
+function fetchLive(job: Job, strict = false): Live | null {
   const { name } = job;
   const status = query(job, 'deployments', 'status', '--name', name, '--json');
   if (status.status !== 0 && `${status.stdout}${status.stderr}`.includes(NO_SUCH_WORKER)) return null;
@@ -166,7 +167,7 @@ function fetchLive(job: Job): Live | null {
   const versions = dig(jsonOf(status), 'versions');
   // Versions that share the traffic can use different databases, so there would be no single one to keep.
   const versionId = Array.isArray(versions) && versions.length === 1 ? dig(versions, 0, 'version_id') : undefined;
-  if (!isText(versionId)) {
+  if (!isText(versionId) || (strict && dig(versions, 0, 'percentage') !== 100)) {
     throw new Stop(`Worker「${name}」の稼働中の版を 1 つに決められません。複数の版にトラフィックを分けているなら、1 つに戻してください`);
   }
 
@@ -258,11 +259,11 @@ function fetchPlan(job: Job, tag: unknown, { databaseId, bucketName, jurisdictio
   return tables.includes(RECORD) ? 'update' : 'resume';
 }
 
-function survey(job: Job): Seen {
+function survey(job: Job, strict = false): Seen {
   const writeConfig = (resources: Resources | null) => writeFileSync(job.config, JSON.stringify(configFor(job, resources)));
   // Looking the Worker up needs a config too. Its database and bucket are known only afterwards.
   writeConfig(null);
-  const live = fetchLive(job);
+  const live = fetchLive(job, strict);
   if (!live) {
     if (job.name.length > LONGEST_NEW_NAME) {
       throw new Stop(
@@ -273,6 +274,15 @@ function survey(job: Job): Seen {
   }
   const resources = resourcesOf(job, live);
   refuseLostBindings(job, live);
+  if (strict) {
+    const vars = job.shipped.vars;
+    if (
+      !isRecord(vars) ||
+      Object.entries(vars).some(([name, value]) => typeof value !== 'string' || live.bindings.find((b) => b.name === name)?.text !== value)
+    ) {
+      throw new Stop('配布版と稼働中の環境変数が異なります');
+    }
+  }
   writeConfig(resources);
   return { versionId: live.versionId, resources, plan: fetchPlan(job, live.tag, resources) };
 }
@@ -306,11 +316,20 @@ function update(job: Job): string {
   step(job, MIGRATE);
   // `wrangler deploy` also resets how the Worker is reached: it turns workers.dev back on for someone who turned it
   // off. Uploading a version and sending traffic to it leaves workers.dev, custom domains, routes and cron alone.
+  const versionId = uploadVersion(job);
+  switchVersion(job, versionId);
+  return `Tasklog ${VERSION} に更新しました。`;
+}
+
+function uploadVersion(job: Job) {
   step(job, ['versions', 'upload']);
   const versionId = dig(reported(job, 'version-upload'), 'version_id');
   if (!isText(versionId)) throw new Stop('アップロードした版を読み取れませんでした。もう一度実行してください');
+  return versionId;
+}
+
+function switchVersion(job: Job, versionId: string) {
   step(job, ['versions', 'deploy', `${versionId}@100%`, '--yes']);
-  return `Tasklog ${VERSION} に更新しました。`;
 }
 
 function readShipped(server: string): Shipped {
@@ -323,6 +342,29 @@ function readShipped(server: string): Shipped {
   const shipped = parse(readFileSync(file, 'utf8'));
   if (!isShipped(shipped)) throw new UsageError(`${file} を読み取れません`);
   return shipped;
+}
+
+/** Only the operations needed to replace an enrolled Worker. Never installs or migrates. */
+export function patchWorker(io: Io, dir: string, server: string, name: string, expected: Resources) {
+  const job: Job = {
+    io,
+    name,
+    server,
+    shipped: readShipped(server),
+    dir,
+    config: path.join(dir, 'wrangler.json'),
+    report: path.join(dir, 'report.ndjson'),
+  };
+  return {
+    check(versionId: string) {
+      const seen = survey(job, true);
+      if (seen.plan !== 'update' || seen.versionId !== versionId || !isDeepStrictEqual(seen.resources, expected))
+        throw new Stop('稼働環境が一致しません');
+    },
+    upload: () => uploadVersion(job),
+    switchTo: (versionId: string) => switchVersion(job, versionId),
+    current: () => fetchLive(job, true)?.versionId,
+  };
 }
 
 export async function deploy(argv: readonly string[], io: Io): Promise<number> {

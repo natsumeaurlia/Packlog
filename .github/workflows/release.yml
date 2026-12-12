@@ -34,6 +34,11 @@ jobs:
         env:
           TAG: ${{ steps.release.outputs.tag_name }}
         run: |
+          test "$TAG" = "v$(node -p 'require("./package.json").version')"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          TASKLOG_RELEASE_BUILD_ID="$(node -p 'crypto.randomUUID()')"
+          export TASKLOG_RELEASE_BUILD_ID
+          echo "TASKLOG_RELEASE_BUILD_ID=$TASKLOG_RELEASE_BUILD_ID" >> "$GITHUB_ENV"
           bun run build
           bun run build:cli
           mkdir -p release-assets
@@ -63,8 +68,32 @@ jobs:
       # variable NPM_PUBLISH to true once npm lists this workflow as the trusted publisher of tasklog-cli.
       - name: Publish the CLI to npm
         if: steps.release.outputs.release_created == 'true' && vars.NPM_PUBLISH == 'true'
+        env:
+          TAG: ${{ steps.release.outputs.tag_name }}
+          TASKLOG_PATCH_RANGE: ${{ vars.TASKLOG_PATCH_RANGE }}
         run: |
           bun run build:cli:server
           cp LICENSE cli/
-          cd cli
-          npm publish --access public
+          (cd cli && npm pack --ignore-scripts)
+          node scripts/update-manifest.ts
+          version="${TAG#v}"
+          archive="cli/tasklog-cli-$version.tgz"
+          mkdir -p "$RUNNER_TEMP/packed"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/packed"
+          test "$(node "$RUNNER_TEMP/packed/package/dist/tasklog.mjs" --version)" = "$version"
+          diff -r cli/dist/server "$RUNNER_TEMP/packed/package/dist/server"
+          (cd cli && npm publish "tasklog-cli-$version.tgz" --access public)
+          curl --fail --retry 5 --retry-all-errors --output "$RUNNER_TEMP/published.tgz" \
+            "https://registry.npmjs.org/tasklog-cli/-/tasklog-cli-$version.tgz"
+          cmp "$archive" "$RUNNER_TEMP/published.tgz"
+      - name: Attest verified update metadata
+        if: steps.release.outputs.release_created == 'true' && vars.NPM_PUBLISH == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/update.json
+      - name: Publish update metadata
+        if: steps.release.outputs.release_created == 'true' && vars.NPM_PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag_name }}
+        run: gh release upload "$TAG" release-assets/update.json

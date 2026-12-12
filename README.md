@@ -377,6 +377,8 @@ Void がリソース ID を記録した `void.lock.json` が生成された場�
 
 ### 新しい版への更新
 
+現在の版はプロジェクトのサイドバー下部に表示されます。公式の npm 配布版は、運用者が [ワンクリック更新](./docs/updates.md) を設定すると、指定された管理者だけが互換性を確認済みのパッチを適用できます。初期状態での外部への更新チェックはありません。
+
 変更点は GitHub の [Releases](https://github.com/natsumeaurlia/Tasklog/releases) か `CHANGELOG.md` で確認します。新しいリリースのタグを取り込んでからデプロイします。D1 のマイグレーションは `bun run deploy` が適用します。
 
 ```bash

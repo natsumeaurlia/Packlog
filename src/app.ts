@@ -1420,6 +1420,20 @@ async function renderPublicRoute(seq: number): Promise<boolean> {
   return false;
 }
 
+const RETURN_TO_KEY = 'tasklog_return_to';
+const RETURN_TO_RE = /^\/cli-auth(\?code=[A-Za-z0-9-]{1,16})?$/;
+
+function takeReturnTo(): string | null {
+  try {
+    const target = sessionStorage.getItem(RETURN_TO_KEY);
+    if (target !== null) sessionStorage.removeItem(RETURN_TO_KEY);
+    return target && RETURN_TO_RE.test(target) ? target : null;
+  } catch (err) {
+    console.error('Failed to read return-to path:', err);
+    return null;
+  }
+}
+
 async function route() {
   const seq = ++navSeq;
   closeDropdowns();
@@ -1432,7 +1446,30 @@ async function route() {
     return;
   }
   if (!state.user) {
+    const target = location.pathname + location.search;
+    if (RETURN_TO_RE.test(target)) {
+      try {
+        sessionStorage.setItem(RETURN_TO_KEY, target);
+      } catch (err) {
+        console.error('Failed to save return-to path:', err);
+      }
+    }
     await renderAuthScreen();
+    return;
+  }
+  if (location.pathname === '/') {
+    const target = takeReturnTo();
+    if (target) {
+      // Load as a fresh document so /cli-auth response headers (no-referrer, no-store) apply.
+      location.replace(target);
+      return;
+    }
+  }
+  if (location.pathname === '/cli-auth') {
+    takeReturnTo();
+    const { renderCliAuth } = await import('./views/cli-auth.ts');
+    if (seq !== navSeq) return;
+    await renderCliAuth(appEl, () => seq === navSeq);
     return;
   }
 

@@ -1,7 +1,7 @@
 import { afterEach, describe, it } from 'bun:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, openSync, fstatSync, closeSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Io } from '../../cli/src/io.ts';
@@ -291,8 +291,13 @@ describe('updater installation', () => {
               assert.equal(parsed.d1_databases[0].database_id, 'database');
               config = parsed.vars.TARGET;
               secrets = command[command.indexOf('--secrets-file') + 1];
-              assert.equal(statSync(secrets).mode & 0o777, 0o600);
-              assert.deepEqual(JSON.parse(readFileSync(secrets, 'utf8')), { UPDATE_TOKEN: 'worker-only' });
+              const descriptor = openSync(secrets, 'r');
+              try {
+                assert.equal(fstatSync(descriptor).mode & 0o777, 0o600);
+                assert.deepEqual(JSON.parse(readFileSync(descriptor, 'utf8')), { UPDATE_TOKEN: 'worker-only' });
+              } finally {
+                closeSync(descriptor);
+              }
             } else {
               assert.equal(exists, false);
               exists = true;

@@ -1,5 +1,43 @@
 # Changelog
 
+## [3.2.0](https://github.com/natsumeaurlia/Tasklog/compare/v3.1.0...v3.2.0) (2026-12-12)
+
+
+### Features
+
+* **cli:** sign the CLI in by approving it in the browser ([#36](https://github.com/natsumeaurlia/Tasklog/issues/36)) ([51aec16](https://github.com/natsumeaurlia/Tasklog/commit/51aec1650bfe62615de46f6ade844eb38d153c2f))
+* **issues:** allow several categories on an issue ([#55](https://github.com/natsumeaurlia/Tasklog/issues/55)) ([f5d3e70](https://github.com/natsumeaurlia/Tasklog/commit/f5d3e709638b6474ac0194e7c57cd9c7ddb1bca2))
+
+
+### Bug Fixes
+
+* **ai:** leave internal wiki pages' files out of AI Search context for guests ([#104](https://github.com/natsumeaurlia/Tasklog/issues/104)) ([fbac0f9](https://github.com/natsumeaurlia/Tasklog/commit/fbac0f9fd2e3c249610969a050b0278ee24c4d9f))
+* **ai:** limit each user to 60 AI requests an hour and cap chat and review text ([#90](https://github.com/natsumeaurlia/Tasklog/issues/90)) ([486c139](https://github.com/natsumeaurlia/Tasklog/commit/486c1390c50bf23dfa7b3b2be62b75088d43bf6a))
+* **audit:** cut audit row text to 512 characters and the CSV export to 50,000 rows ([#97](https://github.com/natsumeaurlia/Tasklog/issues/97)) ([ea73c1c](https://github.com/natsumeaurlia/Tasklog/commit/ea73c1cf419e6f24e480b6e9251f89f74697a079))
+* **auth:** cap sign-in guesses per account and wrong codes per day ([#91](https://github.com/natsumeaurlia/Tasklog/issues/91)) ([588f79f](https://github.com/natsumeaurlia/Tasklog/commit/588f79fdb05a9d47da9dc2797a9968bf20d5c71f))
+* **auth:** require SETUP_TOKEN for the first admin and refuse addresses that read as links ([#93](https://github.com/natsumeaurlia/Tasklog/issues/93)) ([7654bd0](https://github.com/natsumeaurlia/Tasklog/commit/7654bd09a6c2607e2299bdefb4f09aaa47147c27))
+* **cli:** check the paths, file names and server text the CLI and MCP client handle ([#87](https://github.com/natsumeaurlia/Tasklog/issues/87)) ([acbcddf](https://github.com/natsumeaurlia/Tasklog/commit/acbcddf60bf2e81250e9b6d9739c6e35a3de16d1))
+* **documents:** check who moves a document and where, and load the tree without bodies ([#88](https://github.com/natsumeaurlia/Tasklog/issues/88)) ([5f1bfa8](https://github.com/natsumeaurlia/Tasklog/commit/5f1bfa8024d1b9488b9bc040830e94afa537da7b))
+* **email:** keep a chosen name on one line and unlinked in notification mails ([#102](https://github.com/natsumeaurlia/Tasklog/issues/102)) ([b9fd7ee](https://github.com/natsumeaurlia/Tasklog/commit/b9fd7eec4f219a20c4644602e3b9afcadacaeb7e))
+* **git:** close issues only on the delivery of a pull request's merge ([#94](https://github.com/natsumeaurlia/Tasklog/issues/94)) ([0263d30](https://github.com/natsumeaurlia/Tasklog/commit/0263d3058b4cd15226a4d87ccb001ce5aaf48791))
+* **markdown:** keep :::details blocks linear and block external images in AI output ([#86](https://github.com/natsumeaurlia/Tasklog/issues/86)) ([d39587b](https://github.com/natsumeaurlia/Tasklog/commit/d39587b7e029f257e6c1a9df7ee9c7e83b47bdc3))
+* **mcp:** audit tool calls as the route they reach ([#98](https://github.com/natsumeaurlia/Tasklog/issues/98)) ([274952d](https://github.com/natsumeaurlia/Tasklog/commit/274952d2c74f6c9078125bc0341e9f91e2b20762))
+* **projects:** bound milestone and category lists and the burndown range ([#101](https://github.com/natsumeaurlia/Tasklog/issues/101)) ([e0421dd](https://github.com/natsumeaurlia/Tasklog/commit/e0421dda9b0f0bc445639b318677b03528de23b1))
+* **projects:** let only space admins add an account that is not active to a project ([#103](https://github.com/natsumeaurlia/Tasklog/issues/103)) ([3d2861e](https://github.com/natsumeaurlia/Tasklog/commit/3d2861e577f740e7bc37ad2bb66364f926472411))
+* **recurring:** file a rule's issues as its last editor and cap rules per project and per tick ([#99](https://github.com/natsumeaurlia/Tasklog/issues/99)) ([8796076](https://github.com/natsumeaurlia/Tasklog/commit/87960761afb41ba9069fc4b1f1518b89d526d885))
+* **security:** check the sender of inbound mail and cap each member at 60 an hour ([#95](https://github.com/natsumeaurlia/Tasklog/issues/95)) ([e0f6c68](https://github.com/natsumeaurlia/Tasklog/commit/e0f6c68fe1c039de33e4e8d125812947cd759ac3))
+* **security:** gate an API path by the path the router matches ([#89](https://github.com/natsumeaurlia/Tasklog/issues/89)) ([113d942](https://github.com/natsumeaurlia/Tasklog/commit/113d9422eb775d051c4d5ff6bf3e2bc049c1b822))
+* **security:** keep exported CSV cells from running as spreadsheet formulas ([#96](https://github.com/natsumeaurlia/Tasklog/issues/96)) ([c2a924a](https://github.com/natsumeaurlia/Tasklog/commit/c2a924a4e0bb9fb6668524838a5f1412b75c45a7))
+* **security:** limit and audit wrong passwords when a signed-in user re-enters one ([#92](https://github.com/natsumeaurlia/Tasklog/issues/92)) ([495edc8](https://github.com/natsumeaurlia/Tasklog/commit/495edc84ef80eb640037e4015ba2e9d92ee11eb8))
+* **wiki:** refuse "." and ".." as page names, and digits-only names from a guest ([#100](https://github.com/natsumeaurlia/Tasklog/issues/100)) ([8bc2273](https://github.com/natsumeaurlia/Tasklog/commit/8bc22734d997e19c6eec2ac11dd1560398455387))
+
+
+### Performance Improvements
+
+* **home:** build the burndown series from per-day open counts ([#120](https://github.com/natsumeaurlia/Tasklog/issues/120)) ([a60871f](https://github.com/natsumeaurlia/Tasklog/commit/a60871f380d92194bf18f804dbb7a1fd8ff58d01))
+* **issues:** read each issue's custom fields once for the CSV export ([#119](https://github.com/natsumeaurlia/Tasklog/issues/119)) ([cdcbc21](https://github.com/natsumeaurlia/Tasklog/commit/cdcbc21756c504924608757f1e3979027ccf75ca))
+* **search:** find the states and members every project shares through sets ([#126](https://github.com/natsumeaurlia/Tasklog/issues/126)) ([24d1030](https://github.com/natsumeaurlia/Tasklog/commit/24d1030d7ca4e591889027635eaafc8e43b79df5))
+
 ## [3.1.0](https://github.com/natsumeaurlia/Tasklog/compare/v3.0.0...v3.1.0) (2026-12-10)
 
 

@@ -529,6 +529,15 @@ export const issueBallHolders = sqliteTable('issue_ball_holders', {
   updated_at: text().notNull().default(now),
 });
 
+export const issueCategories = sqliteTable(
+  'issue_categories',
+  {
+    issue_id: integer().notNull(),
+    category_id: integer().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.issue_id, t.category_id] })]
+);
+
 export const issueComments = sqliteTable('issue_comments', {
   id: integer().primaryKey({ autoIncrement: true }),
   issue_id: integer().notNull(),

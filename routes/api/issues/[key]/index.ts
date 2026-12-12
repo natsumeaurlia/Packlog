@@ -1,7 +1,8 @@
 import { eq } from 'drizzle-orm';
 import { defineHandler } from 'void';
-import { hydrateIssuesWithPeople } from '#server/assignees.ts';
-import { apiContext } from '#server/context.ts';
+import { applyPeopleHydration, hydrateIssuesWithPeople, peopleHydrationStatements } from '#server/assignees.ts';
+import { CATEGORIES_JSON_COLUMN } from '#server/categories.ts';
+import { apiContext, apiNotFound } from '#server/context.ts';
 import { recordActivity } from '#server/db.ts';
 import { deleteStoredFiles } from '#server/files.ts';
 import { json, nowSql, safeJsonParse } from '#server/http.ts';
@@ -32,6 +33,7 @@ type IssueDetail = IssueRow &
     creator_handle: string | null;
     creator_color: string | null;
     category_name: string | null;
+    categories_json?: string | null;
     milestone_name: string | null;
   };
 
@@ -50,6 +52,7 @@ type ChildIssueItem = IssueRow &
     assignee_color: string | null;
     creator_name: string | null;
     category_name: string | null;
+    categories_json?: string | null;
     milestone_name: string | null;
   };
 
@@ -75,6 +78,7 @@ export const GET = defineHandler(async (c) => {
               u.name as assignee_name, u.user_id as assignee_handle, u.avatar_color as assignee_color,
               cu.name as creator_name, cu.user_id as creator_handle, cu.avatar_color as creator_color,
               c.name as category_name,
+              ${CATEGORIES_JSON_COLUMN},
               m.name as milestone_name
        FROM issues i
        JOIN projects p ON p.id = i.project_id
@@ -98,13 +102,13 @@ export const GET = defineHandler(async (c) => {
          GROUP BY target_id
        ) sc ON sc.target_id = cm.id
        WHERE cm.issue_id = ? ${commentVisibilitySql}
-       ORDER BY cm.created_at ASC`
+       ORDER BY cm.created_at ASC, cm.id ASC`
     ).bind(issue.id, issue.id),
     env.DB.prepare(
       `SELECT i.*, st.name as status_name, st.color as status_color, st.is_closed,
               it.name as issue_type_name, it.color as issue_type_color,
               u.name as assignee_name, u.user_id as assignee_handle, u.avatar_color as assignee_color,
-              cu.name as creator_name, c.name as category_name, m.name as milestone_name
+              cu.name as creator_name, c.name as category_name, ${CATEGORIES_JSON_COLUMN}, m.name as milestone_name
        FROM issues i
        LEFT JOIN statuses st ON st.id = i.status_id
        LEFT JOIN issue_types it ON it.id = i.issue_type_id
@@ -162,16 +166,19 @@ export const GET = defineHandler(async (c) => {
         )
       ) - 1
     : -1;
+  const hydrationStart = stmts.length;
+  stmts.push(...peopleHydrationStatements(env.DB, JSON.stringify([issue.id])));
   stmts.push(
     env.DB.prepare(
       `INSERT INTO recently_viewed (user_id, target_type, target_id, viewed_at)
-       VALUES (?, 'issue', ?, ?)
+       SELECT ?, 'issue', id, ? FROM issues WHERE id = ?
        ON CONFLICT(user_id, target_type, target_id) DO UPDATE SET viewed_at = excluded.viewed_at`
-    ).bind(user.id, issue.id, nowSql())
+    ).bind(user.id, nowSql(), issue.id)
   );
 
   const batchRes = await env.DB.batch(stmts);
   const detail = batchRes[0].results[0] as IssueDetail | undefined;
+  if (!detail) return apiNotFound(c);
   const comments = batchRes[1].results as IssueCommentItem[];
   const children = batchRes[2].results as ChildIssueItem[];
   const attachments = batchRes[3].results as (AttachmentRow & { uploader_name: string | null })[];
@@ -183,7 +190,10 @@ export const GET = defineHandler(async (c) => {
   const parent =
     parentIdx !== -1 ? ((batchRes[parentIdx].results[0] as Pick<IssueRow, 'id' | 'issue_key' | 'summary'> | undefined) ?? null) : null;
 
-  const [hydratedDetail, ...hydratedChildren] = await hydrateIssuesWithPeople(env.DB, [detail!, ...children]);
+  const [[hydratedDetail], hydratedChildren] = await Promise.all([
+    applyPeopleHydration(env.DB, [detail], [batchRes[hydrationStart], batchRes[hydrationStart + 1], batchRes[hydrationStart + 2]]),
+    children.length > 0 ? hydrateIssuesWithPeople(env.DB, children) : Promise.resolve([]),
+  ]);
 
   return json({
     issue: {

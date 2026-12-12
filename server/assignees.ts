@@ -1,11 +1,13 @@
 import { and, eq, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { BatchItem } from 'drizzle-orm/batch';
+import { attachCategories, categoryHydrationStatement } from './categories.ts';
+import type { CategoryHydrationRow, IssueCategoryHydration } from './categories.ts';
 import { recordActivity, notifyUsersAndEmail } from './db.ts';
 import type { BackgroundContext } from './db.ts';
-import { nowSql } from './http.ts';
+import { nextUpdatedAt } from './http.ts';
 import { orm } from './orm.ts';
-import { issueAssignees, issueBallHolders, issueComments, issues } from './schema.ts';
+import { issueAssignees, issueBallHolders, issueComments, issues, users } from './schema.ts';
 import type { AuthUser, Env, IssueAssigneeRole, IssueRow, RequestBody, UserRow } from './types.ts';
 import { dispatchProjectWebhooks } from './webhooks.ts';
 
@@ -32,9 +34,10 @@ export type HydratableIssue = {
   assignee_name?: string | null;
   assignee_handle?: string | null;
   assignee_color?: string | null;
+  categories_json?: string | null;
 };
 
-export type HydratedIssue<T extends HydratableIssue> = T & IssuePeopleHydration;
+export type HydratedIssue<T extends HydratableIssue> = Omit<T, 'categories_json'> & IssuePeopleHydration & IssueCategoryHydration;
 
 export interface ParsedPeopleInput {
   assigneeIds: number[] | undefined;
@@ -258,16 +261,11 @@ export function sameIdList(a: number[], b: number[]): boolean {
   return a.length === b.length && a.every((v, idx) => v === b[idx]);
 }
 
-/**
- * Hydrates assignees, reviewers, and ball holder fields onto an array of issues using batched D1 queries (no N+1).
- * Falls back cleanly to `issue.assignee_id` when a row exists in `issues` without a matching `issue_assignees` row.
- */
-export async function hydrateIssuesWithPeople<T extends HydratableIssue>(db: D1Database, issues: T[]): Promise<HydratedIssue<T>[]> {
-  if (issues.length === 0) return [];
-  const issueIds = [...new Set(issues.map((i) => i.id))];
-  const idsJson = JSON.stringify(issueIds);
-
-  const [roleRes, ballRes] = await db.batch([
+export function peopleHydrationStatements(
+  db: D1Database,
+  idsJson: string
+): [D1PreparedStatement, D1PreparedStatement, D1PreparedStatement] {
+  return [
     db
       .prepare(
         `SELECT ia.issue_id, ia.role, u.id, u.user_id, u.name, u.avatar_color
@@ -286,8 +284,16 @@ export async function hydrateIssuesWithPeople<T extends HydratableIssue>(db: D1D
             AND ib.user_id IS NOT NULL`
       )
       .bind(idsJson),
-  ]);
+    categoryHydrationStatement(db, idsJson),
+  ];
+}
 
+export async function applyPeopleHydration<T extends HydratableIssue>(
+  db: D1Database,
+  issues: T[],
+  [roleRes, ballRes, categoryRes]: [D1Result, D1Result, D1Result | null]
+): Promise<HydratedIssue<T>[]> {
+  if (issues.length === 0) return [];
   const assigneesMap = new Map<number, IssuePerson[]>();
   const reviewersMap = new Map<number, IssuePerson[]>();
   for (const row of roleRes.results as AssigneeQueryRow[]) {
@@ -321,7 +327,7 @@ export async function hydrateIssuesWithPeople<T extends HydratableIssue>(db: D1D
     for (const u of results) fallbackUsers.set(u.id, u);
   }
 
-  return issues.map((issue) => {
+  return attachCategories(issues, (categoryRes?.results ?? []) as CategoryHydrationRow[]).map((issue) => {
     let rawAssignees = assigneesMap.get(issue.id) ?? [];
     if (rawAssignees.length === 0 && issue.assignee_id) {
       const fromRow =
@@ -349,6 +355,22 @@ export async function hydrateIssuesWithPeople<T extends HydratableIssue>(db: D1D
       ball_holder_color: ball?.avatar_color ?? null,
     };
   });
+}
+
+/**
+ * Hydrates assignees, reviewers, ball holder, and categories onto an array of issues using batched D1 queries (no N+1).
+ * Falls back cleanly to `issue.assignee_id` when a row exists in `issues` without a matching `issue_assignees` row.
+ */
+export async function hydrateIssuesWithPeople<T extends HydratableIssue>(db: D1Database, issues: T[]): Promise<HydratedIssue<T>[]> {
+  if (issues.length === 0) return [];
+  const idsJson = JSON.stringify([...new Set(issues.map((i) => i.id))]);
+  const [roleStmt, ballStmt, categoryStmt] = peopleHydrationStatements(db, idsJson);
+  if (issues.every((i) => typeof i.categories_json === 'string')) {
+    const [roleRes, ballRes] = await db.batch([roleStmt, ballStmt]);
+    return applyPeopleHydration(db, issues, [roleRes, ballRes, null]);
+  }
+  const [roleRes, ballRes, categoryRes] = await db.batch([roleStmt, ballStmt, categoryStmt]);
+  return applyPeopleHydration(db, issues, [roleRes, ballRes, categoryRes]);
 }
 
 export type PassBallResult =
@@ -401,7 +423,7 @@ export async function passIssueBall(
     },
   ];
 
-  const now = nowSql();
+  const now = nextUpdatedAt(issue.updated_at);
   const [ballUpsert] = buildPeopleSyncStatements(
     env.DB,
     issue.id,
@@ -409,7 +431,8 @@ export async function passIssueBall(
     now
   );
   const db = orm(env.DB);
-  const [, [updated = issue], [{ id: commentId }]] = await db.batch([
+  const noHolder = { ball_holder_id: null, ball_holder_name: null, ball_holder_color: null };
+  const [, [updated = issue], [{ id: commentId }], [ball = noHolder]] = await db.batch([
     ballUpsert,
     db.update(issues).set({ updated_by: user.id, updated_at: now }).where(eq(issues.id, issue.id)).returning(),
     db
@@ -423,6 +446,12 @@ export async function passIssueBall(
         updated_at: now,
       })
       .returning({ id: issueComments.id }),
+    // Read with the write: the answer names the holder this request set, also when another request sets one right after.
+    db
+      .select({ ball_holder_id: users.id, ball_holder_name: users.name, ball_holder_color: users.avatar_color })
+      .from(issueBallHolders)
+      .innerJoin(users, eq(users.id, issueBallHolders.user_id))
+      .where(eq(issueBallHolders.issue_id, issue.id)),
   ]);
 
   const activityId = await recordActivity(env.DB, {
@@ -470,5 +499,5 @@ export async function passIssueBall(
   });
 
   const [hydrated] = await hydrateIssuesWithPeople(env.DB, [updated]);
-  return { error: null, issue: hydrated, changeLog, commentId };
+  return { error: null, issue: { ...hydrated, ...ball }, changeLog, commentId };
 }

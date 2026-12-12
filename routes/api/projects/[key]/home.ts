@@ -138,7 +138,7 @@ export const GET = defineHandler(async (c) => {
   const activityFilter = url.searchParams.get('activityFilter') || 'all';
   const actTypeClause = buildActivityTypeClause(activityFilter);
 
-  const [statusesRes, milestonesRes, categoriesRes, issueAggRes, membersRes, activitiesRes] = await env.DB.batch([
+  const [statusesRes, milestonesRes, categoriesRes, issueAggRes, otherCategoriesRes, membersRes, activitiesRes] = await env.DB.batch([
     env.DB.prepare('SELECT id, name, color, is_closed FROM statuses WHERE project_id = ? ORDER BY display_order ASC').bind(project.id),
     env.DB.prepare(
       'SELECT id, name, start_date, release_due_date FROM milestones WHERE project_id = ? AND archived = 0 ORDER BY release_due_date ASC, id ASC'
@@ -147,6 +147,13 @@ export const GET = defineHandler(async (c) => {
     // Single covering index scan across `idx_issues_proj_stats` computes status, milestone, and category stats together.
     env.DB.prepare(
       'SELECT status_id, milestone_id, category_id, COUNT(*) as cnt FROM issues WHERE project_id = ? GROUP BY status_id, milestone_id, category_id'
+    ).bind(project.id),
+    // Non-primary categories attached to issues, which the primary-column aggregation above does not count.
+    env.DB.prepare(
+      `SELECT i.status_id, ic.category_id, COUNT(*) AS cnt
+         FROM issue_categories ic JOIN issues i ON i.id = ic.issue_id
+        WHERE i.project_id = ? AND ic.category_id IS NOT i.category_id
+        GROUP BY i.status_id, ic.category_id`
     ).bind(project.id),
     env.DB.prepare(
       `SELECT u.id, u.name, u.avatar_color, CASE WHEN u.role = 'guest' THEN 'member' ELSE pm.role END AS role
@@ -189,25 +196,27 @@ export const GET = defineHandler(async (c) => {
   const categoryTotals = new Map<number, { total: number; closed: number }>();
   const uncategorized: Counts = { total_count: 0, closed_count: 0 };
 
+  const isClosed = (statusId: number | null) => statusId !== null && closedStatusIds.has(statusId);
+  const tally = (totals: Map<number, { total: number; closed: number }>, id: number, cnt: number, closed: boolean) => {
+    const cur = totals.get(id) ?? { total: 0, closed: 0 };
+    cur.total += cnt;
+    if (closed) cur.closed += cnt;
+    totals.set(id, cur);
+  };
   for (const row of issueAggRes.results as IssueStatAggRow[]) {
     const cnt = Number(row.cnt) || 0;
-    const isClosed = row.status_id !== null && closedStatusIds.has(row.status_id);
+    const closed = isClosed(row.status_id);
     if (row.status_id !== null) statusTotals.set(row.status_id, (statusTotals.get(row.status_id) || 0) + cnt);
-    if (row.milestone_id !== null) {
-      const cur = milestoneTotals.get(row.milestone_id) || { total: 0, closed: 0 };
-      cur.total += cnt;
-      if (isClosed) cur.closed += cnt;
-      milestoneTotals.set(row.milestone_id, cur);
-    }
+    if (row.milestone_id !== null) tally(milestoneTotals, row.milestone_id, cnt, closed);
     if (row.category_id !== null) {
-      const cur = categoryTotals.get(row.category_id) || { total: 0, closed: 0 };
-      cur.total += cnt;
-      if (isClosed) cur.closed += cnt;
-      categoryTotals.set(row.category_id, cur);
+      tally(categoryTotals, row.category_id, cnt, closed);
     } else {
       uncategorized.total_count += cnt;
-      if (isClosed) uncategorized.closed_count += cnt;
+      if (closed) uncategorized.closed_count += cnt;
     }
+  }
+  for (const row of otherCategoriesRes.results as { status_id: number | null; category_id: number; cnt: number }[]) {
+    tally(categoryTotals, row.category_id, Number(row.cnt) || 0, isClosed(row.status_id));
   }
 
   const statusStats: StatusStat[] = rawStatuses.map((s) => ({ ...s, count: statusTotals.get(s.id) || 0 }));

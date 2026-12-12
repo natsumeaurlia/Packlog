@@ -214,20 +214,47 @@ async function notifyUsers(
     ).results.map((row) => row.id);
   }
   const unique = await filterNotifiableUsers(db, { userIds: accessible, issueId, reason, reasonFor });
-  if (unique.length > 0) {
-    const now = nowSql();
-    await db.batch(
-      unique.map((uid) =>
-        db
-          .prepare(
-            `INSERT INTO notifications (user_id, project_id, issue_id, comment_id, activity_id, reason, is_read, sender_id, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`
-          )
-          .bind(uid, projectId, issueId, commentId, activityId, reasonFor?.(uid) ?? reason, senderId, now)
-      )
-    );
-  }
-  return unique;
+  if (unique.length === 0) return [];
+  const now = nowSql();
+  const res = await db.batch(
+    unique.map((uid) =>
+      db
+        .prepare(
+          `INSERT INTO notifications (user_id, project_id, issue_id, comment_id, activity_id, reason, is_read, sender_id, created_at)
+           SELECT u.id, ?, ?, ?, ?, ?, 0,
+                  CASE WHEN ? IS NULL OR EXISTS (SELECT 1 FROM users s WHERE s.id = ?) THEN ? ELSE NULL END,
+                  ?
+             FROM users u
+            WHERE u.id = ?
+              AND (? IS NULL OR EXISTS (SELECT 1 FROM projects p WHERE p.id = ?))
+              AND (? IS NULL OR EXISTS (SELECT 1 FROM issues i WHERE i.id = ?))
+              AND (? IS NULL OR EXISTS (SELECT 1 FROM issue_comments cm WHERE cm.id = ?))
+              AND (? IS NULL OR EXISTS (SELECT 1 FROM activities a WHERE a.id = ?))
+           RETURNING user_id`
+        )
+        .bind(
+          projectId,
+          issueId,
+          commentId,
+          activityId,
+          reasonFor?.(uid) ?? reason,
+          senderId,
+          senderId,
+          senderId,
+          now,
+          uid,
+          projectId,
+          projectId,
+          issueId,
+          issueId,
+          commentId,
+          commentId,
+          activityId,
+          activityId
+        )
+    )
+  );
+  return res.flatMap((r) => (r.results as { user_id: number }[]).map((row) => row.user_id));
 }
 
 /**

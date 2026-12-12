@@ -3,6 +3,7 @@ import { verifyHmacSha256 } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { recordActivity } from '#server/db.ts';
 import { json, error, nowSql, extractIssueKeys } from '#server/http.ts';
+import type { ChangeLogEntry } from '#server/issues.ts';
 import type { GithubRepoRow, IssueRow, StatusRow } from '#server/types.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
 
@@ -92,12 +93,19 @@ export const POST = defineHandler(async (c) => {
 
         const safeUrl = safeGithubUrl(urlLink);
         const commentBody = `**GitHub ${eventLabel}**: ${safeUrl ? `[詳細を見る](${safeUrl})` : ''}\n> ${text.slice(0, 300)}`;
-        const changeLog: { field: string; label: string; old: string; new: string }[] = [];
+        const changeLog: ChangeLogEntry[] = [];
         if (shouldClose && issue.status_id !== closedStatus.id) {
           await env.DB.prepare('UPDATE issues SET status_id = ?, updated_at = ? WHERE id = ?')
             .bind(closedStatus.id, nowSql(), issue.id)
             .run();
-          changeLog.push({ field: 'status_id', label: '状態', old: issue.status_name || '未設定', new: closedStatus.name });
+          changeLog.push({
+            field: 'status_id',
+            label: '状態',
+            old: issue.status_name || '未設定',
+            new: closedStatus.name,
+            old_id: issue.status_id,
+            new_id: closedStatus.id,
+          });
         }
         const comment = await env.DB.prepare(
           'INSERT INTO issue_comments (issue_id, content, change_log_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'

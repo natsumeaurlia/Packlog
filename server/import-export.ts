@@ -255,10 +255,19 @@ export async function importTasklogBundle(
     }
   );
 
-  const stageGroup = <T>(items: T[], build: (item: T, i: number) => D1PreparedStatement, keyOf: (item: T) => string) => {
+  const stageGroup = <T extends object>(items: T[], build: (item: T, i: number) => D1PreparedStatement, keyOf: (item: T) => string) => {
     const start = setupStmts.length;
     items.forEach((item, i) => setupStmts.push(build(item, i)));
-    return () => Object.fromEntries(items.map((item, i) => [keyOf(item), setupRes[start + i].meta.last_row_id]));
+    return () => {
+      const byName = new Map<string, number>();
+      const byRef = new Map<string, number>();
+      items.forEach((item, i) => {
+        const id = setupRes[start + i].meta.last_row_id;
+        byName.set(keyOf(item), id);
+        if ('ref' in item && (typeof item.ref === 'string' || typeof item.ref === 'number')) byRef.set(String(item.ref), id);
+      });
+      return { byName, byRef };
+    };
   };
 
   const getTypeMap = stageGroup(
@@ -271,15 +280,23 @@ export async function importTasklogBundle(
   );
   const getStatusMap = stageGroup(
     statusesToCreate,
-    (s: { name: string; color?: string; is_closed?: unknown }, i) =>
+    (s: { ref?: unknown; name: string; color?: string; is_closed?: unknown; hidden_on_board?: unknown }, i) =>
       db
-        .prepare('INSERT INTO statuses (project_id, name, color, display_order, is_closed) VALUES (?, ?, ?, ?, ?)')
-        .bind(projectId, s.name, isValidHexColor(s.color) ? s.color : '#3E63DD', i + 1, s.is_closed ? 1 : 0),
+        .prepare('INSERT INTO statuses (project_id, name, color, display_order, is_closed, hidden_on_board) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(projectId, s.name, isValidHexColor(s.color) ? s.color : '#3E63DD', i + 1, s.is_closed ? 1 : 0, s.hidden_on_board ? 1 : 0),
     (s) => s.name
   );
   const getCategoryMap = stageGroup(
     categoriesToCreate,
-    (c: { name: string }) => db.prepare('INSERT INTO categories (project_id, name) VALUES (?, ?)').bind(projectId, c.name),
+    (c: { ref?: unknown; name: string; color?: string; display_order?: unknown }) =>
+      db
+        .prepare('INSERT INTO categories (project_id, name, color, display_order) VALUES (?, ?, ?, ?)')
+        .bind(
+          projectId,
+          c.name,
+          isValidHexColor(c.color) ? c.color : '',
+          typeof c.display_order === 'number' && Number.isInteger(c.display_order) && c.display_order >= 0 ? c.display_order : 0
+        ),
     (c) => c.name
   );
   const getMilestoneMap = stageGroup(
@@ -311,11 +328,11 @@ export async function importTasklogBundle(
   );
 
   const setupRes = await db.batch(setupStmts);
-  const typeMap = getTypeMap();
-  const statusMap = getStatusMap();
-  const categoryMap = getCategoryMap();
-  const milestoneMap = getMilestoneMap();
-  const customFieldIds = new Map<string, number>(Object.entries(getCustomFieldMap()));
+  const { byName: typeMap } = getTypeMap();
+  const { byName: statusMap, byRef: statusRefs } = getStatusMap();
+  const { byName: categoryMap, byRef: categoryRefs } = getCategoryMap();
+  const { byName: milestoneMap } = getMilestoneMap();
+  const customFieldIds = getCustomFieldMap().byName;
 
   const customFieldValues = (raw: unknown) =>
     JSON.stringify(
@@ -326,8 +343,8 @@ export async function importTasklogBundle(
       )
     );
 
-  const defaultTypeId = Object.values(typeMap)[0] || null;
-  const defaultStatusId = Object.values(statusMap)[0] || null;
+  const defaultTypeId = typeMap.values().next().value ?? null;
+  const defaultStatusId = statusMap.values().next().value ?? null;
 
   // Issues & comments
   let maxKeyId = 0;
@@ -352,13 +369,19 @@ export async function importTasklogBundle(
             project_id: projectId,
             key_id: keyId,
             issue_key: issueKey,
-            issue_type_id: (item.issue_type_name && typeMap[item.issue_type_name]) || defaultTypeId,
+            issue_type_id: (item.issue_type_name && typeMap.get(item.issue_type_name)) || defaultTypeId,
             summary: String(item.summary || '(件名なし)'),
             description: String(item.description || ''),
-            status_id: (item.status_name && statusMap[item.status_name]) || defaultStatusId,
+            status_id:
+              (item.status_ref != null && statusRefs.get(String(item.status_ref))) ||
+              (item.status_name && statusMap.get(item.status_name)) ||
+              defaultStatusId,
             priority_id: Number(item.priority_id) || 3,
-            category_id: (item.category_name && categoryMap[item.category_name]) || null,
-            milestone_id: (item.milestone_name && milestoneMap[item.milestone_name]) || null,
+            category_id:
+              (item.category_ref != null && categoryRefs.get(String(item.category_ref))) ||
+              (item.category_name && categoryMap.get(item.category_name)) ||
+              null,
+            milestone_id: (item.milestone_name && milestoneMap.get(item.milestone_name)) || null,
             assignee_id: linked(item.assignee_ref) ?? null,
             start_date: String(item.start_date || ''),
             due_date: String(item.due_date || ''),
@@ -386,8 +409,23 @@ export async function importTasklogBundle(
     if (item.parent_issue_key) parentLinks.push({ issueId: newIssueId, parentKey: item.parent_issue_key });
 
     for (const cm of item.comments || []) {
-      const changeLog = Array.isArray(cm.change_log) ? cm.change_log : [];
-      if (!cm.content && changeLog.length === 0) continue;
+      const rawLog = Array.isArray(cm.change_log) ? cm.change_log : [];
+      if (!cm.content && rawLog.length === 0) continue;
+      const changeLog = rawLog.map((entry: unknown) => {
+        if (!entry || typeof entry !== 'object') return entry;
+        const e = entry as Record<string, unknown>;
+        if (e.field !== 'status_id') return entry;
+        const next = { ...e };
+        for (const idKey of ['old_id', 'new_id'] as const) {
+          // A null says the status was none. It needs no status of the copy and stays, as a key that is not there does.
+          if (next[idKey] === undefined || next[idKey] === null) continue;
+          const ref = next[idKey];
+          const mapped = typeof ref === 'string' || typeof ref === 'number' ? statusRefs.get(String(ref)) : undefined;
+          if (mapped !== undefined) next[idKey] = mapped;
+          else delete next[idKey];
+        }
+        return next;
+      });
       const hasAuthorRef = cm.author_ref !== null && cm.author_ref !== undefined && String(cm.author_ref).trim() !== '';
       const authorId = (hasAuthorRef ? author(cm.author_ref) : cm.author ? byName.get(String(cm.author)) : undefined) ?? userId;
       followUpStmts.push(

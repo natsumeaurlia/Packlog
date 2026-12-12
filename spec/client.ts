@@ -172,14 +172,14 @@ function createResolver(transport: Transport, values: ReadonlyMap<string, unknow
 
 const MAX_LIST_ITEMS = 100;
 
-function splitList(value: unknown, name: string): unknown[] {
+function splitList(value: unknown, name: string, max = MAX_LIST_ITEMS): unknown[] {
   const items = Array.isArray(value)
     ? value
     : String(value)
         .split(',')
         .map((part) => part.trim())
         .filter(Boolean);
-  if (items.length > MAX_LIST_ITEMS) throw new UsageError(`${name} に指定できるのは${MAX_LIST_ITEMS}件までです`);
+  if (items.length > max) throw new UsageError(`${name} に指定できるのは${max}件までです`);
   return items;
 }
 
@@ -234,7 +234,7 @@ function coerce(value: unknown, field: Field, name: string): unknown {
 async function lookUp(value: unknown, name: string, field: Field, lookup: Lookup, resolver: Resolver): Promise<unknown> {
   const one = async (item: unknown): Promise<string | number> =>
     field.keep?.includes(String(item).trim()) ? String(item).trim() : resolver(lookup, item);
-  if (field.type === 'integer[]') return Promise.all(splitList(value, name).map(one));
+  if (field.type === 'integer[]') return Promise.all(splitList(value, name, field.whole ? Infinity : undefined).map(one));
   if (field.type === 'string') return (await Promise.all(splitList(value, name).map(one))).join(',');
   return one(value);
 }

@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { CloudContext } from 'void';
 import { requireAuth } from './auth.ts';
 import { parseByteRange } from './byte-range.ts';
@@ -85,16 +85,21 @@ export function joinFolder(parent: string | null, name: string): string {
 }
 
 /**
- * Removes from the bucket the stored files of the attachments the condition selects, before the rows go
- * with the project, issue or wiki page they belong to. `where` is SQL over `attachments` with `?` for `params`.
+ * Removes from the bucket the stored files of the attachments whose `owner` column is `id`, before the rows go
+ * with the project, issue or wiki page they belong to.
  */
-export async function deleteStoredFiles(env: Pick<Env, 'DB' | 'STORAGE'>, where: string, params: (string | number)[]): Promise<void> {
-  const { results } = await env.DB.prepare(`SELECT r2_key FROM attachments WHERE ${where} AND r2_key != ''`)
-    .bind(...params)
-    .all<{ r2_key: string }>();
+export async function deleteStoredFiles(
+  env: Pick<Env, 'DB' | 'STORAGE'>,
+  owner: 'project_id' | 'issue_id' | 'wiki_id',
+  id: number
+): Promise<void> {
+  const rows = await orm(env.DB)
+    .select({ r2_key: attachments.r2_key })
+    .from(attachments)
+    .where(and(eq(attachments[owner], id), sql`${attachments.r2_key} != ''`));
   await deleteStorageKeys(
     env,
-    results.map((r) => r.r2_key)
+    rows.flatMap((r) => r.r2_key ?? [])
   );
 }
 

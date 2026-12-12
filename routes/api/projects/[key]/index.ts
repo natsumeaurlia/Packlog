@@ -111,7 +111,7 @@ export const DELETE = defineHandler(async (c) => {
   const { env } = apiContext(c);
   const { denied, project } = await requireProjectAdmin(c, 'NOT_FOUND');
   if (denied) return denied;
-  await deleteStoredFiles(env, 'project_id = ?', [project.id]);
+  await deleteStoredFiles(env, 'project_id', project.id);
   await deleteProjectSearchIndex(env.DB, project.id);
   await orm(env.DB).delete(projects).where(eq(projects.id, project.id));
   return json({ ok: true });

@@ -3,7 +3,7 @@ import { apiContext } from '#server/context.ts';
 import { safeJsonParse } from '#server/http.ts';
 import { isGuestRole, requireProject } from '#server/projects.ts';
 import type { BundleUser } from '#server/import-export.ts';
-import type { CustomFieldRow, IssueCommentRow, IssueRow, UserRole, UserRow, WikiRow } from '#server/types.ts';
+import type { CustomFieldRow, IssueAssigneeRole, IssueCommentRow, IssueRow, UserRole, UserRow, WikiRow } from '#server/types.ts';
 
 type ExportedIssue = Pick<
   IssueRow,
@@ -21,6 +21,7 @@ type ExportedIssue = Pick<
   | 'assignee_id'
   | 'created_by'
   | 'created_at'
+  | 'updated_at'
   | 'resolution_id'
   | 'custom_fields_json'
 > & {
@@ -31,10 +32,24 @@ type ExportedIssue = Pick<
   parent_issue_key: string | null;
 };
 
-type ExportedComment = Pick<IssueCommentRow, 'content' | 'change_log_json' | 'created_by' | 'created_at'> & {
+type ExportedComment = Pick<IssueCommentRow, 'content' | 'change_log_json' | 'is_internal' | 'created_by' | 'created_at'> & {
   issue_key: string;
   author_name: string | null;
 };
+
+type ExportedPerson = { issue_key: string; user_id: number };
+type ExportedAssignee = ExportedPerson & { role: IssueAssigneeRole };
+
+function pushTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
+/** Keeps the primary assignee first without duplicates for issues stored without `issue_assignees` rows. */
+function primaryFirst(primary: number | null, rest: number[] = []): number[] {
+  return primary === null ? rest : [primary, ...rest.filter((v) => v !== primary)];
+}
 
 // Export full Tasklog project as JSON
 export const GET = defineHandler(async (c) => {
@@ -45,7 +60,21 @@ export const GET = defineHandler(async (c) => {
   const cmInternalFilter = guest ? 'AND cm.is_internal = 0' : '';
   const wikiInternalFilter = guest ? 'AND is_internal = 0' : '';
 
-  const [issueTypes, statuses, categories, milestones, issues, comments, wikis, memberIds, customFields, relations] = await env.DB.batch([
+  const [
+    issueTypes,
+    statuses,
+    categories,
+    milestones,
+    issues,
+    comments,
+    wikis,
+    memberIds,
+    customFields,
+    relations,
+    issueAssignees,
+    ballHolders,
+    watchers,
+  ] = await env.DB.batch([
     env.DB.prepare('SELECT name, color, display_order FROM issue_types WHERE project_id = ? ORDER BY display_order').bind(project.id),
     env.DB.prepare('SELECT name, color, display_order, is_closed FROM statuses WHERE project_id = ? ORDER BY display_order').bind(
       project.id
@@ -54,7 +83,7 @@ export const GET = defineHandler(async (c) => {
     env.DB.prepare('SELECT name, description, start_date, release_due_date FROM milestones WHERE project_id = ?').bind(project.id),
     env.DB.prepare(
       `SELECT i.key_id, i.issue_key, i.summary, i.description, i.priority_id, i.start_date, i.due_date, i.start_time, i.due_time,
-                i.estimated_hours, i.actual_hours, i.assignee_id, i.created_by, i.created_at, i.resolution_id, i.custom_fields_json,
+                i.estimated_hours, i.actual_hours, i.assignee_id, i.created_by, i.created_at, i.updated_at, i.resolution_id, i.custom_fields_json,
                 it.name as issue_type_name, st.name as status_name, c.name as category_name, m.name as milestone_name,
                 pi.issue_key as parent_issue_key
          FROM issues i
@@ -66,67 +95,149 @@ export const GET = defineHandler(async (c) => {
          WHERE i.project_id = ? ORDER BY i.key_id ASC`
     ).bind(project.id),
     env.DB.prepare(
-      `SELECT i.issue_key, cm.content, cm.change_log_json, cm.created_by, cm.created_at,
+      `SELECT i.issue_key, cm.content, cm.change_log_json, cm.is_internal, cm.created_by, cm.created_at,
               COALESCE(NULLIF(cm.guest_author_name, ''), u.name) as author_name
          FROM issue_comments cm
          JOIN issues i ON i.id = cm.issue_id
          LEFT JOIN users u ON u.id = cm.created_by
          WHERE i.project_id = ? ${cmInternalFilter} ORDER BY cm.created_at ASC`
     ).bind(project.id),
-    env.DB.prepare(`SELECT name, content, tags_json, created_at, updated_at FROM wikis WHERE project_id = ? ${wikiInternalFilter}`).bind(
-      project.id
-    ),
-    env.DB.prepare('SELECT user_id FROM project_members WHERE project_id = ?').bind(project.id),
+    env.DB.prepare(
+      `SELECT name, content, tags_json, is_internal, created_at, updated_at FROM wikis WHERE project_id = ? ${wikiInternalFilter}`
+    ).bind(project.id),
+    env.DB.prepare('SELECT user_id, role FROM project_members WHERE project_id = ?').bind(project.id),
     env.DB.prepare('SELECT * FROM custom_fields WHERE project_id = ? ORDER BY display_order ASC, id ASC').bind(project.id),
     env.DB.prepare(
       `SELECT a.issue_key AS issue_key, b.issue_key AS related_issue_key FROM issue_relations r
          JOIN issues a ON a.id = r.issue_id JOIN issues b ON b.id = r.related_issue_id
          WHERE a.project_id = ?1 AND b.project_id = ?1`
     ).bind(project.id),
+    env.DB.prepare(
+      `SELECT i.issue_key, ia.user_id, ia.role FROM issue_assignees ia
+         JOIN issues i ON i.id = ia.issue_id
+         WHERE i.project_id = ? ORDER BY i.key_id ASC, ia.rowid ASC`
+    ).bind(project.id),
+    env.DB.prepare(
+      `SELECT i.issue_key, ib.user_id FROM issue_ball_holders ib
+         JOIN issues i ON i.id = ib.issue_id
+         WHERE i.project_id = ? AND ib.user_id IS NOT NULL`
+    ).bind(project.id),
+    env.DB.prepare(
+      `SELECT i.issue_key, w.user_id FROM issue_watchers w
+         JOIN issues i ON i.id = w.issue_id
+         WHERE i.project_id = ? ORDER BY i.key_id ASC, w.created_at ASC, w.user_id ASC`
+    ).bind(project.id),
   ]);
 
-  const userIdSet = new Set<number>();
-  for (const row of memberIds.results as { user_id: number }[]) userIdSet.add(row.user_id);
+  // The members and their roles come from the one read: a member added or removed after it is not in this export.
+  const projectRoles = new Map((memberIds.results as { user_id: number; role: UserRole }[]).map((row) => [row.user_id, row.role]));
+  const candidateUserIds = new Set<number>(projectRoles.keys());
+  const authorUserIds = new Set<number>();
   for (const iss of issues.results as ExportedIssue[]) {
-    if (iss.assignee_id !== null) userIdSet.add(iss.assignee_id);
-    if (iss.created_by !== null) userIdSet.add(iss.created_by);
+    if (iss.assignee_id !== null) candidateUserIds.add(iss.assignee_id);
+    if (iss.created_by !== null) {
+      candidateUserIds.add(iss.created_by);
+      authorUserIds.add(iss.created_by);
+    }
   }
   for (const cm of comments.results as ExportedComment[]) {
-    if (cm.created_by !== null) userIdSet.add(cm.created_by);
+    if (cm.created_by !== null) {
+      candidateUserIds.add(cm.created_by);
+      authorUserIds.add(cm.created_by);
+    }
   }
-  const users =
-    userIdSet.size === 0
-      ? { results: [] as (Pick<UserRow, 'id' | 'name' | 'email' | 'role'> & { project_role: UserRole })[] }
-      : await env.DB.prepare(
-          `SELECT u.id, u.name, u.email, u.role, COALESCE(pm.role, 'member') AS project_role FROM users u
-             LEFT JOIN project_members pm ON pm.user_id = u.id AND pm.project_id = ?
-             WHERE u.id IN (SELECT value FROM json_each(?))`
-        )
-          .bind(project.id, JSON.stringify([...userIdSet]))
-          .all<Pick<UserRow, 'id' | 'name' | 'email' | 'role'> & { project_role: UserRole }>();
+  for (const row of issueAssignees.results as ExportedAssignee[]) candidateUserIds.add(row.user_id);
+  for (const row of ballHolders.results as ExportedPerson[]) candidateUserIds.add(row.user_id);
+  for (const row of watchers.results as ExportedPerson[]) candidateUserIds.add(row.user_id);
+
+  type QueriedUser = Pick<UserRow, 'id' | 'name' | 'email' | 'role' | 'status'>;
+  const queried =
+    candidateUserIds.size === 0
+      ? { results: [] as QueriedUser[] }
+      : await env.DB.prepare('SELECT id, name, email, role, status FROM users WHERE id IN (SELECT value FROM json_each(?))')
+          .bind(JSON.stringify([...candidateUserIds]))
+          .all<QueriedUser>();
+  const users = { results: queried.results.map((u) => ({ ...u, project_role: projectRoles.get(u.id) ?? null })) };
+
+  // Only current project members go into `bundle.users` so older importers never grant unexpected membership.
+  // Non-member space admins go into `bundle.space_admins` (and former non-admin authors go into `bundle.authors`)
+  // so older importers ignore them instead of granting `member`, while current importers restore their links cleanly.
+  // A space admin outside the project is listed as the user list shows accounts: to a space admin all of them, to
+  // anyone else the active ones. One who is not listed stays the author of what they wrote, as a former member does.
+  const eligibleParticipantIds = new Set<number>();
+  for (const u of users.results) {
+    const listedAdmin = u.role === 'admin' && (user.role === 'admin' || u.status === 'active');
+    if (u.project_role !== null || listedAdmin) eligibleParticipantIds.add(u.id);
+  }
 
   const fieldNames = new Map((customFields.results as CustomFieldRow[]).map((f) => [String(f.id), f.name]));
 
   const ref = (id: number | null) => (id === null ? null : String(id));
   const commentsByIssue: Partial<
-    Record<string, { content: string; change_log: unknown[]; author: string | null; author_ref: string | null; created_at: string }[]>
+    Record<
+      string,
+      {
+        content: string;
+        change_log: unknown[];
+        is_internal: number;
+        author: string | null;
+        author_ref: string | null;
+        created_at: string;
+      }[]
+    >
   > = {};
   for (const c of comments.results as ExportedComment[]) {
     (commentsByIssue[c.issue_key] ??= []).push({
       content: c.content,
       change_log: safeJsonParse(c.change_log_json, []),
+      is_internal: c.is_internal,
       author: c.author_name,
       author_ref: ref(c.created_by),
       created_at: c.created_at,
     });
   }
-  const bundleUsers: BundleUser[] = users.results.map((u) => ({
-    ref: String(u.id),
-    name: u.name,
-    email: u.email,
-    role: u.role === 'guest' ? 'guest' : 'member',
-    project_role: u.project_role,
-  }));
+  const bundleUsers: BundleUser[] = users.results
+    .filter((u) => u.project_role !== null)
+    .map((u) => ({
+      ref: String(u.id),
+      name: u.name,
+      email: u.email,
+      role: u.role === 'guest' ? 'guest' : 'member',
+      project_role: u.project_role!,
+      ...(u.role === 'guest' ? { space_guest: true } : {}),
+    }));
+  const bundleSpaceAdmins: Omit<BundleUser, 'project_role' | 'space_admin'>[] = users.results
+    .filter((u) => u.project_role === null && eligibleParticipantIds.has(u.id))
+    .map((u) => ({
+      ref: String(u.id),
+      name: u.name,
+      email: u.email,
+      role: 'member',
+    }));
+  const bundleAuthors: Omit<BundleUser, 'project_role' | 'space_admin'>[] = users.results
+    .filter((u) => !eligibleParticipantIds.has(u.id) && authorUserIds.has(u.id))
+    .map((u) => ({
+      ref: String(u.id),
+      name: u.name,
+      email: u.email,
+      role: u.role === 'guest' ? 'guest' : 'member',
+    }));
+
+  const assigneeIdsByIssue = new Map<string, number[]>();
+  const reviewerRefsByIssue = new Map<string, string[]>();
+  for (const row of issueAssignees.results as ExportedAssignee[]) {
+    if (!eligibleParticipantIds.has(row.user_id)) continue;
+    if (row.role === 'reviewer') pushTo(reviewerRefsByIssue, row.issue_key, String(row.user_id));
+    else pushTo(assigneeIdsByIssue, row.issue_key, row.user_id);
+  }
+  const ballRefByIssue = new Map<string, string>();
+  for (const row of ballHolders.results as ExportedPerson[]) {
+    if (eligibleParticipantIds.has(row.user_id)) ballRefByIssue.set(row.issue_key, String(row.user_id));
+  }
+  const watcherRefsByIssue = new Map<string, string[]>();
+  for (const row of watchers.results as ExportedPerson[]) {
+    if (eligibleParticipantIds.has(row.user_id)) pushTo(watcherRefsByIssue, row.issue_key, String(row.user_id));
+  }
 
   const bundle = {
     format: 'tasklog-export-v1',
@@ -142,6 +253,7 @@ export const GET = defineHandler(async (c) => {
       wiki_enabled: project.wiki_enabled,
       files_enabled: project.files_enabled,
       git_enabled: project.git_enabled,
+      archived: project.archived,
     },
     customFields: (customFields.results as CustomFieldRow[]).map((f) => ({
       name: f.name,
@@ -155,22 +267,33 @@ export const GET = defineHandler(async (c) => {
     categories: categories.results,
     milestones: milestones.results,
     users: bundleUsers,
-    issues: (issues.results as ExportedIssue[]).map(({ assignee_id, created_by, custom_fields_json, ...i }) => ({
-      ...i,
-      // Keyed by field name, since the field ids of the importing space differ.
-      custom_fields: Object.fromEntries(
-        Object.entries(safeJsonParse(custom_fields_json, {}) as Record<string, unknown>)
-          .filter(([id]) => fieldNames.has(id))
-          .map(([id, value]) => [fieldNames.get(id), value])
-      ),
-      assignee_ref: ref(assignee_id),
-      created_by_ref: ref(created_by),
-      comments: commentsByIssue[i.issue_key] || [],
-    })),
-    wikis: (wikis.results as Pick<WikiRow, 'name' | 'content' | 'tags_json' | 'created_at' | 'updated_at'>[]).map((w) => ({
+    ...(bundleSpaceAdmins.length > 0 ? { space_admins: bundleSpaceAdmins } : {}),
+    ...(bundleAuthors.length > 0 ? { authors: bundleAuthors } : {}),
+    issues: (issues.results as ExportedIssue[]).map(({ assignee_id, created_by, custom_fields_json, ...i }) => {
+      const primaryId = assignee_id !== null && eligibleParticipantIds.has(assignee_id) ? assignee_id : null;
+      const assigneeIds = primaryFirst(primaryId, assigneeIdsByIssue.get(i.issue_key));
+      return {
+        ...i,
+        // Keyed by field name, since the field ids of the importing space differ.
+        custom_fields: Object.fromEntries(
+          Object.entries(safeJsonParse(custom_fields_json, {}) as Record<string, unknown>)
+            .filter(([id]) => fieldNames.has(id))
+            .map(([id, value]) => [fieldNames.get(id), value])
+        ),
+        assignee_ref: ref(assigneeIds[0] ?? null),
+        created_by_ref: ref(created_by),
+        comments: commentsByIssue[i.issue_key] || [],
+        assignee_refs: assigneeIds.map(String),
+        reviewer_refs: reviewerRefsByIssue.get(i.issue_key) ?? [],
+        ball_ref: ballRefByIssue.get(i.issue_key) ?? null,
+        watcher_refs: watcherRefsByIssue.get(i.issue_key) ?? [],
+      };
+    }),
+    wikis: (wikis.results as Pick<WikiRow, 'name' | 'content' | 'tags_json' | 'is_internal' | 'created_at' | 'updated_at'>[]).map((w) => ({
       name: w.name,
       content: w.content,
       tags: safeJsonParse(w.tags_json, []),
+      is_internal: w.is_internal,
       created_at: w.created_at,
       updated_at: w.updated_at,
     })),
@@ -179,6 +302,7 @@ export const GET = defineHandler(async (c) => {
   return new Response(JSON.stringify(bundle, null, 2), {
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
       'Content-Disposition': `attachment; filename="${project.project_key}-tasklog-export.json"`,
     },
   });

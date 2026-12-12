@@ -1058,7 +1058,16 @@ const SECTIONS = [
         project: obj('単体インポート時のプロジェクト定義'),
         projects: f('object[]', '複数プロジェクト一括インポート時のバンドル配列'),
         users: f('object[]', 'エクスポート元ユーザーの一覧'),
+        space_admins: f('object[]', 'プロジェクトメンバー外のスペース管理者の一覧（一括インポートでは projects の各要素に置く）'),
+        authors: f('object[]', 'メンバー外の課題作成者・コメント投稿者の一覧（一括インポートでは projects の各要素に置く）'),
         user_links: obj('エクスポート元ユーザー ref から Tasklog ユーザー ID（または null）への対応表'),
+        expected_user_links: obj(
+          'user_links に指定のない ref がメールで自動一致するはずの Tasklog ユーザー ID（一致先が変わっていれば取り込みを中止する。user_links に数値か null のある ref には使わない）'
+        ),
+        override_user_links: f(
+          'string[]',
+          '数値の user_links[ref] があるときだけ効き、エクスポート元がゲストでも project_role どおりに取り込む ref の一覧'
+        ),
         issueTypes: f('object[]', '種別の一覧'),
         statuses: f('object[]', '状態の一覧'),
         categories: f('object[]', 'カテゴリーの一覧'),

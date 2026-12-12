@@ -9,7 +9,10 @@ export const OPERATOR_SQL = `EXISTS (
     AND (s.auth_method <> 'password' OR org.require_mfa = 0 OR u.mfa_enabled_at IS NOT NULL)
 )`;
 export const RUNNING_SQL = "status IN ('queued','checking','switching','verifying','unknown')";
+export const AVAILABLE_SQL = 'NOT EXISTS (SELECT 1 FROM update_maintenance)';
 export const FRESH_SQL =
+  AVAILABLE_SQL +
+  ' AND ' +
   'checked_at BETWEEN unixepoch() - 129600 AND unixepoch() AND reason IS NULL AND last_seen BETWEEN unixepoch()-300 AND unixepoch()';
 export interface Installation {
   runner_id: string;

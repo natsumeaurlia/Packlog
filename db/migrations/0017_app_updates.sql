@@ -3,6 +3,13 @@ CREATE TABLE IF NOT EXISTS update_operators (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
 );
 --> statement-breakpoint
+-- Shared by manual deploys and updater configuration. Never expire a lock during a slow deployment.
+CREATE TABLE IF NOT EXISTS update_maintenance (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  owner TEXT NOT NULL,
+  started_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+--> statement-breakpoint
 CREATE TABLE IF NOT EXISTS update_install (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   runner_id TEXT NOT NULL,

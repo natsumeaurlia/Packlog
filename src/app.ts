@@ -104,8 +104,8 @@ async function renderAuthScreen(initialNotice = '') {
             ${
               mode === 'register' && setupTokenRequired
                 ? `<div class="form-group">
-                    <label class="form-label">セットアップトークン *</label>
-                    <input class="form-control" name="setup_token" type="password" required autocomplete="off" />
+                    <label class="form-label" for="setup-token">セットアップトークン *</label>
+                    <input class="form-control" id="setup-token" name="setup_token" type="password" required autocomplete="off" />
                   </div>`
                 : ''
             }
@@ -126,7 +126,7 @@ async function renderAuthScreen(initialNotice = '') {
           ${
             state.needsSetup
               ? `<div class="auth-hint">
-                  初回セットアップ: 最初に作成されたアカウントに管理者権限が付与されます。${setupTokenRequired ? 'デプロイ時に設定した SETUP_TOKEN を入力してください。' : ''}
+                  初回セットアップ: 最初に作成されたアカウントに管理者権限が付与されます。${setupTokenRequired ? 'デプロイ時に発行または指定した SETUP_TOKEN を入力してください。' : ''}
                 </div>`
               : ''
           }

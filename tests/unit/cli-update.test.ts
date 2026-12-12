@@ -5,14 +5,17 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, openSync, fst
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Io } from '../../cli/src/io.ts';
+import { withMaintenance } from '../../cli/src/update.ts';
+import { issueUpdateToken } from '../../cli/src/update-token.ts';
 import { main } from '../../cli/src/main.ts';
 import { terminalIo } from '../../cli/src/terminal.ts';
 import * as apply from '../../routes/api/org/updates/apply.ts';
 import * as status from '../../routes/api/org/updates/index.ts';
 import { BUILD } from '../../spec/build.ts';
 import { VERSION } from '../../spec/version.ts';
-import { digest } from '../../updater/releases.ts';
-import type { UpdaterEnv, Installer, Target } from '../../updater/types.ts';
+import { deploymentHash, DEPLOYMENT_HEADER, digest } from '../../spec/deployment.ts';
+import { manifest } from '../../updater/releases.ts';
+import { MAX_RELEASE_BYTES, type UpdaterEnv, type Installer, type Target } from '../../updater/types.ts';
 import { tick } from '../../updater/worker.ts';
 import { seededEnv, sessionCookieFor, userIdOf } from '../helpers/org.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
@@ -49,6 +52,7 @@ const bindings = [
   { name: 'DB', type: 'd1', database_id: 'database' },
   { name: 'STORAGE', type: 'r2_bucket', bucket_name: 'bucket' },
   { name: 'AI', type: 'ai' },
+  { name: 'TASKLOG_VERSION_METADATA', type: 'version_metadata' },
   { name: 'ASSETS', type: 'assets' },
   { name: 'WORKERS_AI_MODEL', type: 'plain_text', text: 'model' },
   { name: 'CUSTOM', type: 'secret_text' },
@@ -70,6 +74,7 @@ type Failure =
   | 'drift'
   | 'proof'
   | 'cutover'
+  | 'wrongOrigin'
   | 'health'
   | 'timeout'
   | 'manual'
@@ -149,9 +154,11 @@ async function fixture(failure?: Failure) {
     assert.ok(url.startsWith(origin + '/'));
     const build = current === 'uploaded' ? after : before;
     if (build === after && failure === 'timeout') throw new Error('timeout');
+    const proof = { [DEPLOYMENT_HEADER]: await deploymentHash(failure === 'wrongOrigin' && build === after ? 'different' : current) };
     if ((build === after && failure === 'health') || (switches.length > 0 && failure === 'restore'))
-      return new Response(null, { status: 500 });
-    if (url.endsWith('/api/health') || url.endsWith('/api/bootstrap')) return Response.json({ service: 'tasklog', status: 'ok', build });
+      return new Response(null, { status: 500, headers: proof });
+    if (url.endsWith('/api/bootstrap')) return new Response('IP_NOT_ALLOWED', { status: 403 });
+    if (url.endsWith('/api/health')) return Response.json({ service: 'tasklog', status: 'ok', build }, { headers: proof });
     if (url.endsWith('index.js')) return new Response(build.buildId, { headers: { 'Content-Type': 'application/javascript' } });
     return new Response(html(build));
   }) as typeof fetch;
@@ -215,7 +222,7 @@ describe('Cloudflare update Worker', () => {
     }
   });
   it('only restores after confirmed failure and holds on timeout or failed recovery', async () => {
-    for (const failure of ['health', 'timeout', 'restore'] as const) {
+    for (const failure of ['health', 'timeout', 'restore', 'wrongOrigin'] as const) {
       const f = await fixture(failure);
       await f.run();
       await f.approve();
@@ -223,7 +230,7 @@ describe('Cloudflare update Worker', () => {
       else await assert.rejects(f.run());
       assert.equal(f.job().status, failure === 'health' ? 'restored' : 'unknown');
       await f.run();
-      assert.deepEqual(f.switches, failure === 'timeout' ? ['uploaded'] : ['uploaded', 'original']);
+      assert.deepEqual(f.switches, failure === 'timeout' || failure === 'wrongOrigin' ? ['uploaded'] : ['uploaded', 'original']);
       assert.equal(f.installed().worker_version, 'original');
     }
   });
@@ -240,7 +247,76 @@ describe('Cloudflare update Worker', () => {
   });
 });
 
+it('stops oversized release streams before parsing, even without a usable Content-Length', async () => {
+  for (const length of [null, '1', String(MAX_RELEASE_BYTES + 1)]) {
+    let cancelled = false;
+    const chunk = new Uint8Array(1024 * 1024);
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream({
+          pull(controller) {
+            controller.enqueue(chunk);
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { headers: length ? { 'Content-Length': length } : {} }
+      )) as unknown as typeof fetch;
+    await assert.rejects(manifest(installer, after.version), /Release (unavailable|too large)/);
+    assert.equal(cancelled, true);
+  }
+});
+
 describe('updater installation', () => {
+  it('serializes manual deploys and setup with accepted requests and releases failed operations', async () => {
+    const f = await fixture();
+    const sql = (statement: string) => f.sqlite.prepare(statement).all();
+    assert.throws(
+      () =>
+        withMaintenance(sql, () => {
+          assert.throws(() => withMaintenance(sql, () => assert.fail()), /配備が進行中/);
+          throw new Error('deployment failed');
+        }),
+      /deployment failed/
+    );
+    assert.deepEqual(sql('SELECT * FROM update_maintenance'), []);
+    await f.run();
+    await f.approve();
+    assert.throws(() => withMaintenance(sql, () => assert.fail()), /配備が進行中/);
+  });
+
+  it('never issues an account-wide credential and revokes a token if its returned scope is wrong', async () => {
+    const io = { ...terminalIo(), env: { CLOUDFLARE_API_TOKEN: 'issuer' } };
+    const account = 'a'.repeat(32);
+    const worker = 'b'.repeat(32);
+    const scopes = ['com.cloudflare.edge.worker'];
+    let group = { id: 'editor', name: 'Workers Editor', scopes, is_selectable: true };
+    const calls: string[] = [];
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      calls.push(init.method!);
+      assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer issuer');
+      if (url.includes('permission_groups?')) return answer([group]);
+      if (url.endsWith('/workers/workers/tasklog')) return answer({ id: worker, name: 'tasklog' });
+      if (init.method === 'DELETE' && url.endsWith('/tokens/created')) return answer({ id: 'created' });
+      assert.equal(url, 'https://api.cloudflare.com/client/v4/accounts/' + account + '/tokens');
+      const { policies } = JSON.parse(String(init.body));
+      assert.deepEqual(policies, [
+        {
+          effect: 'allow',
+          permission_groups: [{ id: 'editor' }],
+          resources: { ['com.cloudflare.api.account.' + account]: { ['com.cloudflare.edge.worker.' + worker]: '*' } },
+        },
+      ]);
+      return answer({ id: 'created', value: 'dedicated', policies: [{ ...policies[0], resources: { '*': '*' } }] });
+    }) as typeof fetch;
+    assert.equal(await issueUpdateToken(io, account, 'tasklog'), null);
+    group = { ...group, name: 'Individual Workers Editor', is_selectable: false };
+    assert.equal(await issueUpdateToken(io, account, 'tasklog'), null);
+    group.is_selectable = true;
+    await assert.rejects(issueUpdateToken(io, account, 'tasklog'), /発行されたトークン/);
+    assert.deepEqual(calls, ['GET', 'GET', 'GET', 'GET', 'POST', 'DELETE']);
+  });
   it('sets up a private scheduled Worker in deploy or standalone mode without copying the deploy token', async () => {
     for (const setupOnly of [false, true]) {
       const { sqlite } = await seededEnv();
@@ -258,6 +334,8 @@ describe('updater installation', () => {
       });
       write('updater.json', { ...installer, version: VERSION });
       write('updater.mjs', 'dummy');
+      if (setupOnly)
+        sqlite.exec("INSERT INTO update_install(id,runner_id,worker_version,build_id) VALUES (1,'previous','previous','previous')");
       let exists = setupOnly;
       let config: Target | undefined;
       let secrets = '';
@@ -267,9 +345,10 @@ describe('updater installation', () => {
         ...terminalIo(),
         env: {
           TASKLOG_SERVER_DIR: server,
-          CLOUDFLARE_ACCOUNT_ID: 'account',
+          XDG_CONFIG_HOME: dir,
+          CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32),
           CLOUDFLARE_API_TOKEN: 'deploy-only',
-          TASKLOG_UPDATE_TOKEN: 'worker-only',
+          TASKLOG_UPDATE_TOKEN: setupOnly ? 'worker-only' : undefined,
           TASKLOG_UPDATE_OPERATOR: 'admin',
           TASKLOG_ORIGIN: origin,
         },
@@ -284,6 +363,7 @@ describe('updater installation', () => {
           assert.doesNotMatch(configText + JSON.stringify(args), /worker-only|deploy-only/);
           if (command[0] === 'deploy') {
             if (isUpdater) {
+              assert.ok(sqlite.prepare('SELECT * FROM update_maintenance').get());
               const parsed = JSON.parse(configText);
               assert.equal(parsed.workers_dev, false);
               assert.equal(parsed.preview_urls, false);
@@ -293,7 +373,7 @@ describe('updater installation', () => {
               secrets = command[command.indexOf('--secrets-file') + 1];
               const descriptor = openSync(secrets, 'r');
               try {
-                assert.equal(fstatSync(descriptor).mode & 0o777, 0o600);
+                if (process.platform !== 'win32') assert.equal(fstatSync(descriptor).mode & 0o777, 0o600);
                 assert.deepEqual(JSON.parse(readFileSync(descriptor, 'utf8')), { UPDATE_TOKEN: 'worker-only' });
               } finally {
                 closeSync(descriptor);
@@ -321,7 +401,21 @@ describe('updater installation', () => {
         },
       };
       globalThis.fetch = (async (url: string, opts?: RequestInit) => {
-        if (url === origin + '/api/health') return Response.json({ build: { ...before, version: VERSION } });
+        if (url === origin + '/api/health')
+          return Response.json(
+            { build: { ...before, version: VERSION } },
+            { headers: { [DEPLOYMENT_HEADER]: await deploymentHash('original') } }
+          );
+        if (url.includes('/tokens') || url.endsWith('/workers/workers/tasklog')) {
+          assert.ok(!setupOnly);
+          assert.equal(new Headers(opts?.headers).get('Authorization'), 'Bearer deploy-only');
+          if (url.includes('/permission_groups?'))
+            return answer([
+              { id: 'editor', name: 'Individual Workers Editor', scopes: ['com.cloudflare.edge.worker'], is_selectable: true },
+            ]);
+          if (url.endsWith('/workers/workers/tasklog')) return answer({ id: 'b'.repeat(32), name: 'tasklog' });
+          return answer({ id: 'issued', value: 'worker-only', policies: JSON.parse(String(opts?.body)).policies });
+        }
         assert.equal(new Headers(opts?.headers).get('Authorization'), 'Bearer worker-only');
         if (url.endsWith('/deployments')) return answer({ deployments: [{ versions: [{ version_id: 'original', percentage: 100 }] }] });
         return answer({ resources: { bindings } });
@@ -330,6 +424,8 @@ describe('updater installation', () => {
         assert.equal(await main(setupOnly ? ['update', '--yes'] : ['deploy', '--updates', '--yes'], io), 0, outputs.join());
         assert.ok(config);
         assert.equal(config.database, 'database');
+        if (setupOnly) assert.equal(config.runnerId, 'previous');
+        assert.equal(sqlite.prepare('SELECT * FROM update_maintenance').get(), undefined);
         assert.equal(sqlite.prepare('SELECT runner_id FROM update_install').get()?.runner_id, config.runnerId);
         assert.equal(sqlite.prepare('SELECT user_id FROM update_operators').get()?.user_id, userIdOf(sqlite, 'admin'));
         assert.doesNotMatch(outputs.join(), /worker-only|deploy-only/);

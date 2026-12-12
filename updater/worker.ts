@@ -1,7 +1,8 @@
 import { isPatch, type BUILD } from '../spec/build.ts';
-import { FRESH_SQL, OPERATOR_SQL, RUNNING_SQL, type Installation, type UpdateJob } from '../spec/updates.ts';
+import { AVAILABLE_SQL, FRESH_SQL, OPERATOR_SQL, RUNNING_SQL, type Installation, type UpdateJob } from '../spec/updates.ts';
 import { cloudflare } from './cloudflare.ts';
-import { digest, downloadBundle, manifest, newestPatch } from './releases.ts';
+import { DEPLOYMENT_HEADER, deploymentHash, digest } from '../spec/deployment.ts';
+import { downloadBundle, manifest, newestPatch } from './releases.ts';
 import type { UpdaterEnv, Release } from './types.ts';
 
 interface Job extends UpdateJob {
@@ -22,17 +23,17 @@ interface Run {
 }
 const fetchLive = (origin: string, route: string) =>
   fetch(origin + route, { redirect: 'manual', headers: { 'Cache-Control': 'no-cache' }, signal: AbortSignal.timeout(10000) });
-async function liveBuild(origin: string) {
+async function liveBuild(origin: string, versionId: string) {
   const response = await fetchLive(origin, '/api/health');
+  if (response.headers.get(DEPLOYMENT_HEADER) !== (await deploymentHash(versionId))) throw new Error('公開 URL の配信先が一致しません');
   if (!response.ok) return null;
   const { build, status, service } = await response.json<{ build?: typeof BUILD; status: string; service: string }>();
   return status === 'ok' && service === 'tasklog' && build?.distribution === 'official' ? build : null;
 }
-async function healthy(origin: string, release: Pick<Release, 'buildId' | 'version'>) {
-  const build = await liveBuild(origin);
+async function healthy(origin: string, versionId: string, release: Pick<Release, 'buildId' | 'version'>) {
+  const build = await liveBuild(origin, versionId);
   if (build?.buildId !== release.buildId || build.version !== release.version) return false;
-  const bootstrap = await fetchLive(origin, '/api/bootstrap');
-  if (!bootstrap.ok || (await bootstrap.json<{ build?: typeof BUILD }>()).build?.buildId !== release.buildId) return false;
+  // The scheduled Worker reads D1 directly. /api/bootstrap is subject to the organization's IP restrictions.
   const page = await fetchLive(origin, '/');
   const html = await page.text();
   const js = html.match(/<script [^>]*src="(\/assets\/[\w.-]+\.js)"/)?.[1];
@@ -53,7 +54,7 @@ async function verify(
     if (attempt) await sleep(10000);
     try {
       if ((await worker.current()) !== version) continue;
-      if (await healthy(origin, release)) return true;
+      if (await healthy(origin, version, release)) return true;
       confirmedFailures++;
     } catch (err) {
       console.warn(`稼働確認を再試行します（${err instanceof Error ? err.name : '通信エラー'}）`);
@@ -65,7 +66,7 @@ async function verify(
   return false;
 }
 
-const idle = `NOT EXISTS (SELECT 1 FROM update_jobs WHERE ${RUNNING_SQL})`;
+const idle = `${AVAILABLE_SQL} AND NOT EXISTS (SELECT 1 FROM update_jobs WHERE ${RUNNING_SQL})`;
 const eligible = `created_at BETWEEN unixepoch()-1800 AND unixepoch() AND EXISTS (
     SELECT 1 FROM update_install i WHERE i.id=1 AND i.runner_id=? AND ${FRESH_SQL}
     AND i.worker_version=source_worker AND i.build_id=source_build AND i.candidate_id=update_jobs.candidate_id
@@ -132,7 +133,10 @@ export async function tick(
   }
   const target: Run = { query, runId, runnerId };
   const source = (
-    await query<Installation>(`UPDATE update_install SET last_seen=unixepoch() WHERE id=1 AND runner_id=? RETURNING *`, runnerId)
+    await query<Installation>(
+      `UPDATE update_install SET last_seen=unixepoch() WHERE id=1 AND runner_id=? AND ${AVAILABLE_SQL} RETURNING *`,
+      runnerId
+    )
   ).at(0);
   if (!source) return;
   const pending = (await query<Job>(`SELECT * FROM update_jobs WHERE ${RUNNING_SQL} LIMIT 1`)).at(0);
@@ -163,7 +167,7 @@ export async function tick(
     if (!rows.length) throw new Error('実行記録を保存できません');
   };
   try {
-    const live = await liveBuild(origin);
+    const live = await liveBuild(origin, source.worker_version);
     if (!live || source.build_id !== live.buildId) throw new Error('稼働版が一致しません');
     const before = live.version === installer.version ? installer : await manifest(installer, live.version);
     if (before.buildId !== live.buildId || before.migrations !== installer.migrations || before.model !== installer.model)
@@ -192,7 +196,7 @@ export async function tick(
     const { names } = installer;
     await worker.check(source.worker_version);
     await checkMigrations(target, names);
-    if (!(await healthy(origin, before))) throw new Error('配備先の動作を確認できません');
+    if (!(await healthy(origin, source.worker_version, before))) throw new Error('配備先の動作を確認できません');
     const bundle = await downloadBundle(release);
     if (!job) {
       await record(target, source, null, release);
@@ -215,15 +219,16 @@ export async function tick(
     if (!ready.length) throw new Error('切り替えできません');
     switching = true;
     reason = 'verify';
-    await worker.switchTo(uploaded);
+    await worker.switchTo(uploaded, source.worker_version);
     await finish('verifying');
     if (await verify(sleep, worker, origin, uploaded, release)) {
+      await checkMigrations(target, names);
       await finish('done');
       return;
     }
     await checkMigrations(target, names);
     await worker.check(uploaded);
-    await worker.switchTo(source.worker_version);
+    await worker.switchTo(source.worker_version, uploaded);
     if (!(await verify(sleep, worker, origin, source.worker_version, before))) throw new Error('復旧を確認できません');
     await finish('restored', reason);
     return;

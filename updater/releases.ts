@@ -1,17 +1,36 @@
+import { digest } from '../spec/deployment.ts';
 import { isPatch } from '../spec/build.ts';
-import type { Bundle, Installer, Release } from './types.ts';
+import { MAX_RELEASE_BYTES, type Bundle, type Installer, type Release } from './types.ts';
 
 const releases = 'https://github.com/natsumeaurlia/Tasklog/releases/download/';
 const binary = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-export async function digest(data: BufferSource) {
-  const bytes = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
-}
 async function download(version: string, file: string) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Expected a stable version');
   const response = await fetch(releases + 'v' + version + '/' + file, { redirect: 'follow', signal: AbortSignal.timeout(45000) });
-  if (!response.ok || Number(response.headers.get('Content-Length')) > 24 * 1024 * 1024) throw new Error('Release unavailable');
-  return response;
+  if (!response.ok || !response.body || Number(response.headers.get('Content-Length')) > MAX_RELEASE_BYTES) {
+    await response.body?.cancel();
+    throw new Error('Release unavailable');
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_RELEASE_BYTES) {
+      await reader.cancel();
+      throw new Error('Release too large');
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
 }
 export async function newestPatch(current: string) {
   const response = await fetch('https://registry.npmjs.org/tasklog-cli', {
@@ -27,7 +46,7 @@ export async function newestPatch(current: string) {
 }
 export async function manifest(installer: Installer, version: string): Promise<Release> {
   const response = await download(version, 'update.json');
-  const { payload, signature } = await response.json<{ payload: string; signature: string }>();
+  const { payload, signature }: { payload: string; signature: string } = JSON.parse(new TextDecoder().decode(response));
   const key = await crypto.subtle.importKey('spki', binary(installer.publicKey), 'Ed25519', false, ['verify']);
   if (!(await crypto.subtle.verify('Ed25519', key, binary(signature), new TextEncoder().encode(payload))))
     throw new Error('Invalid release signature');
@@ -43,7 +62,7 @@ export async function manifest(installer: Installer, version: string): Promise<R
   return data;
 }
 export async function downloadBundle(release: Release) {
-  const bytes = await (await download(release.version, 'tasklog-worker.json')).arrayBuffer();
+  const bytes = await download(release.version, 'tasklog-worker.json');
   if ((await digest(bytes)) !== release.integrity) throw new Error('Invalid release digest');
   const bundle: Bundle = JSON.parse(new TextDecoder().decode(bytes));
   if (

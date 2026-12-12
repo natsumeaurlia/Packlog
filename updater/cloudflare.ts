@@ -57,6 +57,7 @@ export function cloudflare(target: Target, token: string) {
       model?.text !== target.installer.model ||
       !bindings.some((b) => b.name === 'ASSETS' && b.type === 'assets') ||
       !bindings.some((b) => b.name === 'AI' && b.type === 'ai') ||
+      !bindings.some((b) => b.name === 'TASKLOG_VERSION_METADATA' && b.type === 'version_metadata') ||
       bindings.some(
         (b) =>
           !['plain_text', 'json', 'secret_text', 'secret_key'].includes(b.type) &&
@@ -64,7 +65,7 @@ export function cloudflare(target: Target, token: string) {
           b !== storage &&
           !(b.name === 'AI' && b.type === 'ai') &&
           !(b.name === 'ASSETS' && b.type === 'assets') &&
-          !(b.name === '__VOID_VERSION_METADATA' && b.type === 'version_metadata')
+          !(b.name === 'TASKLOG_VERSION_METADATA' && b.type === 'version_metadata')
       )
     )
       throw new Error('Worker bindings differ from the registered installation');
@@ -111,6 +112,7 @@ export function cloudflare(target: Target, token: string) {
         compatibility_flags: bundle.compatibility_flags,
         keep_bindings: ['plain_text', 'json', 'secret_text', 'secret_key'],
         bindings: [
+          { name: 'TASKLOG_VERSION_METADATA', type: 'version_metadata' },
           { name: 'DB', type: 'd1', id: target.database },
           { name: 'STORAGE', type: 'r2_bucket', bucket_name: target.bucket, jurisdiction: target.jurisdiction },
           { name: 'AI', type: 'ai' },
@@ -126,7 +128,8 @@ export function cloudflare(target: Target, token: string) {
     await checkBindings(result.id);
     return result.id;
   }
-  async function switchTo(id: string) {
+  async function switchTo(id: string, expected: string) {
+    if ((await current()) !== expected) throw new Error('Deployment changed before cutover');
     await request(script + '/deployments', JSON.stringify({ strategy: 'percentage', versions: [{ version_id: id, percentage: 100 }] }));
   }
   return { current, check, upload, switchTo };

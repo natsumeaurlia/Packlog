@@ -6,14 +6,15 @@
 
 ## 初回に設定する
 
-1. 署名付き更新に対応した公式 npm 版を使い、`npx tasklog-cli@latest deploy` で本体を配備します。初回は表示された URL を開き、すぐに管理者を登録します。
+1. 署名付き更新に対応した公式 npm 版を使い、`npx tasklog-cli@latest deploy` で本体を配備します。新規デプロイでは、表示された URL を開き、CLI が発行した初回登録用の `SETUP_TOKEN` で管理者を登録します。
 2. CLI が「ワンクリック更新を有効にしますか？」と聞いたら `y` を選びます。既存環境なら、稼働中と同じ公式版の `npx tasklog-cli@<版> update --name <本体のWorker名>` で更新設定だけを追加できます。署名情報がない旧版からの初回アップグレードには通常の `deploy` が必要です。
 3. 必要に応じて公開 URL、Cloudflare のアカウント ID と、更新を任せるスペース管理者のログイン用ユーザー ID を入力します。URL は末尾にスラッシュのない HTTPS オリジンです。
-4. Cloudflare で[個別の Worker に限定した API トークン](https://developers.cloudflare.com/workers/authorization/workers/)を作ります。対象は **Tasklog 本体の Worker だけ**、ロールは **Editor** です。CLI の非表示入力にこのトークンを渡します。初回の配備に使ったアカウント全体のトークンは使わないでください。
+4. 配備に使う `CLOUDFLARE_API_TOKEN` に既に [Account API Tokens Write](https://developers.cloudflare.com/api/accounts/tokens/methods/create/) があり、個別 Worker の編集権限を取得・検証できる場合、CLI が更新専用トークンを自動発行します。値は端末に表示しません。自動発行のためだけに配備用トークンの権限を広げる必要はありません。
+5. 通常の `wrangler login` などで発行権限がない場合は、Cloudflare で[個別の Worker に限定した API トークン](https://developers.cloudflare.com/workers/authorization/workers/)を作ります。対象は **Tasklog 本体の Worker だけ**、ロールは **Editor** です。CLI の非表示入力にこのトークンを渡します。初回の配備に使ったアカウント全体のトークンは使わないでください。
 
-CLI は本体のビルド ID、稼働中の版、D1・R2、管理者を照合してから、同じアカウントに `<本体名>-updates` を配備します。更新専用 Worker は公開 URL を持たず、本体と同じ D1 を使います。専用トークンはこの Worker のシークレットに保存します。CLI は一時ファイルを所有者だけが読み書きできる状態で作り、設定後に削除します。トークンを変更するときも `update` を使います。
+CLI は本体のビルド ID、稼働中の版、D1・R2、管理者を照合してから、同じアカウントに `<本体名>-updates` を配備します。更新専用 Worker は公開 URL を持たず、本体と同じ D1 を使います。専用トークンはこの Worker のシークレットに保存します。CLI は一時ファイルを所有者だけが読み書きできる状態で作り、設定後に削除します。トークンを変更するときも `update` を使います。新しいトークンへの切り替えを確認してから、使わなくなったトークンを Cloudflare で失効させてください。
 
-- 非対話実行は `deploy --updates --yes` または `update --yes` に `CLOUDFLARE_ACCOUNT_ID`、`TASKLOG_ORIGIN`、`TASKLOG_UPDATE_OPERATOR`、`TASKLOG_UPDATE_TOKEN` を環境変数で渡します。`deploy --yes` だけでは有効にしません。
+- 非対話実行は `deploy --updates --yes` または `update --yes` に `CLOUDFLARE_ACCOUNT_ID`、`TASKLOG_ORIGIN`、`TASKLOG_UPDATE_OPERATOR` を環境変数で渡します。自動発行を使わない場合は `TASKLOG_UPDATE_TOKEN` も指定します。指定した値が優先されます。`deploy --yes` だけでは有効にしません。
 - 本体の Worker 名は 55 文字以内です。追加の Worker と毎分の Cron Trigger が 1 つ必要です。配布物の検証と送信には CPU 時間を使います。[Workers の実行上限](https://developers.cloudflare.com/workers/platform/limits/) を確認し、事前に検証環境で試してください。特に Free プランの Cron は CPU 時間が短いため、上限に収まらない場合は手動で更新してください。
 - 複数の管理者を許可するときは対象 D1 の `users.id` を確認し、`INSERT OR IGNORE INTO update_operators(user_id) VALUES (<内部ID>)` を実行します。権限の取り消しは `DELETE FROM update_operators WHERE user_id = <内部ID>` です。管理者ロールだけでは更新できません。
 - 無効にするときは処理中の更新がないことを確認し、更新専用 Worker の Cron を停止して専用トークンを失効させ、対象 D1 の `update_install` と `update_operators` の登録を解除します。履歴は `update_jobs` に残ります。
@@ -28,9 +29,15 @@ CLI は本体のビルド ID、稼働中の版、D1・R2、管理者を照合し
 
 クリックで D1 に申請が記録され、通常は次の毎分の実行で処理を始めます。開始後は画面を閉じても進みます。チェックから 36 時間、申請から 30 分が期限です。開始時と配信切替直前にも申請者の権限、ログインセッション、配備先を確認します。更新中にログアウトすると切替前の処理は中止します。開いている画面は強制リロードしません。入力内容を保存してから再読み込みしてください。
 
+## 手動で配備し直したとき
+
+本体のビルド ID が変わります。署名付き公式版を手動配備したら、同じ版の `npx tasklog-cli@<版> update --name <本体のWorker名>` を実行して配備先とビルド ID を再登録してください。ソースビルドや署名情報のない版では再設定できません。
+
+`tasklog deploy` と `tasklog update` は更新申請と同時には実行できません。CLI が強制終了した場合は、D1 の `update_maintenance` の開始時刻、配備履歴、実行中の CLI とジョブがないことを確認し、該当する `owner` の行だけを削除して再開してください。ダッシュボードや `bun run deploy` から直接配備するときは、先に更新申請を止めて処理の終了を確認してください。
+
 ## 失敗したとき
 
-新しい版をアップロードし、配備先が変わっていないことを確認してから配信を切り替えます。配信先、ヘルスチェック、DB 読み取り、HTML、JS を最大 3 回確認します。3 回とも異常を確認でき、移行履歴が一致し、自分が切り替えた版だけが稼働している場合に限り、元の Worker に一度戻して再確認します。DB や R2 は復元しません。
+新しい版をアップロードし、配備先が変わっていないことを確認してから配信を切り替えます。公開 URL のヘルスチェックに含まれる [Worker バージョン ID](https://developers.cloudflare.com/workers/runtime-apis/bindings/version-metadata/) のハッシュを Cloudflare の配信履歴と照合します。別の環境が同じ版を返しても成功や復旧の根拠にしません。DB は更新専用 Worker の D1 バインディングから読み、組織の IP 制限を変更せずに HTML と JS も確認します。3 回とも異常を確認でき、移行履歴が一致し、自分が切り替えた版だけが稼働している場合に限り、元の Worker に一度戻して再確認します。DB や R2 は復元しません。
 
 通信断、処理の中断、復旧未確認などで「確認中」になったら、次の更新は保留します。Cloudflare の配信履歴、更新専用 Worker のログ、D1 の `update_jobs` の `source_worker`、`target_worker` と実 URL を照合してください。実行が終了し、稼働版と動作が確認できた場合に限り、運用者が該当 ID の状態を修正します。切替前なら `failed`、復旧済みなら `restored`、対象版が正常に動作していれば `done` です。`done` にすると登録版も更新されます。失敗した同一候補は自動で再配備しません。
 
@@ -41,3 +48,5 @@ CLI は本体のビルド ID、稼働中の版、D1・R2、管理者を照合し
 旧画面からの保存、データ形式、運用設定の互換性を確認したら、リリース前にリポジトリ変数 `TASKLOG_PATCH_RANGE` を `3.2.0..3.2.1` のように指定します。一致する更新元と更新先だけを許可します。指定がなければその版へのワンクリック更新は無効です。
 
 更新用の公開鍵は公式 CLI に同梱します。リリース時にサーバーと静的ファイルを `tasklog-worker.json` にまとめ、SHA-256、対象コミット、移行 SQL のハッシュ、ビルド ID、許可した更新元を含む `update.json` に署名します。証明と配布物を公開し、npm に版が出てから利用者の更新候補になります。鍵を変更した場合は新しい鍵を含む公式 CLI で再設定してください。
+
+証明や公開に失敗した場合は、該当する Release ワークフローの **Re-run failed jobs** を選びます。`publish` は成功済みの `build` の成果物を再利用し、証明が成功してから不足分だけを公開します。既存の配布物が異なる場合は上書きせず停止します。

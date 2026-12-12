@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { relative, join } from 'node:path';
 import { VERSION } from '../spec/version.ts';
 import { isPatch } from '../spec/build.ts';
-import type { Installer, Bundle, Release } from '../updater/types.ts';
+import { MAX_RELEASE_BYTES, type Installer, type Bundle, type Release } from '../updater/types.ts';
 
 const {
   TAG,
@@ -78,8 +78,9 @@ if (key) {
   if (signingKey.asymmetricKeyType !== 'ed25519') throw new Error('An Ed25519 signing key is required');
   const publicKey = createPublicKey(signingKey).export({ format: 'der', type: 'spki' }).toString('base64');
   const installer: Installer = { version: VERSION, buildId, publicKey, migrations, names, model };
-  writeFileSync(info, JSON.stringify(installer));
   const archive = JSON.stringify(bundle);
+  if (Buffer.byteLength(archive) > MAX_RELEASE_BYTES) throw new Error('Worker update exceeds the download limit');
+  writeFileSync(info, JSON.stringify(installer));
   const integrity = createHash('sha256').update(archive).digest('hex');
   const [from] = range?.split('..') ?? [];
   const release: Release = {

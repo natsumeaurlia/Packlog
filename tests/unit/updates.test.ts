@@ -65,6 +65,15 @@ describe('operator updates', () => {
     assert.equal((await bootstrapState()).canUpdate, false);
     assert.equal((await post('apply')).status, 403);
   });
+  it('holds back updates and preserves the notice during a manual deployment', async () => {
+    const { sqlite, post } = await fixture();
+    sqlite.exec("INSERT INTO update_maintenance(id,owner) VALUES (1,'manual')");
+    assert.equal((await post('notice')).status, 204);
+    assert.equal((await post('apply')).status, 409);
+    sqlite.exec('DELETE FROM update_maintenance');
+    assert.equal((await post('notice')).status, 200);
+    assert.equal((await post('apply')).status, 202);
+  });
   it('claims each target once per user across sessions, independently of status reads', async () => {
     const { sqlite, app, headers, user, other, second, post } = await fixture();
     assert.equal((await app.request(base, { headers })).data.candidate.seen, false);

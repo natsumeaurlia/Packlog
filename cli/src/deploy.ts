@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,8 +7,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { UsageError } from '../../spec/client.ts';
 import { VERSION } from '../../spec/version.ts';
 import { flagOn, flagValue, parseArgs } from './args.ts';
+import { configPath } from './config.ts';
 import type { Io, Ran } from './io.ts';
-import { UPDATE_HELP, UPDATER_TAG, setupUpdates, updaterAvailable } from './update.ts';
+import { UPDATE_HELP, UPDATER_TAG, setupUpdates, updaterAvailable, withMaintenance } from './update.ts';
 
 const HELP = [
   'この CLI に同梱した Tasklog を、自分の Cloudflare アカウントにデプロイします。同じコマンドで新しい版に更新できます。',
@@ -18,6 +20,7 @@ const HELP = [
   'オプション:',
   '  --name <Worker 名>   デプロイ先の Worker（省略時は tasklog）',
   '  --updates            本体の配備後にワンクリック更新を設定する',
+  '                       専用トークンが未指定で配備用 API トークンに発行権限があれば自動作成する',
   '  -y, --yes            確認せずに実行する',
   '',
   'Node.js 22 以降が必要です。Cloudflare へのログインは wrangler のものを使います。',
@@ -26,6 +29,8 @@ const HELP = [
   '実行したフォルダーの .env は読みません。上の 2 つの値はシェルの環境変数で設定してください。',
   '',
   '- Worker がなければ、Worker と D1・R2 を新しく作ります。',
+  '  初回は管理者用 SETUP_TOKEN を自動発行します。対話時は一度だけ表示し、--yes では保存先を表示します。',
+  '  環境変数 SETUP_TOKEN があればその値を初回だけ使用し、表示・保存しません。',
   '- Worker があれば、いま使っている D1 と R2 のまま、マイグレーションを適用してから更新します。',
   '  workers.dev・カスタムドメイン・ルートと cron の設定は変えません。',
   '- 最初のデプロイがマイグレーションの前で止まっていた場合は、同じ D1 と R2 でやり直し、workers.dev と cron も設定し直します。',
@@ -43,9 +48,13 @@ const KEPT_TYPES = ['secret_text', 'plain_text', 'json'];
  * The type Cloudflare reports for each kind of binding the build has. A kind the build gains must be added here: until
  * then its type is not known, and an update stops at a Worker that has a binding of that name.
  */
-const BINDING_TYPES: Record<string, string | undefined> = { ai: 'ai', assets: 'assets', d1_databases: 'd1', r2_buckets: 'r2_bucket' };
-/** Void adds this binding to check a version before it takes traffic. Tasklog runs without it. */
-const VOID_BINDING = { name: '__VOID_VERSION_METADATA', type: 'version_metadata' };
+const BINDING_TYPES: Record<string, string | undefined> = {
+  ai: 'ai',
+  assets: 'assets',
+  d1_databases: 'd1',
+  r2_buckets: 'r2_bucket',
+  version_metadata: 'version_metadata',
+};
 /** Marks the version a first deploy uploads. An empty database alone does not tell a Tasklog install from another app. */
 const TAG = 'tasklog-cli';
 /** Tables every release has made. No other app is likely to have all three. */
@@ -103,6 +112,7 @@ interface Job {
   dir: string;
   config: string;
   report: string;
+  supportsUpdates?: boolean;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -191,6 +201,8 @@ function configFor({ name, server, shipped }: Job, resources: Resources | null):
     assets: { ...(isRecord(shipped.assets) ? shipped.assets : {}), directory: path.join(server, 'client') },
     d1_databases: [{ binding: 'DB', migrations_dir: path.join(server, 'migrations'), database_id: resources?.databaseId }],
     r2_buckets: [{ binding: 'STORAGE', bucket_name: resources?.bucketName, jurisdiction: resources?.jurisdiction }],
+    // Void's private __VOID_* bindings are filtered out of route handlers.
+    version_metadata: { binding: 'TASKLOG_VERSION_METADATA' },
     keep_vars: true,
   };
 }
@@ -225,7 +237,7 @@ function resourcesOf({ name }: Job, { bindings }: Live): Resources {
 function refuseLostBindings(job: Job, { bindings }: Live): void {
   const ours = boundBy(configFor(job, null));
   const stays = ({ name, type }: Binding) => (ours.has(name) ? ours.get(name) === type : KEPT_TYPES.includes(type));
-  const voids = ({ name, type }: Binding) => name === VOID_BINDING.name && type === VOID_BINDING.type;
+  const voids = ({ name, type }: Binding) => name === '__VOID_VERSION_METADATA' && type === 'version_metadata';
   const lost = bindings.filter((binding) => !stays(binding) && !voids(binding)).map((binding) => binding.name);
   if (lost.length > 0) {
     throw new Stop(`Worker「${job.name}」を更新するとバインディング ${lost.join('、')} が外れるため中止しました。${BY_CLONE}`);
@@ -240,6 +252,7 @@ function fetchPlan(job: Job, tag: unknown, { databaseId, bucketName, jurisdictio
   if (!names?.every(isText)) throw new Stop('データベースの状態を読み取れませんでした');
   // SQLite tells no two table names apart by their case.
   const tables = names.map((table) => table.toLowerCase());
+  job.supportsUpdates = tables.includes('update_maintenance');
   if (SCHEMA.every((table) => tables.includes(table))) {
     if (tables.includes(RECORD)) return 'update';
     throw new Stop(
@@ -298,27 +311,68 @@ async function confirmed({ io, name }: Job, plan: Plan): Promise<boolean> {
   return /^y(es)?$/i.test((await io.ask(`${what}。実行しますか？ [y/N] `)).trim());
 }
 
-function install(job: Job, plan: Plan): string {
+function prepareSetup(job: Job, interactive: boolean) {
+  const { io, dir, name } = job;
+  const supplied = io.env.SETUP_TOKEN;
+  const token = supplied || randomBytes(32).toString('base64url');
+  const file = path.join(dir, 'setup.json');
+  writeFileSync(file, JSON.stringify({ SETUP_TOKEN: token }), { mode: 0o600, flag: 'wx' });
+  if (supplied) return { file };
+  if (interactive && !io.env.CI) return { file, message: '初回の管理者登録用トークン（再表示できません） ' + token };
+  const folder = path.join(path.dirname(configPath(io.env)), 'setup');
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const saved = path.join(folder, name + '-' + crypto.randomUUID() + '.txt');
+  writeFileSync(saved, token + '\n', { mode: 0o600, flag: 'wx' });
+  return { file, message: '初回の管理者登録用トークンを保存しました。登録後に削除してください。 ' + saved };
+}
+
+function install(job: Job, plan: Plan, interactive: boolean): string {
   const { name } = job;
   // wrangler creates the database and the bucket before it uploads the Worker, and a rerun cannot create them twice.
   const leftovers = `上の wrangler のエラーを直してもう一度実行してください。再実行で D1「${name}-db」や R2「${name}-storage」が既にあると出た場合、今回の失敗で残った空のものなら削除して再実行し、以前から使っているものなら消さずに --name で別の名前を指定してください`;
-  step(job, ['deploy', '--tag', TAG], plan === 'install' ? leftovers : undefined);
-  // wrangler prints the address hundreds of lines above, before the migrations.
-  const targets = [dig(reported(job, 'deploy'), 'targets')].flat();
-  const url = targets.find((target): target is string => isText(target) && target.startsWith('https://'));
-  const register = `すぐに${url ? ` ${url} ` : '上の URL '}を開いて、管理者を登録してください`;
-  // A rerun that finds the tables is an update, which says nothing of the administrator.
-  const unfinished = `Worker の公開は済みましたが、マイグレーションが終わっていません。上の wrangler のエラーを確認してもう一度実行してください。最初に登録した人が管理者になります。完了したら${register}`;
-  step(job, MIGRATE, unfinished);
-  return `Tasklog ${VERSION} をデプロイしました。最初に登録した人が管理者になります。${register}。`;
+  const setup = plan === 'install' ? prepareSetup(job, interactive) : undefined;
+  try {
+    step(job, ['deploy', '--tag', TAG, ...(setup ? ['--secrets-file', setup.file] : [])], setup ? leftovers : undefined);
+    // wrangler prints the address hundreds of lines above, before the migrations.
+    const targets = [dig(reported(job, 'deploy'), 'targets')].flat();
+    const url = targets.find((target): target is string => isText(target) && target.startsWith('https://'));
+    const register = `すぐに${url ? ` ${url} ` : '上の URL '}を開いて、管理者を登録してください`;
+    // A rerun that finds the tables is an update, which says nothing of the administrator.
+    const unfinished = `Worker の公開は済みましたが、マイグレーションが終わっていません。上の wrangler のエラーを確認してもう一度実行してください。最初に登録した人が管理者になります。完了したら${register}`;
+    step(job, MIGRATE, unfinished);
+    return `Tasklog ${VERSION} をデプロイしました。最初に登録した人が管理者になります。${register}。`;
+  } finally {
+    if (setup) rmSync(setup.file, { force: true });
+    // An interrupted deploy may have already made the Worker public.
+    if (setup?.message) job.io.out(setup.message);
+  }
 }
 
-function update(job: Job): string {
+function executeSql(job: Job, statement: string) {
+  const answer = dig(jsonOf(query(job, 'd1', 'execute', 'DB', '--remote', '--json', '--command', statement)), 0);
+  const rows = dig(answer, 'results');
+  if (dig(answer, 'success') !== true || !Array.isArray(rows) || !rows.every(isRecord)) throw new Stop('D1 の登録内容を確認できません');
+  return rows;
+}
+
+function update(job: Job, versionId?: string): string {
+  if (!job.supportsUpdates) return deployVersion(job);
+  return withMaintenance(
+    (sql) => executeSql(job, sql),
+    () => {
+      if (fetchLive(job, true)?.versionId !== versionId) throw new Stop('配備先が変わりました。もう一度実行してください');
+      return deployVersion(job, versionId);
+    }
+  );
+}
+
+function deployVersion(job: Job, expected?: string): string {
   // An update migrates first, so the new code never meets the old schema.
   step(job, MIGRATE);
   // `wrangler deploy` also resets how the Worker is reached: it turns workers.dev back on for someone who turned it
   // off. Uploading a version and sending traffic to it leaves workers.dev, custom domains, routes and cron alone.
   const versionId = uploadVersion(job);
+  if (expected && fetchLive(job, true)?.versionId !== expected) throw new Stop('配備先が変わったため切り替えを中止しました');
   switchVersion(job, versionId);
   return `Tasklog ${VERSION} に更新しました。`;
 }
@@ -366,12 +420,7 @@ async function configureUpdater(job: Job, interactive: boolean) {
     versionId,
     interactive,
     url,
-    sql(statement) {
-      const answer = dig(jsonOf(query(job, 'd1', 'execute', 'DB', '--remote', '--json', '--command', statement)), 0);
-      const rows = dig(answer, 'results');
-      if (dig(answer, 'success') !== true || !Array.isArray(rows) || !rows.every(isRecord)) throw new Stop('D1 の登録内容を確認できません');
-      return rows;
-    },
+    sql: (statement) => executeSql(job, statement),
     install(name, config, secrets) {
       const updater = { ...job, name, config, report: path.join(job.dir, 'updater-report.ndjson') };
       const live = fetchLive(updater, true);
@@ -434,7 +483,7 @@ export async function deploy(argv: readonly string[], io: Io, setupOnly = false)
         throw new Stop('確認中に Worker の状態が変わったため中止しました。もう一度実行してください');
       }
     }
-    io.out(seen.plan === 'update' ? update(job) : install(job, seen.plan));
+    io.out(seen.plan === 'update' ? update(job, seen.versionId) : install(job, seen.plan, !yes));
     const offer = !yes && updaterAvailable(server);
     if (
       requested ||

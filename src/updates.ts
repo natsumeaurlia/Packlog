@@ -131,6 +131,9 @@ export function showUpdates(root: HTMLElement, full = false) {
       try {
         const claim = await notice.claim;
         if (!claim || !row.isConnected || pendingNotice !== notice) return;
+      } catch (err) {
+        if (pendingNotice === notice) pendingNotice = undefined;
+        throw err;
       } finally {
         if (row.isConnected && pendingNotice === notice) pendingNotice = undefined;
       }

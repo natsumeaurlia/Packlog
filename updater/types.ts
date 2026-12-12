@@ -1,3 +1,5 @@
+export const MAX_RELEASE_BYTES = 24 * 1024 * 1024;
+
 export interface Installer {
   publicKey: string;
   version: string;

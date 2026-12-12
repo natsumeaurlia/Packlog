@@ -174,6 +174,12 @@ const SECTIONS = [
       description: 'GET /api/auth/me と同じ内容を返す。',
       access: 'public',
     }),
+    post('auth.shareLink', `${AUTH}/share-link`, 'プロジェクトの共有リンクを開く', {
+      description:
+        'そのリンクのプロジェクトだけを開ける HttpOnly Cookie（12時間）を返す。パスワード付きのリンクでパスワードを省くと 401 PASSWORD_REQUIRED、誤りが続くと 429 になる。ログイン中なら Cookie は返さず、そのプロジェクトに参加していれば project_key だけを返し、参加していなければ 409 SIGNED_IN になる。',
+      access: 'token',
+      body: { token: reqStr('プロジェクトの共有リンクのトークン'), password: str('共有リンクのパスワード') },
+    }),
     patch('auth.updateMe', ME, '自分のプロフィールを更新する、または API キーを再発行する', {
       body: {
         name: str('氏名'),
@@ -433,6 +439,22 @@ const SECTIONS = [
       tool: 'get_project_home',
     }),
     pj('POST', 'projects.pin', '/pin', 'プロジェクトのピン留めを切り替える'),
+    pj('GET', 'projects.shares.list', '/shares', 'プロジェクトの共有リンクの一覧を取得する', {
+      description: 'プロジェクト管理者が利用できる。URL はハッシュしか保存しないため返さない。',
+      cli: 'project shares',
+      list: ls('links', 'id', 'has_password', 'created_by_name', 'created_at'),
+    }),
+    pj('POST', 'projects.shares.create', '/shares', 'プロジェクトの共有リンクを発行する', {
+      description:
+        'ログインせずにプロジェクトを閲覧できる URL を発行する。URL（token、share_path、share_url）は発行時にだけ返す。プロジェクト管理者が利用できる。',
+      body: { password: str('開くためのパスワード（8〜128文字）。省略時はリンクを知っている全員が開ける') },
+      cli: 'project share',
+    }),
+    pj('DELETE', 'projects.shares.delete', '/shares/{share}', 'プロジェクトの共有リンクを削除する', {
+      description: 'そのリンクで開いている人は、次の操作から開けなくなる。',
+      params: { project, share: id('プロジェクトの共有リンク') },
+      cli: 'project unshare',
+    }),
     pj('POST', 'members.add', '/members', 'プロジェクトにメンバーを追加する、または権限を変更する', {
       body: { user_id: reqInt('ユーザー', { arg: 'user', lookup: 'user' }), role: str('権限。省略時は member', { enum: ROLES }) },
       cli: 'member add',

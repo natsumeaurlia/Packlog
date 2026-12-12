@@ -8,6 +8,7 @@ import {
   avatarHtml,
   ICONS,
   formatDateWithTime,
+  isShareLink,
   isOverdue,
   flameIconHtml,
   optionsHtml,
@@ -348,7 +349,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
                     <label for="g-assignee">担当者</label>
                     <div class="assignee-filter-wrap">
                       <select class="form-control" id="g-assignee"><option value=""></option>${optionsHtml(meta.members, assigneeId)}</select>
-                      <button type="button" class="btn-circle ${String(assigneeId) === String(state.user?.id) ? 'active' : ''}" id="g-assignee-me" title="自分が担当">${ICONS.me}</button>
+                      <button type="button" class="btn-circle ${String(assigneeId) === String(state.user?.id) ? 'active' : ''}" id="g-assignee-me" data-needs="member" title="自分が担当">${ICONS.me}</button>
                     </div>
                   </div>
                 </div>`
@@ -407,7 +408,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
                 <div class="gantt-left ${hideLeft ? 'hidden' : ''}">
                   <div class="gantt-top-bar">
                     <button type="button" id="g-toggle-left" style="background:none;border:none;color:#555;font-size:12px;font-weight:600;cursor:pointer;">⇤ 隠す</button>
-                    ${projectKey ? `<a href="/projects/${esc(projectKey)}/add" data-nav="/projects/${esc(projectKey)}/add" class="btn btn-dark btn-xs">+ 課題の追加</a>` : ''}
+                    ${projectKey ? `<a href="/projects/${esc(projectKey)}/add" data-nav="/projects/${esc(projectKey)}/add" class="btn btn-dark btn-xs" data-needs="member">+ 課題の追加</a>` : ''}
                   </div>
                   <div class="gantt-sub-header">
                     <span style="flex:1;">件名</span>
@@ -548,6 +549,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
         let moved = false;
 
         const onMove = (ev: MouseEvent) => {
+          if (isShareLink()) return;
           const dx = ev.clientX - startX;
           if (Math.abs(dx) > 3) moved = true;
           const deltaDays = Math.round(dx / dayWidth);
